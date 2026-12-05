@@ -176,6 +176,8 @@ async fn fetch(
         dest.to_owned()
     };
     check_space(manifest, &root, dest)?;
+    // Where the first file ended up: its own name, or "name (2)" beside another file of that name.
+    let mut first: Option<PathBuf> = None;
     for (index, entry) in manifest.files.iter().enumerate() {
         let target = entry
             .path
@@ -186,6 +188,7 @@ async fn fetch(
         }
         // Already here and whole, from an earlier try: nothing to fetch.
         if target.exists() && hash_of(&target).await? == entry.hash {
+            first.get_or_insert(target);
             let _ = events.send(ReceiveEvent::Verified { index });
             continue;
         }
@@ -239,16 +242,16 @@ async fn fetch(
         }
         let place = free_name(&target);
         tokio::fs::rename(&part, &place).await?;
+        first.get_or_insert(place);
         let _ = events.send(ReceiveEvent::Verified { index });
     }
     wire::write(tx, &Request::Done).await?;
     let _ = tx.finish();
     let _ = tokio::time::timeout(Duration::from_secs(5), rx.read_to_end(1024)).await;
     stream.conn.close(0u32.into(), b"done");
-    Ok(if manifest.folder {
-        root
-    } else {
-        root.join(&manifest.files[0].path)
+    Ok(match first {
+        Some(file) if !manifest.folder => file,
+        _ => root,
     })
 }
 

@@ -183,6 +183,40 @@ async fn the_code_cannot_be_worked_out_before_connecting() {
     sending.abort();
 }
 
+/// A file received beside another of the same name is saved as "name (2)", and that is the path given back
+/// (for Show in Finder and the command line), not the older file's.
+#[tokio::test]
+async fn gives_back_where_the_file_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "new").unwrap();
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("notes.txt"), "old").unwrap();
+
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &notes, &[]).await.unwrap();
+    let transfer_key = sender.transfer_key().clone();
+    let (stx, _srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_code| async { true }, stx));
+    let (rtx, _) = unbounded_channel();
+    let saved = receive(
+        receiving_node.endpoint(),
+        &transfer_key,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(saved, dest.join("notes (2).txt"));
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(dest.join("notes.txt")).unwrap(), "old");
+    sending.await.unwrap().unwrap();
+}
+
 type Side = (Arc<Node>, UnboundedReceiver<IncomingPush>, Paired);
 
 /// Pairs two nodes; returns each with what it learned of the other.
