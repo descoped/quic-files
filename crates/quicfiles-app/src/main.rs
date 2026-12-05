@@ -543,10 +543,13 @@ fn is_loopback_link(link: &str) -> bool {
         .split(['/', '#'])
         .next()
         .unwrap_or_default();
-    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    // "[::1]:8080" or "[::1]", else "127.0.0.1:8080" or "localhost".
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
     host == "localhost"
         || host
-            .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
 }
@@ -859,6 +862,8 @@ mod tests {
     fn a_local_test_link_is_told_apart() {
         assert!(is_loopback_link("http://127.0.0.1:40371/abc#key"));
         assert!(is_loopback_link("http://localhost:8080/abc"));
+        assert!(is_loopback_link("http://[::1]/abc"));
+        assert!(is_loopback_link("http://[::1]:8080/abc#key"));
         assert!(!is_loopback_link(
             "https://word-word.trycloudflare.com/abc#key"
         ));

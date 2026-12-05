@@ -313,11 +313,12 @@ impl Events {
 }
 
 /// One event, or `None` for an event of a kind this client does not know: it comes from a newer service,
-/// and is skipped, as the Mac app does, rather than ending the stream. Text that is not JSON is an error.
+/// and is skipped, as the Mac app does, rather than ending the stream. A known kind that does not read
+/// (its fields changed) is an error, so a real mismatch shows.
 fn decode(json: &str) -> Result<Option<Event>> {
     match serde_json::from_str(json) {
         Ok(event) => Ok(Some(event)),
-        Err(_) if serde_json::from_str::<serde_json::Value>(json).is_ok() => Ok(None),
+        Err(e) if e.is_data() && e.to_string().starts_with("unknown variant") => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
@@ -388,5 +389,7 @@ mod tests {
             Some(Event::ShareEnded { .. })
         ));
         assert!(decode("not json").is_err());
+        // A known kind with a field of the wrong shape is not skipped.
+        assert!(decode(r#"{"type":"share_ended","id":7}"#).is_err());
     }
 }
