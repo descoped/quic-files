@@ -11,7 +11,9 @@
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    pin::Pin,
     sync::Arc,
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
@@ -23,9 +25,11 @@ use axum::{
 use rcgen::PublicKeyData;
 use sha2::{Digest, Sha256};
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinHandle,
+    time::{Instant, Sleep},
 };
 use tokio_rustls::{
     TlsAcceptor,
@@ -43,6 +47,17 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Handshakes under way at once; more connections than that wait their turn at the socket.
 const HANDSHAKES: usize = 32;
+
+/// Connections open at once, handshakes included; more wait their turn at the socket.
+const CONNECTIONS: usize = 64;
+
+/// The longest a connection may go without a byte moving either way. A request sent half and then held
+/// would otherwise keep the link from ever ending, as a graceful end waits for every connection.
+const IDLE: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(60)
+};
 
 /// This machine's address on its network: the one it goes out from. Refused when it is public, as the link
 /// would then be open to the internet.
@@ -111,7 +126,7 @@ impl Tls {
 /// Listens on one address and hands axum connections that came from a private address and finished the
 /// TLS handshake. Handshakes run side by side, so one slow client holds up no one.
 pub struct TlsListener {
-    conns: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
+    conns: mpsc::Receiver<(Conn, SocketAddr)>,
     local: SocketAddr,
     accepting: JoinHandle<()>,
 }
@@ -141,10 +156,14 @@ impl Drop for TlsListener {
 async fn accept(
     tcp: TcpListener,
     acceptor: TlsAcceptor,
-    tx: mpsc::Sender<(TlsStream<TcpStream>, SocketAddr)>,
+    tx: mpsc::Sender<(Conn, SocketAddr)>,
 ) {
     let handshakes = Arc::new(Semaphore::new(HANDSHAKES));
+    let connections = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
+        let Ok(open) = connections.clone().acquire_owned().await else {
+            return;
+        };
         let Ok(permit) = handshakes.clone().acquire_owned().await else {
             return;
         };
@@ -164,14 +183,87 @@ async fn accept(
         tokio::spawn(async move {
             let _permit = permit;
             if let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await {
-                let _ = tx.send((tls, peer)).await;
+                let _ = tx.send((Conn::new(tls, open), peer)).await;
             }
         });
     }
 }
 
+/// One connection to a network link: it fails once no byte has moved either way for `IDLE`, and holds its
+/// place among the `CONNECTIONS` until it closes.
+pub struct Conn {
+    tls: TlsStream<TcpStream>,
+    idle: Pin<Box<Sleep>>,
+    _open: OwnedSemaphorePermit,
+}
+
+impl Conn {
+    fn new(tls: TlsStream<TcpStream>, open: OwnedSemaphorePermit) -> Self {
+        Conn {
+            tls,
+            idle: Box::pin(tokio::time::sleep(IDLE)),
+            _open: open,
+        }
+    }
+
+    /// After a poll of the stream: when bytes moved, the idle time starts again; while it waits, the
+    /// connection fails once the idle time is up. A flush with nothing to send is no progress.
+    fn watch<T>(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        poll: Poll<io::Result<T>>,
+        moved: impl FnOnce(&T) -> bool,
+    ) -> Poll<io::Result<T>> {
+        match poll {
+            Poll::Ready(result) => {
+                if result.as_ref().is_ok_and(moved) {
+                    self.idle.as_mut().reset(Instant::now() + IDLE);
+                }
+                Poll::Ready(result)
+            }
+            Poll::Pending => match self.idle.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Err(io::ErrorKind::TimedOut.into())),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+}
+
+impl AsyncRead for Conn {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.tls).poll_read(cx, buf);
+        let after = buf.filled().len();
+        self.watch(cx, poll, |()| after > before)
+    }
+}
+
+impl AsyncWrite for Conn {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut self.tls).poll_write(cx, buf);
+        self.watch(cx, poll, |n| *n > 0)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        let poll = Pin::new(&mut self.tls).poll_flush(cx);
+        self.watch(cx, poll, |()| false)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tls).poll_shutdown(cx)
+    }
+}
+
 impl Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = Conn;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -286,6 +378,94 @@ mod tests {
             "\".._.._Startup_x.bat\""
         );
         assert_eq!(windows_quote("27: specs/v2.pdf"), "\"27_ specs_v2.pdf\"");
+    }
+
+    /// Any server key, for a test client that only needs a connection.
+    #[derive(Debug)]
+    struct AnyKey;
+
+    impl rustls::client::danger::ServerCertVerifier for AnyKey {
+        fn verify_server_cert(
+            &self,
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &[rustls::pki_types::CertificateDer<'_>],
+            _: &rustls::pki_types::ServerName<'_>,
+            _: &[u8],
+            _: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            #[allow(deprecated)]
+            rustls::crypto::ring::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    /// Someone on the network sends half a request and then nothing: the link still ends, once that
+    /// connection has been idle for `IDLE`, rather than wait for it for ever.
+    #[tokio::test]
+    async fn a_stalled_connection_does_not_keep_the_link_open() {
+        use std::future::IntoFuture;
+        use tokio::io::AsyncWriteExt;
+
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        let tls = Tls::new(ip).unwrap();
+        let listener = TlsListener::bind(ip, &tls).await.unwrap();
+        let addr = listener.local;
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let serve = tokio::spawn(
+            axum::serve(
+                listener,
+                axum::Router::new().route("/", axum::routing::get(|| async { "ok" })),
+            )
+            .with_graceful_shutdown(async {
+                let _ = ended.await;
+            })
+            .into_future(),
+        );
+
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyKey))
+            .with_no_client_auth();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let mut client = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(rustls::pki_types::ServerName::IpAddress(ip.into()), tcp)
+            .await
+            .unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+        client.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let _ = end.send(());
+        let done = tokio::time::timeout(IDLE * 5, serve).await;
+        assert!(done.is_ok(), "the link waited for the stalled connection");
+        drop(client);
     }
 
     #[test]
