@@ -19,11 +19,15 @@ on:
     types: [created]
   pull_request:
     types: [opened, reopened]
-    # The documentation and the site are not reviewed: Actions time on them is waste
+    # Only the project's code is reviewed: the documentation, the site, and files that hold no code are not, and
+    # Actions time on them is waste (the same list as the other Descoped repositories)
     paths-ignore:
       - 'docs/**'
       - 'site/**'
       - '.github/workflows/pages.yml'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.claude/**'
   issues:
     types: [opened, assigned]
   pull_request_review:
