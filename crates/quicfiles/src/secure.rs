@@ -29,7 +29,12 @@ pub async fn send(
         _ => None,
     };
     say("Reading and checksumming what you share…");
-    let (node, _) = Node::ephemeral(&Listen { port, public }).await?;
+    let (node, _) = Node::ephemeral(&Listen {
+        port,
+        public,
+        loopback: false,
+    })
+    .await?;
     let sender = Sender::prepare(&node, &path, &only).await?;
     let m = sender.manifest();
     say(format!(
@@ -129,7 +134,7 @@ pub async fn receive_cmd(transfer_key: String, to: Option<PathBuf>, yes: bool) -
     let printer = tokio::spawn(show_receiving(rx, sizes.clone()));
     let dest_shown = dest.display().to_string();
     // Receiving only connects out: an endpoint with a key for this transfer, and no port from the router.
-    let ep = quicfiles_secure::net::endpoint(SecretKey::generate(), None).await?;
+    let ep = quicfiles_secure::net::endpoint(SecretKey::generate(), None, false).await?;
     let saved = receive(
         &ep,
         &transfer_key,

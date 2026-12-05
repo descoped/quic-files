@@ -174,6 +174,7 @@ impl Direct {
         let listen = Listen {
             port: Some(me.port),
             public: me.public.map(|ip| SocketAddr::new(ip, me.port)),
+            loopback: false,
         };
         let (node, inbox) = match Node::bind(key.clone(), &listen).await {
             Ok(bound) => bound,
@@ -194,6 +195,7 @@ impl Direct {
                     &Listen {
                         port: Some(port),
                         public: None,
+                        loopback: false,
                     },
                 )
                 .await?

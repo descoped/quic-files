@@ -32,12 +32,15 @@ use crate::{
     wire::{self, Pair, Push, Request, Response},
 };
 
-/// Where a node listens. The defaults suit a router that opens ports when asked; otherwise forward a UDP
-/// port in the router to this machine, and give that port and the router's public address.
+/// Where a node listens. The defaults reach this network only: any free port, nothing opened in the router.
+/// For machines elsewhere, forward a UDP port in the router to this machine by hand, and give that port and
+/// the router's public address.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listen {
     pub port: Option<u16>,
     pub public: Option<SocketAddr>,
+    /// On this machine's loopback address only, out of the network's reach: for tests.
+    pub loopback: bool,
 }
 
 /// One side of a connection, past its first message.
@@ -106,7 +109,7 @@ impl Node {
         secret: SecretKey,
         listen: &Listen,
     ) -> Result<(Arc<Node>, UnboundedReceiver<IncomingPush>)> {
-        let ep = net::endpoint(secret, listen.port).await?;
+        let ep = net::endpoint(secret, listen.port, listen.loopback).await?;
         let reach = net::reach(&ep, listen.public)?;
         let (pushes, inbox) = unbounded_channel();
         let shared = Arc::new(Shared {

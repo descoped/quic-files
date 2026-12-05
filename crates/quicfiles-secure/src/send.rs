@@ -247,12 +247,8 @@ impl Sender {
                 },
             )
             .await?;
-            let code = verification_code(
-                &self.transfer_key.token,
-                &self.node.id(),
-                &peer,
-                &challenge,
-            );
+            let code =
+                verification_code(&self.transfer_key.token, &self.node.id(), &peer, &challenge);
             let _ = events.send(SendEvent::Confirm { code: code.clone() });
             if !confirm(code).await {
                 wire::write(

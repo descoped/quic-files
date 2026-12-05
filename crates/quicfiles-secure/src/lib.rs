@@ -74,7 +74,10 @@ mod tests {
 
     #[test]
     fn the_code_depends_on_the_challenge() {
-        let (a, b) = (SecretKey::generate().public(), SecretKey::generate().public());
+        let (a, b) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
         let token = [7u8; 16];
         assert_eq!(
             verification_code(&token, &a, &b, &[1; 16]),

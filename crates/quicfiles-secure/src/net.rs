@@ -12,14 +12,17 @@ use crate::{ALPN, ALPN_PAIR, ALPN_PUSH};
 
 /// An endpoint with `secret` as its key: a machine's own key, or one made for one transfer, so that two
 /// transfers cannot be linked to each other. `port`, when given, is the UDP port to listen on (one forwarded
-/// in the router, or the machine's usual one); otherwise any free port.
-pub async fn endpoint(secret: SecretKey, port: Option<u16>) -> Result<Endpoint> {
+/// in the router, or the machine's usual one); otherwise any free port. With `loopback`, it listens on
+/// 127.0.0.1 only, which no other machine can reach: for tests.
+pub async fn endpoint(secret: SecretKey, port: Option<u16>, loopback: bool) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(secret)
         .relay_mode(RelayMode::Disabled)
         .clear_address_lookup()
         .alpns(vec![ALPN.to_vec(), ALPN_PAIR.to_vec(), ALPN_PUSH.to_vec()]);
-    if let Some(port) = port {
+    if loopback {
+        builder = builder.bind_addr(SocketAddr::from(([127, 0, 0, 1], port.unwrap_or(0))))?;
+    } else if let Some(port) = port {
         builder = builder
             .bind_addr(SocketAddr::from(([0, 0, 0, 0], port)))?
             .bind_addr(SocketAddr::from(([0u16; 8], port)))?;

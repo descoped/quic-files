@@ -28,9 +28,14 @@ fn folder(root: &Path) -> std::path::PathBuf {
 }
 
 async fn node() -> (Arc<Node>, UnboundedReceiver<IncomingPush>) {
-    Node::bind(SecretKey::generate(), &Listen::default())
-        .await
-        .unwrap()
+    // On loopback: the tests never listen on the network, nor ask the firewall to let them.
+    let listen = Listen {
+        loopback: true,
+        ..Listen::default()
+    };
+    let bound = Node::bind(SecretKey::generate(), &listen).await.unwrap();
+    assert!(bound.0.addrs().iter().all(|a| a.ip().is_loopback()));
+    bound
 }
 
 #[tokio::test]
@@ -213,7 +218,10 @@ async fn gives_back_where_the_file_was_saved() {
     .unwrap();
     assert_eq!(saved, dest.join("notes (2).txt"));
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), "new");
-    assert_eq!(std::fs::read_to_string(dest.join("notes.txt")).unwrap(), "old");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("notes.txt")).unwrap(),
+        "old"
+    );
     sending.await.unwrap().unwrap();
 }
 

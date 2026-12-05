@@ -43,7 +43,9 @@ pub struct Push {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Pair {
     /// From the inviter, after the joiner's hello: the challenge the code is made with.
-    Challenge { challenge: String },
+    Challenge {
+        challenge: String,
+    },
     /// From the one who joins: the invite's secret, its owner's name and where it can be reached.
     Hello {
         token: String,
@@ -67,7 +69,9 @@ pub enum Pair {
 pub enum Response {
     /// The sender asks its owner to confirm the code, made with this challenge; the recipient shows it.
     /// Only for someone the sender does not trust yet: a contact or a confirmed recipient goes straight on.
-    Challenge { challenge: String },
+    Challenge {
+        challenge: String,
+    },
     /// The sender has confirmed the code; here is what it offers.
     Offer {
         manifest: Manifest,
