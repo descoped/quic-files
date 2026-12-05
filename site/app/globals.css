@@ -778,58 +778,14 @@ a {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Every page has the menu: in the documentation it shows the sidebar, elsewhere the header's links */
+  /* Every page has the menu button; the menu itself is #mobile-menu ("The menu of a phone", below) */
   .menu-button {
     display: flex;
   }
 
-  /* Open, the header scrolls with the page: on a phone held sideways a sticky header with the links would leave
-     little height for the sidebar under it */
-  .menu-open .site-header {
-    position: static;
-  }
-
-  /* Open, the header's links wrap to a column of their own under the logo, above the sidebar if the page has one */
-  .menu-open .site-header-inner {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: var(--header-height);
-  }
-
-  .menu-open .header-actions {
-    min-height: var(--header-height);
-  }
-
-  .menu-open .header-nav {
-    display: flex;
-    flex-basis: 100%;
-    flex-direction: column;
-    gap: 0;
-    order: 3;
-    padding-bottom: var(--space-3);
-  }
-
-  .menu-open .header-nav a {
-    color: var(--color-text);
-    font-size: 1rem;
-    padding: 0.6rem 0;
-  }
-
+  /* The documentation's sidebar is in the menu */
   .sidebar {
-    border-bottom: 1px solid var(--color-border);
-    border-right: none;
     display: none;
-    max-height: none;
-    padding: var(--space-4) var(--gutter);
-    position: static;
-  }
-
-  .menu-open .sidebar {
-    display: block;
-  }
-
-  .sidebar a {
-    padding: 0.45rem 0;
   }
 
   .prose .anchor {
@@ -957,4 +913,74 @@ a {
 /* The menu is a narrow window: shown at its own size (the picture is at twice it), not across the column */
 .landing img[src*='app-menu'] {
   max-width: min(100%, 25rem);
+}
+
+/* The menu of a phone (components/menu-button.tsx): over the page, under the sticky header, as tall as the screen
+   with its browser bars shown (dvh), scrolling on its own while the page behind stays still. Clear of the home
+   indicator and, on its side, of the notch (the gutter). Each link is a 44 px target. */
+.mobile-menu {
+  display: none;
+}
+
+@media (max-width: 48rem) {
+  /* On the root element only: it stops the page scrolling and keeps the header sticky (on the body too, the body
+     would become a scroll box of its own, and the header would scroll away with the page) */
+  .menu-open {
+    overflow: hidden;
+  }
+
+  /* Solid while the menu is open: the page's text must not show through the header's blur */
+  .menu-open .site-header {
+    backdrop-filter: none;
+    background: var(--color-bg);
+  }
+
+  .menu-open .mobile-menu {
+    background: var(--color-bg);
+    bottom: 0;
+    display: block;
+    left: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-2) var(--gutter) calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+    position: fixed;
+    right: 0;
+    top: calc(var(--header-height) + 1px); /* under the header's bottom border */
+    z-index: 4;
+  }
+
+  .mobile-menu ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .mobile-menu ul + h2,
+  .mobile-menu ul + ul {
+    margin-top: var(--space-6);
+  }
+
+  .mobile-menu h2 {
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    margin: 0 0 var(--space-1);
+    text-transform: uppercase;
+  }
+
+  .mobile-menu a {
+    align-items: center;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-text);
+    display: flex;
+    font-size: 1.05rem;
+    min-height: 2.75rem;
+    text-decoration: none;
+  }
+
+  .mobile-menu a[aria-current='page'] {
+    color: var(--color-accent);
+    font-weight: 600;
+  }
 }

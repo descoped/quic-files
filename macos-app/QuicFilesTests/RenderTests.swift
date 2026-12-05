@@ -4,7 +4,8 @@ import Testing
 @testable import QuicFiles
 
 /// Draws the windows (the menu, the main window, the new-share form, direct transfers and contacts) with sample data
-/// to PNGs, to look at the layout without clicking the menu bar, and for the site's pictures. Runs only when `SNAPSHOT_DIR` is set (`TEST_RUNNER_SNAPSHOT_DIR=… xcodebuild test`).
+/// to PNGs, to look at the layout without clicking the menu bar, and for the site's pictures. Runs only when
+/// `SNAPSHOT_DIR` is set (`TEST_RUNNER_SNAPSHOT_DIR=… xcodebuild test`).
 struct RenderTests {
     nonisolated private static let dir = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"]
 
