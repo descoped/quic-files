@@ -1,0 +1,41 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+/** Where a download button leads before the build knows the file: the latest release's page, the platform after # */
+const latestRelease = 'https://github.com/descoped/quic-files/releases/latest'
+
+// The file of each platform, as scripts/download-link.mjs accepts it
+const version = '[0-9][0-9A-Za-z.+-]*'
+const base = `^https://github\\.com/descoped/quic-files/releases/download/v${version}/QuicFiles-${version}`
+const platforms: Record<string, RegExp> = {
+  macos: new RegExp(`${base}\\.dmg$`),
+  'windows-x64': new RegExp(`${base}-windows-x64\\.zip$`),
+  'linux-x86_64': new RegExp(`${base}-linux-x86_64\\.tar\\.gz$`),
+  'linux-arm64': new RegExp(`${base}-linux-arm64\\.tar\\.gz$`),
+}
+
+/**
+ * A page's HTML with each download button (`…/releases/latest#<platform>`) pointed at that platform's file of the
+ * latest release, as scripts/download-link.mjs found it before the build. A button without one keeps the release
+ * page.
+ */
+export async function withDownloadLinks(html: string): Promise<string> {
+  if (!html.includes(latestRelease)) return html
+  let found: Record<string, unknown>
+  try {
+    found = JSON.parse(await readFile(join(process.cwd(), 'generated', 'download.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >
+  } catch {
+    return html
+  }
+  let out = html
+  for (const [platform, pattern] of Object.entries(platforms)) {
+    const url = found[platform]
+    if (typeof url === 'string' && pattern.test(url)) {
+      out = out.replaceAll(`href="${latestRelease}#${platform}"`, `href="${url}"`)
+    }
+  }
+  return out
+}
