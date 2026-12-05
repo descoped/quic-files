@@ -1,4 +1,4 @@
-//! Prints where this machine can be reached for a direct transfer, and whether the router opened a port.
+//! Prints where this machine can be reached for a direct transfer: its addresses on this network.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (node, _) = quicfiles_secure::Node::bind(

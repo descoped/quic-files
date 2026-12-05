@@ -57,7 +57,7 @@ enum Cmd {
         #[arg(long)]
         time: Option<humantime::Duration>,
     },
-    /// Confidential files straight to a friend's QuicFiles client: end-to-end encrypted, direct, with no
+    /// Confidential files straight to another QuicFiles client on this network: end-to-end encrypted, direct, with no
     /// server, relay or Cloudflare in between.
     #[command(subcommand)]
     Secure(SecureCmd),
@@ -75,7 +75,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum SecureCmd {
-    /// Offer a file or folder; prints a ticket to give your friend, then waits for them.
+    /// Offer a file or folder; prints a transfer key to give the recipient, then waits for them.
     Send {
         /// The file or folder to send. A folder is sent as its files, not as a zip.
         path: PathBuf,
@@ -85,14 +85,14 @@ enum SecureCmd {
         /// Listen on this UDP port, one you forwarded in your router to this machine.
         #[arg(long)]
         port: Option<u16>,
-        /// Your public IP address, put in the ticket with --port, when the router has a port forwarded.
+        /// Your public IP address, put in the transfer key with --port, when the router has a port forwarded.
         #[arg(long, value_name = "IP")]
         public: Option<std::net::IpAddr>,
     },
-    /// Receive with the ticket your friend gave you.
+    /// Receive with the transfer key the sender gave you.
     Receive {
-        /// The ticket, starting with qf1-.
-        ticket: String,
+        /// The transfer key, starting with qf1-.
+        transfer_key: String,
         /// The folder to save in; the current folder if left out.
         #[arg(long)]
         to: Option<PathBuf>,
@@ -138,6 +138,11 @@ struct SendArgs {
     /// Without it, the file is end-to-end encrypted and the link carries the key after `#`.
     #[arg(long)]
     open: bool,
+    /// A network link: served over HTTPS on this computer's own address, for a device on the same network
+    /// with only curl (a router, a NAS). Prints, and copies, the curl command to paste on it. No Cloudflare,
+    /// and no port opened in the router.
+    #[arg(long, conflicts_with_all = ["local", "open", "allow", "passphrase"])]
+    network: bool,
 }
 
 #[tokio::main]
@@ -157,9 +162,11 @@ async fn main() -> Result<()> {
             port,
             public,
         }) => secure::send(path, only, port, public).await,
-        Cmd::Secure(SecureCmd::Receive { ticket, to, yes }) => {
-            secure::receive_cmd(ticket, to, yes).await
-        }
+        Cmd::Secure(SecureCmd::Receive {
+            transfer_key,
+            to,
+            yes,
+        }) => secure::receive_cmd(transfer_key, to, yes).await,
         Cmd::Extend {
             id,
             downloads,
@@ -194,21 +201,29 @@ async fn send(args: SendArgs) -> Result<()> {
         local: args.local,
         include: Vec::new(),
         open: args.open,
+        network: args.network,
     };
     quicfiles_core::engine::validate(&req)?;
 
     let client = connect().await?;
-    say(if path.is_dir() {
-        "Zipping the folder and opening the tunnel…"
-    } else {
-        "Opening the tunnel…"
+    say(match (path.is_dir(), args.network) {
+        (true, true) => "Zipping the folder…",
+        (false, true) => "Starting the network link…",
+        (true, false) => "Zipping the folder and opening the tunnel…",
+        (false, false) => "Opening the tunnel…",
     });
     let share = client.create(&req).await?;
     let mut events = client.events().await?;
 
     render::summary(&share);
-    if !args.no_copy && desktop::copy_to_clipboard(&share.link) {
-        say("The link is on your clipboard.");
+    // A network link's command goes to the clipboard, ready to paste into the other machine's terminal.
+    let copy = share.curl.as_deref().unwrap_or(&share.link);
+    if !args.no_copy && desktop::copy_to_clipboard(copy) {
+        say(if share.curl.is_some() {
+            "The curl command is on your clipboard."
+        } else {
+            "The link is on your clipboard."
+        });
     }
     if args.qr {
         match desktop::qr_code(&share.link) {
@@ -216,7 +231,7 @@ async fn send(args: SendArgs) -> Result<()> {
             None => say("Could not draw a QR code for this link."),
         }
     }
-    if !args.local {
+    if !args.local && !args.network {
         say(
             "(A new link can take up to a minute before it opens: DNS servers learn new names slowly.)",
         );

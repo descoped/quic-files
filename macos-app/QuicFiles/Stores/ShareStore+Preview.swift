@@ -12,7 +12,7 @@ extension ShareStore {
             id: "6db31a8d", name: "Trip photos.zip", path: "/Users/me/Pictures/Trip photos", len: 432_300_000,
             zippedFiles: 214, sha256: "90404efe", link: "https://quiet-river-1234.trycloudflare.com/9f2c4be41a",
             createdAt: now, expiresAt: now + 86_000, maxDownloads: 1, completed: 0,
-            allow: ["friend@example.com"], passphrase: true, activeDownloads: 0
+            allow: ["name@example.com"], passphrase: true, activeDownloads: 0
         )
         let report = ShareInfo(
             id: "a1b2c3d4", name: "Quarterly report.pdf", path: "/Users/me/Documents/Quarterly report.pdf",

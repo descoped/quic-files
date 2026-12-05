@@ -1,4 +1,4 @@
-//! The receiving side: connects to the sender named in a ticket and shows the verification code, or takes
+//! The receiving side: connects to the sender named in a transfer key and shows the verification code, or takes
 //! what a contact pushes. Either way each file is saved only after its checksum matches, and an interrupted
 //! file resumes from where it stopped.
 
@@ -18,7 +18,7 @@ use crate::{
     ALPN,
     manifest::{Manifest, hash_file},
     node::{IncomingPush, Stream, deliver},
-    ticket::Ticket,
+    transfer_key::TransferKey,
     verification_code,
     wire::{self, Request, Response},
 };
@@ -39,17 +39,20 @@ pub enum ReceiveEvent {
     Verified { index: usize },
 }
 
-/// Fetches what the ticket's sender offers into `dest`, connecting from `ep`. `accept` sees the offer first
+/// Fetches what the transfer key's sender offers into `dest`, connecting from `ep`. `accept` sees the offer first
 /// and may decline it. Returns where it was saved (the file, or the folder), or None when declined.
 pub async fn receive<F: Future<Output = bool>>(
     ep: &Endpoint,
-    ticket: &Ticket,
+    transfer_key: &TransferKey,
     dest: &Path,
     accept: impl FnOnce(Manifest) -> F,
     events: UnboundedSender<ReceiveEvent>,
 ) -> Result<Option<PathBuf>> {
-    let conn = match tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(ticket.endpoint_addr(), ALPN))
-        .await
+    let conn = match tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        ep.connect(transfer_key.endpoint_addr(), ALPN),
+    )
+    .await
     {
         Ok(Ok(conn)) => conn,
         Ok(Err(e)) => bail!("could not reach the sender directly: {e}"),
@@ -63,12 +66,12 @@ pub async fn receive<F: Future<Output = bool>>(
     wire::write(
         &mut tx,
         &Request::Hello {
-            token: data_encoding::HEXLOWER.encode(&ticket.token),
+            token: data_encoding::HEXLOWER.encode(&transfer_key.token),
         },
     )
     .await?;
     let _ = events.send(ReceiveEvent::Code {
-        code: verification_code(&ticket.token, &ticket.sender, &ep.id()),
+        code: verification_code(&transfer_key.token, &transfer_key.sender, &ep.id()),
     });
 
     let manifest = match wire::read(&mut rx).await? {

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// One direct transfer: the ticket to give, the code to compare, the files offered, the progress, the end.
+/// One direct transfer: the transfer key to give, the code to compare, the files offered, the progress, the end.
 struct TransferDetailView: View {
     @Environment(ShareStore.self) private var store
     let transfer: TransferInfo
@@ -53,14 +53,14 @@ struct TransferDetailView: View {
                     } label: {
                         Label("Cancel", systemImage: "xmark.circle")
                     }
-                    .help(sending ? "Stop: the ticket stops working at once" : "Stop receiving")
+                    .help(sending ? "Stop: the transfer key stops working at once" : "Stop receiving")
                 }
             }
         }
     }
 
     /// Pushed to a contact, waiting for their answer: the waiting line says what is happening.
-    private var offeringToContact: Bool { sending && transfer.state == .waiting && !transfer.givesTicket }
+    private var offeringToContact: Bool { sending && transfer.state == .waiting && !transfer.givesTransferKey }
 
     private var sizeLine: String {
         guard !transfer.files.isEmpty else {
@@ -68,24 +68,24 @@ struct TransferDetailView: View {
         }
         let count = transfer.files.count
         let what = count == 1 ? "File" : "\(count) files"
-        return "\(what) · \(Format.bytes(transfer.total)) · \(sending ? "to" : "from") \(transfer.friend)"
+        return "\(what) · \(Format.bytes(transfer.total)) · \(sending ? "to" : "from") \(transfer.peer)"
     }
 
     @ViewBuilder
     private var stateBox: some View {
         switch transfer.state {
-        case .waiting where transfer.givesTicket:
-            TicketBox(transfer: transfer)
+        case .waiting where transfer.givesTransferKey:
+            TransferKeyBox(transfer: transfer)
         case .waiting where sending:
-            Waiting(text: transfer.message ?? "Waiting for \(transfer.friend) to answer…")
+            Waiting(text: transfer.message ?? "Waiting for \(transfer.peer) to answer…")
         case .waiting:
-            Waiting(text: "Connecting directly to \(transfer.friend)…")
+            Waiting(text: "Connecting directly to \(transfer.peer)…")
         case .confirmCode:
             CodeBox(
                 code: transfer.code ?? "",
-                title: "Someone connected with the ticket",
-                text: "Ask your friend to read you the code on their screen. Send only if it is the same: "
-                    + "if not, someone else has the ticket."
+                title: "Someone connected with the transfer key",
+                text: "Ask the recipient to read you the code on their screen. Send only if it is the same: "
+                    + "if not, someone else has the transfer key."
             ) {
                 HStack {
                     Button("Codes Match, Send") { direct.answer(transfer, accept: true) }
@@ -97,10 +97,10 @@ struct TransferDetailView: View {
         case .showCode:
             CodeBox(
                 code: transfer.code ?? "",
-                title: "Read this code to your friend",
+                title: "Read this code to the sender",
                 text: "By phone or in person. The files come once they confirm it is the code they see."
             ) {
-                Waiting(text: "Waiting for your friend to confirm…")
+                Waiting(text: "Waiting for the sender to confirm…")
             }
         case .offered:
             OfferBox(transfer: transfer)
@@ -111,7 +111,7 @@ struct TransferDetailView: View {
                 symbol: "checkmark.seal.fill", color: .green,
                 title: sending ? "Sent" : "Received",
                 text: sending
-                    ? "\(transfer.friend.capitalizedFirst) has every file, and each one matched its checksum."
+                    ? "\(transfer.peer.capitalizedFirst) has every file, and each one matched its checksum."
                     : "Every file arrived and matched its checksum."
             ) {
                 if !sending, let saved = transfer.saved {
@@ -132,7 +132,7 @@ struct TransferDetailView: View {
                             }
                         }
                     }
-                    .help("Connect again with the same ticket; what already arrived is kept")
+                    .help("Connect again with the same transfer key; what already arrived is kept")
                 }
             }
         case .cancelled:
@@ -154,18 +154,18 @@ struct DirectBadge: View {
     }
 }
 
-/// The ticket to give the friend, and whether they can reach this Mac.
-private struct TicketBox: View {
+/// The transfer key to give the recipient, and who can reach this Mac.
+private struct TransferKeyBox: View {
     @Environment(ShareStore.self) private var store
     let transfer: TransferInfo
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Give your friend this ticket, privately")
+                Text("Give the recipient this transfer key, privately")
                     .font(.headline)
-                // One line: a wrapped ticket gets hyphens that are not in it. Copy takes the whole of it.
-                Text(transfer.ticket ?? "")
+                // One line: a wrapped transfer key gets hyphens that are not in it. Copy takes the whole of it.
+                Text(transfer.transferKey ?? "")
                     .font(.system(.body, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -175,19 +175,19 @@ private struct TicketBox: View {
                     .background(.background, in: RoundedRectangle(cornerRadius: 6))
                 HStack {
                     Button {
-                        store.direct.copyTicket(transfer)
+                        store.direct.copyTransferKey(transfer)
                     } label: {
                         let copied = store.direct.copiedID == transfer.id
-                        Label(copied ? "Copied" : "Copy Ticket", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label(copied ? "Copied" : "Copy Transfer Key", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(.borderedProminent)
-                    if let ticket = transfer.ticket {
-                        ShareLink(item: ticket) {
+                    if let transferKey = transfer.transferKey {
+                        ShareLink(item: transferKey) {
                             Label("Send…", systemImage: "square.and.arrow.up")
                         }
                     }
                 }
-                Text("They open QuicFiles, choose Receive from a Friend and paste it. It works once, and only "
+                Text("They open QuicFiles, choose Receive with a Transfer Key and paste it. It works once, and only "
                     + "while QuicFiles runs here. Whoever has it can ask for the files, so you compare a code "
                     + "before anything is sent.")
                     .font(.caption)
@@ -195,16 +195,15 @@ private struct TicketBox: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if !transfer.reachableFromInternet {
                     Label {
-                        Text("Only Macs and PCs on your network can reach you now: your router did not open a port "
-                            + "when asked. For a friend elsewhere, turn on UPnP or NAT-PMP in the router, or forward "
-                            + "a UDP port to this Mac and enter it in Settings ▸ Direct.")
+                        Text("Only Macs and PCs on this network can connect (home, office or company VPN): QuicFiles "
+                            + "opens no port in the router. For someone elsewhere, share a sealed link.")
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                Waiting(text: "Waiting for your friend to connect…")
+                Waiting(text: "Waiting for the recipient to connect…")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
@@ -239,7 +238,7 @@ struct CodeBox<Actions: View>: View {
     }
 }
 
-/// What the friend offers, to take or decline.
+/// What the sender offers, to take or decline.
 private struct OfferBox: View {
     @Environment(ShareStore.self) private var store
     let transfer: TransferInfo
@@ -247,7 +246,7 @@ private struct OfferBox: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text("\(transfer.friend.capitalizedFirst) offers \(transfer.title)")
+                Text("\(transfer.peer.capitalizedFirst) offers \(transfer.title)")
                     .font(.headline)
                 Text("\(transfer.files.count) file\(transfer.files.count == 1 ? "" : "s"), "
                     + "\(Format.bytes(transfer.total)), to save in \(transfer.path)")

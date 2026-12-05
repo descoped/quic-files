@@ -37,12 +37,12 @@ struct APITests {
         {"id":"6db31a8d","name":"Trip photos.zip","path":"/Users/me/Trip photos","len":2001107,"zipped_files":2,
          "sha256":"90404efea59da73d1789d048e9d3a90157bbc31c9d5e1086f0f491673c66e75d",
          "link":"https://quiet-river-1234.trycloudflare.com/acb0","created_at":1796414000,"expires_at":1796421200,
-         "max_downloads":2,"completed":0,"allow":["friend@example.com"],"passphrase":true,"active_downloads":0}
+         "max_downloads":2,"completed":0,"allow":["name@example.com"],"passphrase":true,"active_downloads":0}
         """#
         let share = try decoder.decode(ShareInfo.self, from: Data(json.utf8))
         #expect(share.zippedFiles == 2)
         #expect(share.maxDownloads == 2)
-        #expect(share.allow == ["friend@example.com"])
+        #expect(share.allow == ["name@example.com"])
         #expect(Format.access(share) == "Email PIN + Passphrase")
         #expect(Format.downloads(share) == "0 of 2 downloads")
     }

@@ -1,6 +1,6 @@
 //! Pairing: two machines become contacts. One makes an invite and gives it to the other privately; the
-//! other connects with it, and the inviter's owner checks a code with the friend, once. From then on each
-//! knows the other's key, so files go between them without tickets or codes.
+//! other connects with it, and the inviter's owner checks a code with the other side, once. From then on each
+//! knows the other's key, so files go between them without transfer keys or codes.
 
 use std::{net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
 
@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ALPN_PAIR,
     node::{Joiner, Node, Route, deliver},
-    ticket::{decode, encode},
+    transfer_key::{decode, encode},
     verification_code,
     wire::{self, Pair},
 };
 
 const PREFIX: &str = "qf1p-";
 
-/// What the inviter gives its friend: its key, where it can be reached, a one-time secret, and its name.
+/// What the inviter gives the other side: its key, where it can be reached, a one-time secret, and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     pub inviter: EndpointId,
@@ -39,7 +39,7 @@ impl FromStr for Invite {
     fn from_str(s: &str) -> Result<Invite> {
         let invite: Invite = decode(PREFIX, "invite", s)?;
         if invite.addrs.is_empty() {
-            bail!("the invite has no address to reach your friend at");
+            bail!("the invite has no address to reach the other side at");
         }
         Ok(invite)
     }
@@ -53,7 +53,7 @@ pub struct Paired {
     pub addrs: Vec<SocketAddr>,
 }
 
-/// An invite waiting for the friend.
+/// An invite waiting for the other side.
 pub struct Inviting {
     node: Arc<Node>,
     route: Route<Joiner>,
@@ -80,8 +80,8 @@ impl Inviting {
         &self.invite
     }
 
-    /// Waits for the friend. `confirm` gets the code and the name the friend gives itself, and says whether
-    /// the friend read the same code; until then nothing is told. Someone not confirmed is turned away, and
+    /// Waits for the other side. `confirm` gets the code and the name it gives itself, and says whether
+    /// the other side read the same code; until then nothing is told. Someone not confirmed is turned away, and
     /// the invite waits on.
     pub async fn run<F: Future<Output = bool>>(
         mut self,
@@ -102,7 +102,7 @@ impl Inviting {
                 wire::write(
                     &mut stream.tx,
                     &Pair::Refused {
-                        reason: "your friend did not confirm the code".into(),
+                        reason: "the other side did not confirm the code".into(),
                     },
                 )
                 .await?;
@@ -119,7 +119,7 @@ impl Inviting {
             .await?;
             match tokio::time::timeout(Duration::from_secs(30), wire::read(&mut stream.rx)).await {
                 Ok(Ok(Pair::Done)) => {}
-                _ => bail!("your friend's machine did not finish pairing"),
+                _ => bail!("the other machine did not finish pairing"),
             }
             let _ = tokio::time::timeout(Duration::from_secs(5), stream.conn.closed()).await;
             return Ok(Paired {
@@ -131,8 +131,8 @@ impl Inviting {
     }
 }
 
-/// Joins with a friend's invite: connects, shows the code (through `on_code`) for the friend to check, and
-/// once the friend confirmed it, returns the friend as a contact.
+/// Joins with an invite: connects, shows the code (through `on_code`) for the other side to check, and
+/// once it confirmed it, returns the other side as a contact.
 pub async fn join(
     node: &Node,
     invite: &Invite,
@@ -152,8 +152,12 @@ pub async fn join(
     .await
     {
         Ok(Ok(conn)) => conn,
-        Ok(Err(e)) => bail!("could not reach your friend directly: {e}"),
-        Err(_) => bail!("could not reach your friend directly within 20 seconds"),
+        Ok(Err(e)) => {
+            bail!("could not reach the other machine directly (it must be on this network): {e}")
+        }
+        Err(_) => bail!(
+            "could not reach the other machine directly within 20 seconds (it must be on this network)"
+        ),
     };
     let (mut tx, mut rx) = conn.open_bi().await?;
     wire::write(
@@ -185,7 +189,7 @@ pub async fn join(
                 },
             })
         }
-        Pair::Refused { reason } => bail!("your friend refused: {reason}"),
-        _ => bail!("your friend's machine answered out of turn"),
+        Pair::Refused { reason } => bail!("the other side refused: {reason}"),
+        _ => bail!("the other machine answered out of turn"),
     }
 }

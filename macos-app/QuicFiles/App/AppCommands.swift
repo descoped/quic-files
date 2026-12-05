@@ -24,14 +24,14 @@ struct AppCommands: Commands {
                 }
             }
             .keyboardShortcut("n")
-            Button("Receive from a Friend…") {
+            Button("Receive with a Transfer Key…") {
                 showMainWindow()
                 store.selection = .receive
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
         }
         CommandMenu("Share") {
-            Button("Copy Link") { store.selectedShare.map(store.copy) }
+            Button(store.selectedShare?.copyTitle ?? "Copy Link") { store.selectedShare.map(store.copy) }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(store.selectedShare == nil)
             Button("Show in Finder") { store.selectedShare.map { reveal($0.path) } }

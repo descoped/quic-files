@@ -10,7 +10,11 @@ struct ShareDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ItemHeader(path: share.path, name: share.name, detail: sizeLine)
-                linkBox
+                if let curl = share.curl {
+                    curlBox(curl)
+                } else {
+                    linkBox
+                }
                 if let transfer = store.transfers[share.id] {
                     progressBox(transfer)
                 }
@@ -92,6 +96,49 @@ struct ShareDetailView: View {
         }
     }
 
+    /// A network link: the command to paste into the other device's terminal.
+    private func curlBox(_ curl: String) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(curl)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button {
+                        store.copy(share)
+                    } label: {
+                        Label(store.copiedShareID == share.id ? "Copied" : share.copyTitle,
+                              systemImage: store.copiedShareID == share.id ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("For macOS, Linux and devices such as a router or a NAS")
+                    if share.curlWindows != nil {
+                        Button {
+                            store.copyForWindows(share)
+                        } label: {
+                            Label(store.copiedWindowsShareID == share.id ? "Copied" : "Copy for Windows",
+                                  systemImage: store.copiedWindowsShareID == share.id ? "checkmark" : "doc.on.doc")
+                        }
+                        .help("For PowerShell or the Command Prompt on Windows: it runs curl.exe")
+                    }
+                }
+                Label {
+                    Text("Paste it into the terminal of a device on this network, such as a router or a NAS: the file "
+                        + "is saved in the folder it runs in. curl checks this link's own key, so nothing else can "
+                        + "pose as this Mac. If the download breaks off, run the same command again: it resumes.")
+                } icon: {
+                    Image(systemName: "lock.shield.fill").foregroundStyle(.green)
+                }
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(6)
+        } label: {
+            Label("curl Command", systemImage: "terminal")
+        }
+    }
+
     private func progressBox(_ transfer: Transfer) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
@@ -140,7 +187,7 @@ struct ShareDetailView: View {
                                 Image(systemName: "doc.on.doc")
                             }
                             .buttonStyle(.borderless)
-                            .help("Copy the checksum, so your friend can check the file arrived whole")
+                            .help("Copy the checksum, so the recipient can check the file arrived whole")
                         }
                     }
                 }

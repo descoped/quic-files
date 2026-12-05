@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 import Observation
 
-/// The direct transfers: files straight to or from a friend's QuicFiles, with nobody in between, and the
-/// contacts they go to without tickets. They run in the daemon; this follows them through the events
+/// The direct transfers: files straight to or from another QuicFiles, with nobody in between, and the
+/// contacts they go to without transfer keys. They run in the daemon; this follows them through the events
 /// `ShareStore` passes on, and keeps the finished transfers between launches.
 @Observable
 final class DirectStore {
@@ -24,17 +24,17 @@ final class DirectStore {
     private(set) var log: [String: [ActivityEntry]] = [:]
     private(set) var isStarting = false
     var startError: String?
-    /// Shown briefly after a ticket is copied.
+    /// Shown briefly after a transfer key is copied.
     private(set) var copiedID: String?
 
-    /// The tickets received with, so a failed transfer can be tried again: it resumes where it stopped.
-    private var tickets: [String: ReceiveDirect] = [:]
+    /// The transfer keys received with, so a failed transfer can be tried again: it resumes where it stopped.
+    private var transferKeys: [String: ReceiveDirect] = [:]
 
     /// The daemon to talk to; set by `ShareStore`.
     var client: () async throws -> DaemonClient = { throw DaemonError.message("The sharing service is not running.") }
     /// Called when a transfer needs the owner: to compare a code, or to take files. Or when one finished.
     var attention: (TransferInfo) -> Void = { _ in }
-    /// Called when a friend joined with an invite and the owner compares the code.
+    /// Called when the other side joined with an invite and the owner compares the code.
     var pairingAttention: (PairingInfo) -> Void = { _ in }
 
     private let history: DirectHistory
@@ -52,7 +52,7 @@ final class DirectStore {
         let finished = transfers.filter { $0.state.isFinished }
         history.save(finished.reversed().map { t in
             var kept = t
-            kept.ticket = nil
+            kept.transferKey = nil
             return EndedTransfer(transfer: kept, activity: log[t.id] ?? [])
         })
     }
@@ -139,19 +139,19 @@ final class DirectStore {
                 return ("info.circle", message)
             }
             return sending
-                ? ("ticket", "Ready. Waiting for your friend to connect with the ticket.")
+                ? ("ticket", "Ready. Waiting for the recipient to connect with the transfer key.")
                 : ("antenna.radiowaves.left.and.right", "Connecting directly to the sender…")
         case .confirmCode:
-            return ("person.badge.key", "Someone connected with the ticket. Check the code with your friend.")
+            return ("person.badge.key", "Someone connected with the transfer key. Check the code with the recipient.")
         case .showCode:
-            return ("person.badge.key", "Connected. Read the code to your friend.")
+            return ("person.badge.key", "Connected. Read the code to the sender.")
         case .offered:
-            return ("tray.and.arrow.down", "\(t.friend.capitalizedFirst) offers \(t.title).")
+            return ("tray.and.arrow.down", "\(t.peer.capitalizedFirst) offers \(t.title).")
         case .transferring:
             return ("arrow.left.arrow.right", sending ? (t.message ?? "Sending directly.") : "Receiving directly.")
         case .done:
             return ("checkmark.seal", sending
-                ? "Sent. \(t.friend.capitalizedFirst) has every file, and each matched its checksum."
+                ? "Sent. \(t.peer.capitalizedFirst) has every file, and each matched its checksum."
                 : "Received. Every file matched its checksum.")
         case .failed:
             return ("exclamationmark.triangle", t.message ?? "It failed.")
@@ -171,29 +171,29 @@ final class DirectStore {
 
     // MARK: What the windows ask
 
-    /// Lists and checksums what is sent and returns the transfer with its ticket; nil when it failed, with
+    /// Lists and checksums what is sent and returns the transfer with its transfer key; nil when it failed, with
     /// the reason in `startError`.
     func send(_ request: SendDirect) async -> TransferInfo? {
         await starting { try await $0.sendDirect(request) }
     }
 
-    func receive(ticket: String, into folder: URL) async -> TransferInfo? {
-        let request = ReceiveDirect(ticket: ticket, dest: folder.standardizedFileURL.path)
+    func receive(transferKey: String, into folder: URL) async -> TransferInfo? {
+        let request = ReceiveDirect(transferKey: transferKey, dest: folder.standardizedFileURL.path)
         let started = await starting { try await $0.receiveDirect(request) }
         if let started {
-            tickets[started.id] = request
+            transferKeys[started.id] = request
         }
         return started
     }
 
-    /// Tries a failed receive again with the same ticket; what already arrived is kept, and it resumes.
+    /// Tries a failed receive again with the same transfer key; what already arrived is kept, and it resumes.
     func retry(_ t: TransferInfo) async -> TransferInfo? {
-        guard let request = tickets[t.id] else {
+        guard let request = transferKeys[t.id] else {
             return nil
         }
         let again = await starting { try await $0.receiveDirect(request) }
         if let again {
-            tickets[again.id] = request
+            transferKeys[again.id] = request
             log[again.id] = (log[t.id] ?? []) + [ActivityEntry(at: Date(), symbol: "arrow.clockwise", text: "Trying again.")]
             forget(t.id)
         }
@@ -201,7 +201,7 @@ final class DirectStore {
     }
 
     func canRetry(_ t: TransferInfo) -> Bool {
-        t.direction == .receive && (t.state == .failed || t.state == .lost) && tickets[t.id] != nil
+        t.direction == .receive && (t.state == .failed || t.state == .lost) && transferKeys[t.id] != nil
     }
 
     func answer(_ t: TransferInfo, accept: Bool) {
@@ -228,7 +228,7 @@ final class DirectStore {
         transfers.removeAll { $0.id == id }
         log[id] = nil
         speed[id] = nil
-        tickets[id] = nil
+        transferKeys[id] = nil
         saveHistory()
     }
 
@@ -238,12 +238,12 @@ final class DirectStore {
         }
     }
 
-    func copyTicket(_ t: TransferInfo) {
-        guard let ticket = t.ticket else {
+    func copyTransferKey(_ t: TransferInfo) {
+        guard let transferKey = t.transferKey else {
             return
         }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ticket, forType: .string)
+        NSPasteboard.general.setString(transferKey, forType: .string)
         copiedID = t.id
         Task {
             try? await Task.sleep(for: .seconds(2))
@@ -294,7 +294,7 @@ extension DirectStore {
         }
     }
 
-    /// Makes an invite for a friend; the pairing shows until the friend joined, or it is cancelled.
+    /// Makes an invite; the pairing shows until the other side joined, or it is cancelled.
     func invite() {
         contacting { _ = try await $0.invite() }
     }
@@ -355,7 +355,7 @@ nonisolated struct EndedTransfer: Codable, Sendable {
     let activity: [ActivityEntry]
 }
 
-/// Finished direct transfers, newest first, kept in the app's defaults between launches. Tickets are not
+/// Finished direct transfers, newest first, kept in the app's defaults between launches. Transfer keys are not
 /// kept: they are secrets, and a finished transfer has no use for one.
 nonisolated struct DirectHistory {
     static let limit = 100

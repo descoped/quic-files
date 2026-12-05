@@ -1,7 +1,7 @@
 import Foundation
 
 // Direct transfers in the daemon's control API, mirrored from `crates/quicfiles-core/src/api.rs`: files straight
-// to or from a friend's QuicFiles, end to end encrypted, with nobody in between.
+// to or from another QuicFiles, end to end encrypted, with nobody in between.
 
 nonisolated enum TransferDirection: String, Codable, Sendable {
     case send
@@ -9,9 +9,9 @@ nonisolated enum TransferDirection: String, Codable, Sendable {
 }
 
 nonisolated enum TransferState: String, Codable, Sendable {
-    /// Sending: waiting for the friend to connect with the ticket. Receiving: connecting to the sender.
+    /// Sending: waiting for the recipient to connect with the transfer key. Receiving: connecting to the sender.
     case waiting
-    /// Sending: someone connected with the ticket; the owner checks the code with the friend.
+    /// Sending: someone connected with the transfer key; the owner checks the code with the recipient.
     case confirmCode = "confirm_code"
     /// Receiving: connected; the owner reads the code to the sender, who confirms it.
     case showCode = "show_code"
@@ -44,8 +44,8 @@ nonisolated struct TransferInfo: Codable, Identifiable, Equatable, Sendable {
     var name: String
     /// Sending: what is sent. Receiving: the folder to save in.
     var path: String
-    /// Sending: the ticket to give the friend.
-    var ticket: String?
+    /// Sending: the transfer key to give the recipient.
+    var transferKey: String?
     let reachableFromInternet: Bool
     var state: TransferState
     /// The code the two compare, once someone connected.
@@ -60,15 +60,15 @@ nonisolated struct TransferInfo: Codable, Identifiable, Equatable, Sendable {
     let createdAt: UInt64
     /// The contact on the other side, by the name the owner knows it by.
     var contact: String?
-    /// Sending: whether the owner gives the ticket: always without a contact; with one, only when the
+    /// Sending: whether the owner gives the transfer key: always without a contact; with one, only when the
     /// contact could not be reached directly.
-    var showTicket: Bool?
+    var showTransferKey: Bool?
 
     var fraction: Double { total == 0 ? 0 : min(1, Double(done) / Double(total)) }
-    var title: String { name.isEmpty ? "From \(friend)" : name }
+    var title: String { name.isEmpty ? "From \(peer)" : name }
     /// Who is on the other side, for a sentence.
-    var friend: String { contact ?? "a friend" }
-    var givesTicket: Bool { direction == .send && (showTicket ?? (contact == nil)) }
+    var peer: String { contact ?? (direction == .send ? "the recipient" : "the sender") }
+    var givesTransferKey: Bool { direction == .send && (showTransferKey ?? (contact == nil)) }
     /// Where to show it in the Finder: what was saved, or sent.
     var finderPath: String { saved ?? path }
 }
@@ -78,13 +78,13 @@ nonisolated struct SendDirect: Encodable, Equatable, Sendable {
     var path: String
     /// For a folder: only these, relative to it. Empty sends all of it.
     var include: [String] = []
-    /// A contact (by id) to push to; without one, the owner gives the ticket.
+    /// A contact (by id) to push to; without one, the owner gives the transfer key.
     var to: String?
 }
 
 /// The body of `POST /v1/transfers/receive`.
 nonisolated struct ReceiveDirect: Encodable, Equatable, Sendable {
-    var ticket: String
+    var transferKey: String
     var dest: String
 }
 
@@ -93,8 +93,8 @@ nonisolated struct TransferAnswer: Encodable, Sendable {
     var accept: Bool
 }
 
-nonisolated enum Ticket {
-    /// Whether `text` looks like a QuicFiles ticket; spaces and line breaks from chat apps are allowed.
+nonisolated enum TransferKey {
+    /// Whether `text` looks like a QuicFiles transfer key; spaces and line breaks from chat apps are allowed.
     static func looksValid(_ text: String) -> Bool {
         let clean = text.filter { !$0.isWhitespace }.lowercased()
         return clean.hasPrefix("qf1-") && clean.count > 40
@@ -104,7 +104,7 @@ nonisolated enum Ticket {
 
 // MARK: Contacts and pairing
 
-/// A Mac or PC paired with this one: files go between them directly, without tickets or codes.
+/// A Mac or PC paired with this one: files go between them directly, without transfer keys or codes.
 nonisolated struct ContactInfo: Codable, Identifiable, Equatable, Hashable, Sendable {
     let id: String
     var name: String
@@ -131,16 +131,16 @@ nonisolated struct MeInfo: Codable, Equatable, Sendable {
 nonisolated enum PairingRole: String, Codable, Sendable {
     /// This Mac made the invite.
     case invite
-    /// This Mac joins with a friend's invite.
+    /// This Mac joins with an invite from the other side.
     case join
 }
 
 nonisolated enum PairingState: String, Codable, Sendable {
-    /// Inviting: waiting for the friend. Joining: connecting.
+    /// Inviting: waiting for the other side. Joining: connecting.
     case waiting
-    /// Inviting: the friend connected; the owner checks the code with the friend.
+    /// Inviting: the other side connected; the owner checks the code with them.
     case confirmCode = "confirm_code"
-    /// Joining: the owner reads the code to the friend.
+    /// Joining: the owner reads the code to the other side.
     case showCode = "show_code"
     case done
     case failed
@@ -155,9 +155,9 @@ nonisolated struct PairingInfo: Codable, Identifiable, Equatable, Sendable {
     let role: PairingRole
     var state: PairingState
     var code: String?
-    /// Inviting: the invite to give the friend.
+    /// Inviting: the invite to give the other side.
     let invite: String?
-    /// The friend's name, once known.
+    /// The other side's name, once known.
     var peer: String?
     var message: String?
     let createdAt: UInt64
@@ -183,6 +183,6 @@ nonisolated enum Invite {
 }
 
 extension String {
-    /// With a capital first letter, for a name that starts a sentence ("a friend" → "A friend").
+    /// With a capital first letter, for a name that starts a sentence ("the recipient" → "The recipient").
     nonisolated var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

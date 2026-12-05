@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Contacts: Macs and PCs paired once, comparing a code; after that, files go between them directly, without
-/// tickets or codes, and only contacts can offer this Mac files.
+/// transfer keys or codes, and only contacts can offer this Mac files.
 struct ContactsPane: View {
     @Environment(ShareStore.self) private var store
     @State private var invite = ""
@@ -55,7 +55,7 @@ struct ContactsPane: View {
                 removing = nil
             }
         } message: {
-            Text("They can no longer offer you files, and you send to them with a ticket and a code again. "
+            Text("They can no longer offer you files, and you send to them with a transfer key and a code again. "
                 + "To be contacts again, you pair again.")
         }
     }
@@ -68,8 +68,8 @@ struct ContactsPane: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Contacts")
                     .font(.title2.weight(.semibold))
-                Text("Pair once with a friend's QuicFiles, comparing a code. After that, files go between you "
-                    + "directly, without tickets or codes.")
+                Text("Pair once with another QuicFiles, comparing a code. After that, files go between you "
+                    + "directly, without transfer keys or codes.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -83,14 +83,14 @@ struct ContactsPane: View {
                     Button {
                         direct.invite()
                     } label: {
-                        Label("Invite a Friend", systemImage: "person.badge.plus")
+                        Label("Make an Invite", systemImage: "person.badge.plus")
                     }
                     .buttonStyle(.borderedProminent)
                     Text("makes an invite for you to give them.")
                         .foregroundStyle(.secondary)
                 }
                 HStack {
-                    TextField("Or paste a friend's invite (qf1p-…)", text: $invite)
+                    TextField("Or paste an invite you were given (qf1p-…)", text: $invite)
                         .font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(join)
@@ -191,14 +191,14 @@ private struct PairingBox: View {
     @State private var copied = false
 
     private var direct: DirectStore { store.direct }
-    private var friend: String { pairing.peer ?? "your friend" }
+    private var other: String { pairing.peer ?? "the other person" }
 
     var body: some View {
         switch pairing.state {
         case .confirmCode:
             CodeBox(
                 code: pairing.code ?? "",
-                title: "\(friend.capitalizedFirst) wants to become a contact",
+                title: "\(other.capitalizedFirst) wants to become a contact",
                 text: "Ask them to read you the code on their screen. Accept only if it is the same: if not, "
                     + "someone else has the invite."
             ) {
@@ -212,11 +212,11 @@ private struct PairingBox: View {
         case .showCode:
             CodeBox(
                 code: pairing.code ?? "",
-                title: "Read this code to \(friend)",
+                title: "Read this code to \(other)",
                 text: "By phone or in person. You become contacts once they confirm it is the code they see."
             ) {
                 HStack {
-                    Waiting(text: "Waiting for \(friend) to confirm…")
+                    Waiting(text: "Waiting for \(other) to confirm…")
                     Spacer()
                     Button("Cancel") { direct.cancel(pairing) }
                 }
@@ -227,7 +227,7 @@ private struct PairingBox: View {
             } else {
                 GroupBox {
                     HStack {
-                        Waiting(text: "Connecting to \(friend)…")
+                        Waiting(text: "Connecting to \(other)…")
                         Spacer()
                         Button("Cancel") { direct.cancel(pairing) }
                     }
@@ -240,7 +240,7 @@ private struct PairingBox: View {
     private var inviteBox: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Give your friend this invite, privately")
+                Text("Give the other person this invite, privately")
                     .font(.headline)
                 Text(pairing.invite ?? "")
                     .font(.system(.body, design: .monospaced))
@@ -272,7 +272,7 @@ private struct PairingBox: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Waiting(text: "Waiting for your friend to join…")
+                Waiting(text: "Waiting for the other person to join…")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)

@@ -103,7 +103,7 @@ nonisolated struct DaemonClient: Sendable {
         try APICoding.decoder().decode([TransferInfo].self, from: try await send(request("GET", "/v1/transfers")))
     }
 
-    /// Answers once the files are listed and checksummed and the router was asked for a port, with the ticket.
+    /// Answers once the files are listed and checksummed and the node listens, with the transfer key.
     func sendDirect(_ body: SendDirect) async throws -> TransferInfo {
         try await post("/v1/transfers/send", body, timeout: 600)
     }
@@ -147,7 +147,7 @@ nonisolated struct DaemonClient: Sendable {
         try APICoding.decoder().decode([PairingInfo].self, from: try await send(request("GET", "/v1/pairings")))
     }
 
-    /// Makes an invite for a friend; the pairing waits for them in the background.
+    /// Makes an invite; the pairing waits for them in the background.
     func invite() async throws -> PairingInfo {
         try await post("/v1/pairings/invite", [String: String](), timeout: 30)
     }

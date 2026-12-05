@@ -1,30 +1,33 @@
 # QuicFiles
 
-Share a file or folder from your Mac, Windows or Linux machine with someone anywhere: straight to a
-friend's QuicFiles, end to end encrypted with nobody in between, or through a download link that stops
-working after the download, after a set time, or when you stop it.
+A safe, privacy-first file exchange for Mac, Windows and Linux. Send a file or folder straight to another
+QuicFiles on the same network (home, office or company VPN), end to end encrypted with nobody in between;
+or to anyone anywhere through a sealed download link that Cloudflare carries but cannot read, and that stops
+working after the download, after a set time, or when you stop it. QuicFiles never opens a port in your
+router.
 
 ```
-quicfiles send ~/Pictures/Trip --allow friend@example.com --passphrase --qr --expires 1d
+quicfiles send ~/Documents/Report --allow name@example.com --passphrase --qr --expires 1d
 ```
 
-Or use the QuicFiles app: drop a file or folder on its window and choose **To a Friend's QuicFiles**
-(private: direct and end-to-end encrypted, you get a ticket to give your friend) or **As a Download Link**
+Or use the QuicFiles app: drop a file or folder on its window and choose **Directly to QuicFiles**
+(private: direct and end-to-end encrypted, on this network; you get a transfer key to give the recipient) or **As a Download Link**
 (through Cloudflare, end-to-end encrypted so Cloudflare cannot read the file: choose how long the link works
-and who may open it, and the link is on your clipboard). **Receive from a Friend** (⌥⌘N) takes a friend's ticket, and
-**Contacts** pairs with a friend once, after which files go between you without tickets or codes. The
-window lists every share and transfer with its link or ticket, QR code,
+and who may open it, and the link is on your clipboard) or **With curl** (for a device on this network with
+only curl, such as a router or a NAS: the curl command to paste into its terminal is on your clipboard). **Receive with a Transfer Key** (⌥⌘N) takes the sender's transfer key, and
+**Contacts** pairs with another QuicFiles once, after which files go between you without transfer keys or codes. The
+window lists every share and transfer with its link or transfer key, QR code,
 progress, checksum and activity, and keeps a history of the ended ones. The app also has a menu bar icon
 (it can be turned off in Settings), and in the Finder you can right-click a file and choose **Share with
 Link**, or drop it on the app's icon.
 
-Your friend opens the link in any current browser and downloads. Nothing to install on their side, no
+The recipient opens the link in any current browser and downloads. Nothing to install on their side, no
 account, no port opened on your router, and your IP address never reaches them.
 
 ## How it works
 
 ```
-your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ friend's browser
+your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipient's browser
              127.0.0.1 only   dials out       https://….trycloudflare.com
 ```
 
@@ -44,7 +47,7 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ friend's
   starts `quicfilesd` from beside itself, and stops it when its window closes unless links are running or
   files are on their way.
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
-- **quicfiles-secure** is the direct transfer: the node, the ticket, the code, pairing, contacts, the offer and
+- **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
 - **quicfiles-client** talks to the daemon, starting it when it is not running; the command line and the
   Windows and Linux app use it.
@@ -61,15 +64,15 @@ disk holds the zip with room to spare (512 MB at least), and refuses at once if 
 checks the receiving disk the same way before the first byte. The daemon's log is cut back to its last
 megabyte when it passes 5 MB, each time the daemon starts.
 
-## Two ways to share: a link, or straight to a friend
+## Three ways to share: a sealed link, directly on your network, or curl on your network
 
-| | Download link (`send`) | Straight to a friend (`secure send`) |
+| | Sealed link (`send`) | Directly (`secure send`) |
 |---|---|---|
-| Your friend needs | a browser | QuicFiles (Mac, Windows or Linux) |
+| The recipient needs | a browser, anywhere | QuicFiles (Mac, Windows or Linux), on the same network |
 | Goes through | Cloudflare, which carries sealed pieces it cannot open | nobody: the two machines connect directly |
 | Encryption | end to end (AES-256-GCM, the key only in the link), inside HTTPS | end to end (QUIC with TLS 1.3), keys only on the two machines |
-| Who learns your IP address | Cloudflare, not your friend | your friend, and nobody else |
-| Who gets in | whoever has the whole link (and the passphrase or email) | a contact; or whoever has the ticket **and** reads you the right code |
+| Who learns your IP address | Cloudflare, not the recipient | the recipient (a local address), and nobody else |
+| Who gets in | whoever has the whole link (and the passphrase or email) | a contact; or whoever has the transfer key **and** reads you the right code |
 
 ### The sealed link
 
@@ -79,7 +82,7 @@ https://….trycloudflare.com/<256-bit token>#<256-bit key>
 
 - **Sealed end to end.** Each link gets its own AES-256 key, and it travels only in the link after `#`:
   browsers never send that part to any server, so neither Cloudflare nor your machine's web side sees it.
-  The file goes out in sealed 1 MB pieces, and the page in your friend's browser opens them. The name, size
+  The file goes out in sealed 1 MB pieces, and the page in the recipient's browser opens them. The name, size
   and checksum are sealed too: Cloudflare sees only that some bytes went from you to them, and when.
 - **Nothing changed gets through.** Each piece is sealed with its place in the file and whether it is the
   last, under a fresh random nonce each time it is sent. A piece changed, moved, swapped, left out or cut
@@ -89,47 +92,78 @@ https://….trycloudflare.com/<256-bit token>#<256-bit key>
   computer restart goes on from there. When all are in, the file is saved to Downloads. Needs a current
   Chrome, Edge, Firefox or Safari (not a private window), and room for the file twice while it downloads;
   Firefox gives a site about a tenth of the disk.
-- **What it cannot hide.** Cloudflare sees your IP address, your friend's, the time and the amount. The
+- **What it cannot hide.** Cloudflare sees your IP address, the recipient's, the time and the amount. The
   page that opens the file comes through the same tunnel, so a Cloudflare bent on it could serve a page
   that steals the key; the page allows only its own scripts and talks only to the link
-  (Content-Security-Policy), which keeps anything else out. Your friend never sees your IP address.
-- **A plain link** (`send --open`) skips the sealing for a recipient without a current browser, such as
-  `curl`; Cloudflare can then read the file.
+  (Content-Security-Policy), which keeps anything else out. The recipient never sees your IP address.
+- **A plain link** (`send --open`) skips the sealing for a recipient without a current browser; Cloudflare
+  can then read the file. For a device on the same network, use a network link instead.
 
-For files that should touch no one else's servers at all, use **secure send**:
+### The network link: curl on this network
+
+For a device on the same network that has nothing but a shell and curl (a router, a NAS, a server),
+`send --network` (**With curl** in the app) serves the file over HTTPS on this machine's own network
+address, and puts on the clipboard a command to paste into the device's terminal:
 
 ```
-quicfiles secure send ~/Documents/Contract          # prints a ticket, qf1-…; give it to your friend
-quicfiles secure receive qf1-… --to ~/Downloads     # your friend runs this
+curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin' 'https://192.168.1.20:52814/<token>/download'
 ```
 
-- **Nobody in between.** No relay, no lookup service, no Cloudflare. The ticket holds your machine's public
-  key, its addresses and a one-time 128-bit secret; your friend's machine connects to yours directly over
+- **Nothing in between.** No Cloudflare, no relay: the device connects straight to this machine. No port is
+  opened in the router, and a connection from outside the private address ranges is closed before the TLS
+  handshake.
+- **Only to this machine.** Each link gets a new key, made for it and kept in memory only. No authority
+  signs a certificate for a private address, so `-k` skips that check, but `--pinnedpubkey` still applies:
+  curl compares the key the server shows with the one in the command and stops before a byte moves if they
+  differ, so nothing else on the network can pose as this machine.
+- **The same limits as a link:** the 256-bit token, the number of downloads, the expiry, and Stop. No
+  passphrase or email access: curl cannot type them, and the token is the secret.
+- **Resumes.** `-C -` goes on from what is already in the file, so after a break, run the same command
+  again. `-f` keeps an error page from being saved as the file.
+- **On Windows,** copy the Windows form (**Copy for Windows**): it runs `curl.exe`, as `curl` in Windows
+  PowerShell is its own `Invoke-WebRequest`, and it is quoted so it works in PowerShell and the Command
+  Prompt alike. Windows' curl checks the pinned key too.
+
+For files that should touch no one else's servers at all, and a recipient on the same network, use
+**secure send**:
+
+```
+quicfiles secure send ~/Documents/Contract          # prints a transfer key, qf1-…; give it to the recipient
+quicfiles secure receive qf1-… --to ~/Downloads     # the recipient runs this
+```
+
+- **Nobody in between.** No relay, no lookup service, no Cloudflare. The transfer key holds your machine's public
+  key, its addresses and a one-time 128-bit secret; the recipient's machine connects to yours directly over
   QUIC (iroh, with relays and address lookup switched off), and the connection is refused unless your end
-  proves it holds the key in the ticket. The app's machine has one key, kept in the system's keystore
+  proves it holds the key in the transfer key. The app's machine has one key, kept in the system's keystore
   (Keychain, Windows Credential Manager, Secret Service), so contacts know it; the command line uses new
   keys for each transfer, so two of its transfers cannot be linked.
-- **A code you read to each other.** When someone connects with the ticket, both sides show a six-digit
-  code made from the secret and both machines' keys. You send only if your friend reads you the same code,
-  so a ticket that leaked is no use to whoever has it.
-- **Contacts: pair once, then no tickets.** One side makes an invite (`qf1p-…`), the other joins with it,
+- **A code you read to each other.** When someone connects with the transfer key, both sides show a six-digit
+  code made from the secret and both machines' keys. You send only if the recipient reads you the same code,
+  so a transfer key that leaked is no use to whoever has it.
+- **Contacts: pair once, then no transfer keys.** One side makes an invite (`qf1p-…`), the other joins with it,
   and both compare a code, once. After that each knows the other's key: files go to a contact without a
-  ticket or a code (it is offered, and its owner takes it or not), the contact the files are for is let in
-  with the ticket without a code (any other contact is asked for it like anyone else), and only contacts can
+  transfer key or a code (it is offered, and its owner takes it or not), the contact the files are for is let in
+  with the transfer key without a code (any other contact is asked for it like anyone else), and only contacts can
   offer files at all; anyone else is turned away before a byte is
-  read. If a contact cannot be reached, the sender falls back to a ticket. Contacts live in the daemon's
+  read. If a contact cannot be reached, the sender falls back to a transfer key. Contacts live in the daemon's
   `contacts.json`; each machine keeps the same port, so contacts find it again.
 - **Checked, resumable, no copies.** Every file is checked against its BLAKE3 hash before it gets its name;
   a damaged one is thrown away. A transfer that drops resumes where it stopped (run `receive` again). A
   folder goes as its files, read where they are: nothing is zipped or copied. QUIC's flow control keeps it
-  at your friend's pace.
+  at the recipient's pace.
 - **Safe to receive.** Paths are checked before anything is written: nothing outside the chosen folder, no
   name Windows would turn into a device, and nothing already there is overwritten (`name (2).ext`).
-- **Reaching you.** On the same network it just works. From elsewhere, one side must accept incoming
-  connections: QuicFiles asks your router to open a port (UPnP, NAT-PMP or PCP). If the router does not,
-  `secure send` says so; forward a UDP port to your machine and give it with your public address, in the
-  app's Settings ▸ Direct (`PUT /v1/me`) or as `secure send PATH --port 47123 --public <your public IP>`.
-  With nobody in between, there is no other way through, and that is the point.
+- **This network only, no port opened.** QuicFiles never asks your router to open a port (no UPnP,
+  NAT-PMP or PCP), so nothing on the internet can reach the direct port. Transfer keys carry only this machine's
+  private addresses, and a connection from any address outside the private ranges (192.168.x, 10.x,
+  172.16–31.x, 100.64/10 as used by company VPNs and Tailscale, IPv6 unique-local and link-local) is
+  dropped unanswered, before the handshake, so the port does not even show it is there. It works at home,
+  in an office, and across a company VPN. For someone elsewhere, use the sealed link: without a server in
+  between, two machines on different networks can only meet through an open port, and QuicFiles opens none.
+  If you choose to forward a UDP port in your router yourself, give it with your public address (Settings ▸
+  Direct, `PUT /v1/me`, or `secure send PATH --port 47123 --public <your public IP>`); only then are
+  connections from the internet let in.
 
 ## What anyone outside can reach
 
@@ -138,14 +172,14 @@ Only what you chose, and only with its secret:
 - **A link** reaches one small web server for that share, on `127.0.0.1`, through the tunnel. It answers
   only the share's 256-bit token, and with the one file (or zip) made when you shared, in sealed pieces
   numbered from 0; every other path is "not found". There is no file browsing and no path in any request.
-- **The direct port** (UDP, opened in the router while QuicFiles runs) answers three kinds of
-  connection. With a ticket's 128-bit secret, the files go only after you confirmed the code, unless it is
+- **The direct port** (UDP, on this network only: nothing is opened in the router, and connections from
+  outside the private address ranges are dropped unanswered) answers three kinds of connection. With a transfer key's 128-bit secret, the files go only after you confirmed the code, unless it is
   the contact you sent them to. With an invite's secret, pairing happens only after you confirmed the code.
   A contact may offer you files; anyone else is closed on at once. A peer then asks for a file by its
   number in the list you offered, never by a path. A stranger gets ten seconds and 64 KB to show a secret.
 - **The control API** listens on `127.0.0.1` only and needs the access key in a file only you can read.
 - **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its
-  length. A ticket may wait for hours and a link may live for weeks, so if something else is put at the
+  length. A transfer key may wait for hours and a link may live for weeks, so if something else is put at the
   path meanwhile (a link to a private file, by another program, another user or a synced folder), it is
   refused, not sent. Symbolic links inside a shared folder are never followed.
 
@@ -170,17 +204,19 @@ ETag so a resumed download is of the same file).
 | Command | What it does |
 |---|---|
 | `quicfiles send PATH` | Share a file or folder; follows it until it ends (Ctrl-C stops it). `--detach` leaves it running. |
+| `quicfiles send PATH --network` | A network link: prints and copies the curl command for a device on this network. |
 | `quicfiles list` | The shares running now. |
 | `quicfiles stop ID` | Stop a share at once; `--all` stops every share. |
 | `quicfiles extend ID` | Allow more downloads (`--downloads 1`) or more time (`--time 1d`) on a running share. |
-| `quicfiles secure send PATH` | Send to a friend's QuicFiles directly, end to end encrypted. `--only` part of a folder; `--port`, `--public` for a forwarded port. |
-| `quicfiles secure receive TICKET` | Receive what a friend sends; `--to DIR`, `--yes`. |
+| `quicfiles secure send PATH` | Send directly to another QuicFiles on this network, end to end encrypted. `--only` part of a folder; `--port`, `--public` for a forwarded port. |
+| `quicfiles secure receive TRANSFER_KEY` | Receive what the sender offers; `--to DIR`, `--yes`. |
 | `quicfiles watch` | Follow downloads on every share. |
 | `quicfiles status` | Whether the daemon runs. |
 | `quicfiles quit` | Stop every share and the daemon. |
 
 Options of `send`: `--expires 1d`, `--max-downloads 3`, `--allow EMAIL` (repeatable, or `*@domain`),
-`--passphrase`, `--qr`, `--notify`, `--no-copy`, `--detach`, `--local` (no tunnel, for testing).
+`--passphrase`, `--qr`, `--notify`, `--no-copy`, `--detach`, `--open` (a plain link), `--network` (curl on
+this network), `--local` (no tunnel, for testing).
 
 ## Control API
 
@@ -193,20 +229,20 @@ The daemon writes `control.json` (mode 600) with its port and access key into it
 |---|---|
 | `GET /v1/health` | `{version, pid}` |
 | `GET /v1/shares` | `[ShareInfo]` |
-| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works |
+| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; with `network`, its `curl` holds the command |
 | `GET /v1/shares/{id}` | `ShareInfo` |
 | `PATCH /v1/shares/{id}` with `ChangeShare` (`add_downloads`, `extend_secs`) | `ShareInfo`; `409` once the share has ended |
 | `DELETE /v1/shares/{id}` | `204`; stops the share at once |
 | `GET /v1/transfers` | `[TransferInfo]`, the direct transfers under way |
-| `POST /v1/transfers/send` with `SendDirect` (`path`, `include`, `to`) | `201 TransferInfo` with the `ticket`, once checksummed; with `to` (a contact's id) it is pushed to the contact, and the ticket shown only if the contact cannot be reached (`show_ticket`) |
-| `POST /v1/transfers/receive` with `ReceiveDirect` (`ticket`, `dest`) | `201 TransferInfo`; it connects in the background |
+| `POST /v1/transfers/send` with `SendDirect` (`path`, `include`, `to`) | `201 TransferInfo` with the `transfer_key`, once checksummed; with `to` (a contact's id) it is pushed to the contact, and the transfer key shown only if the contact cannot be reached (`show_transfer key`) |
+| `POST /v1/transfers/receive` with `ReceiveDirect` (`transfer_key`, `dest`) | `201 TransferInfo`; it connects in the background |
 | `POST /v1/transfers/{id}/answer` with `{accept}` | `204`; the code matches (sending), or take the files (receiving); `409` when nothing is asked |
 | `DELETE /v1/transfers/{id}` | `204`; cancels it |
 | `GET /v1/me`, `PUT /v1/me` with `MeInfo` (`name`, `port`, `public`, `receive_dir`) | this machine as its contacts know it |
 | `GET /v1/contacts` | `[ContactInfo]` |
 | `PATCH /v1/contacts/{id}` with `{name}`, `DELETE /v1/contacts/{id}` | rename, remove |
 | `GET /v1/pairings` | `[PairingInfo]`, the pairings under way |
-| `POST /v1/pairings/invite` | `201 PairingInfo` with the `invite` to give the friend |
+| `POST /v1/pairings/invite` | `201 PairingInfo` with the `invite` to give the other side |
 | `POST /v1/pairings/join` with `{invite}` | `201 PairingInfo`; it connects in the background |
 | `POST /v1/pairings/{id}/answer` with `{accept}`, `DELETE /v1/pairings/{id}` | the code matches; cancel |
 | `GET /v1/events` | Server-Sent Events, each `data:` one JSON `Event` tagged by `type` |

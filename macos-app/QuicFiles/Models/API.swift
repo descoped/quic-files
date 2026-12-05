@@ -24,6 +24,14 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
     let allow: [String]
     let passphrase: Bool
     var activeDownloads: UInt32
+    /// A network link's command for the other device's terminal: curl, pinned to this link's key.
+    var curl: String?
+    /// The same for a Windows terminal: `curl.exe`, as `curl` in Windows PowerShell is something else.
+    var curlWindows: String?
+
+    /// What Copy puts on the clipboard: a network link's curl command, or the link.
+    var copyText: String { curl ?? link }
+    var copyTitle: String { curl == nil ? "Copy Link" : "Copy curl Command" }
 
     var expiresDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
@@ -39,6 +47,8 @@ nonisolated struct CreateShare: Encodable, Equatable, Sendable {
     var local: Bool = false
     /// For a folder: only these, relative to it. Empty shares all of it.
     var include: [String] = []
+    /// Served over HTTPS on this Mac's network address, for a device with only curl; no Cloudflare.
+    var network: Bool = false
 }
 
 /// The body of `PATCH /v1/shares/{id}`: more downloads or more time for a running share.

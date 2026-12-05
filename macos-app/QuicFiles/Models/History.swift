@@ -41,9 +41,9 @@ nonisolated struct EndedShare: Codable, Identifiable, Equatable, Sendable {
 /// What the sidebar of the main window can show.
 nonisolated enum SidebarItem: Hashable, Sendable {
     case newShare
-    /// Receive with a ticket from a friend.
+    /// Receive with a transfer key from the sender.
     case receive
-    /// Contacts: pair with a friend, and the ones paired.
+    /// Contacts: pair with another QuicFiles, and the ones paired.
     case contacts
     /// A direct transfer, by its id.
     case transfer(String)

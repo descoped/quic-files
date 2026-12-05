@@ -6,14 +6,14 @@ import Testing
 struct DirectTests {
     static let json = """
     {"type":"transfer_updated","transfer":{"id":"d1a2b3c4d","direction":"send","name":"Contract",
-    "path":"/Users/me/Contract","ticket":"qf1-abc","reachable_from_internet":false,"state":"confirm_code",
+    "path":"/Users/me/Contract","transfer_key":"qf1-abc","reachable_from_internet":false,"state":"confirm_code",
     "code":"479 723","files":[{"path":"a.pdf","size":1200}],"total":1200,"done":0,"message":null,
     "saved":null,"created_at":1764800000}}
     """
 
     static func transfer(_ state: TransferState, id: String = "d1", direction: TransferDirection = .send) -> TransferInfo {
         TransferInfo(
-            id: id, direction: direction, name: "Contract", path: "/tmp/Contract", ticket: "qf1-abc",
+            id: id, direction: direction, name: "Contract", path: "/tmp/Contract", transferKey: "qf1-abc",
             reachableFromInternet: false, state: state, code: "479 723",
             files: [TransferFile(path: "a.pdf", size: 1200)], total: 1200, done: 0, message: nil, saved: nil,
             createdAt: 1_764_800_000
@@ -63,12 +63,12 @@ struct DirectTests {
     }
 
     @Test
-    func recognisesTickets() {
-        let ticket = "qf1-" + String(repeating: "abc234", count: 50)
-        #expect(Ticket.looksValid(ticket))
-        #expect(Ticket.looksValid(String(ticket.prefix(100)) + "\n  " + ticket.dropFirst(100)))
-        #expect(!Ticket.looksValid("https://example.trycloudflare.com/abc"))
-        #expect(!Ticket.looksValid("qf1-short"))
+    func recognisesTransferKeys() {
+        let transferKey = "qf1-" + String(repeating: "abc234", count: 50)
+        #expect(TransferKey.looksValid(transferKey))
+        #expect(TransferKey.looksValid(String(transferKey.prefix(100)) + "\n  " + transferKey.dropFirst(100)))
+        #expect(!TransferKey.looksValid("https://example.trycloudflare.com/abc"))
+        #expect(!TransferKey.looksValid("qf1-short"))
     }
 
     @Test
@@ -95,19 +95,19 @@ struct DirectTests {
     }
 
     @Test
-    func aTicketIsGivenOnlyWithoutAContactOrWhenTheContactCannotBeReached() {
+    func aTransferKeyIsGivenOnlyWithoutAContactOrWhenTheContactCannotBeReached() {
         var t = Self.transfer(.waiting)
-        #expect(t.givesTicket)
+        #expect(t.givesTransferKey)
         t.contact = "Kari's PC"
-        #expect(!t.givesTicket)
-        t.showTicket = true
-        #expect(t.givesTicket)
-        #expect(t.friend == "Kari's PC")
-        #expect(Self.transfer(.waiting, direction: .receive).givesTicket == false)
+        #expect(!t.givesTransferKey)
+        t.showTransferKey = true
+        #expect(t.givesTransferKey)
+        #expect(t.peer == "Kari's PC")
+        #expect(Self.transfer(.waiting, direction: .receive).givesTransferKey == false)
     }
 
     @Test
-    func asksOnceWhenAFriendJoinsAndTellsHowItEnded() {
+    func asksOnceWhenSomeoneJoinsAndTellsHowItEnded() {
         let store = DirectStore()
         var asked = 0
         store.pairingAttention = { _ in asked += 1 }
@@ -130,7 +130,7 @@ struct DirectTests {
     }
 
     @Test
-    func finishedTransfersAreKeptWithoutTheirTickets() throws {
+    func finishedTransfersAreKeptWithoutTheirTransferKeys() throws {
         let suite = "quicfiles-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

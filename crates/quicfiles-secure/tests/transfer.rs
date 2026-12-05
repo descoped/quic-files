@@ -10,8 +10,8 @@ use std::{
 
 use iroh::SecretKey;
 use quicfiles_secure::{
-    IncomingPush, Inviting, Listen, Node, Paired, PushTo, ReceiveEvent, SendEvent, Sender, Ticket,
-    join, receive,
+    IncomingPush, Inviting, Listen, Node, Paired, PushTo, ReceiveEvent, SendEvent, Sender,
+    TransferKey, join, receive,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -50,14 +50,14 @@ async fn sends_a_folder_and_resumes_a_part() {
     let (sending_node, _) = node().await;
     let (receiving_node, _) = node().await;
     let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
-    let ticket: Ticket = sender.ticket().to_string().parse().unwrap();
+    let transfer_key: TransferKey = sender.transfer_key().to_string().parse().unwrap();
     let (stx, mut srx) = unbounded_channel();
     let sending = tokio::spawn(sender.run(|_code| async { true }, stx));
 
     let (rtx, mut rrx) = unbounded_channel();
     let saved = receive(
         receiving_node.endpoint(),
-        &ticket,
+        &transfer_key,
         &dest,
         |m| async move { m.files.len() == 2 },
         rtx,
@@ -99,7 +99,7 @@ async fn sends_a_folder_and_resumes_a_part() {
 }
 
 #[tokio::test]
-async fn refuses_a_wrong_ticket_and_an_unconfirmed_recipient() {
+async fn refuses_a_wrong_transfer_key_and_an_unconfirmed_recipient() {
     let dir = tempfile::tempdir().unwrap();
     let trip = folder(dir.path());
     let dest = dir.path().join("inbox");
@@ -108,11 +108,11 @@ async fn refuses_a_wrong_ticket_and_an_unconfirmed_recipient() {
     let (sending_node, _) = node().await;
     let (receiving_node, _) = node().await;
     let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
-    let ticket = sender.ticket().clone();
+    let transfer_key = sender.transfer_key().clone();
     let (stx, _srx) = unbounded_channel();
     let sending = tokio::spawn(sender.run(|_code| async { false }, stx));
 
-    let mut forged = ticket.clone();
+    let mut forged = transfer_key.clone();
     forged.token = [0; 16];
     let (rtx, _) = unbounded_channel();
     let err = receive(
@@ -129,7 +129,7 @@ async fn refuses_a_wrong_ticket_and_an_unconfirmed_recipient() {
     let (rtx, _) = unbounded_channel();
     let err = receive(
         receiving_node.endpoint(),
-        &ticket,
+        &transfer_key,
         &dest,
         |_| async { true },
         rtx,
@@ -177,7 +177,7 @@ fn push_to(node: &Node) -> PushTo {
 }
 
 #[tokio::test]
-async fn pairs_and_pushes_to_a_contact_without_a_ticket_or_code() {
+async fn pairs_and_pushes_to_a_contact_without_a_transfer_key_or_code() {
     let ((alex, _, kari_as_seen), (kari, mut kari_inbox, alex_as_seen)) = paired().await;
     assert_eq!(kari_as_seen.id, kari.id());
     assert_eq!(kari_as_seen.name, "Kari's PC");
@@ -224,7 +224,7 @@ async fn a_contact_may_decline_and_a_stranger_may_not_push() {
     kari_inbox.recv().await.unwrap().decline().await;
     assert!(!pushing.await.unwrap().unwrap(), "declined");
 
-    // A stranger (not paired) is closed on before anything is read; the sender falls back to its ticket.
+    // A stranger (not paired) is closed on before anything is read; the sender falls back to its transfer key.
     let (stranger, _) = node().await;
     let sender = Sender::prepare(&stranger, &trip, &[]).await.unwrap();
     let (stx, mut srx) = unbounded_channel();
@@ -239,7 +239,7 @@ async fn a_contact_may_decline_and_a_stranger_may_not_push() {
 }
 
 #[tokio::test]
-async fn a_contact_with_a_ticket_needs_no_code() {
+async fn a_contact_with_a_transfer_key_needs_no_code() {
     let ((alex, _, kari_seen), (kari, _, _)) = paired().await;
     let dir = tempfile::tempdir().unwrap();
     let trip = folder(dir.path());
@@ -248,20 +248,26 @@ async fn a_contact_with_a_ticket_needs_no_code() {
 
     let mut sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
     sender.trust([kari_seen.id]);
-    let ticket = sender.ticket().clone();
+    let transfer_key = sender.transfer_key().clone();
     let (stx, _) = unbounded_channel();
     // The owner would refuse any code: a contact is never asked for one.
     let sending = tokio::spawn(sender.run(|_| async { false }, stx));
     let (rtx, _) = unbounded_channel();
-    let saved = receive(kari.endpoint(), &ticket, &dest, |_| async { true }, rtx)
-        .await
-        .unwrap();
+    let saved = receive(
+        kari.endpoint(),
+        &transfer_key,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap();
     assert!(saved.is_some());
     sending.await.unwrap().unwrap();
 }
 
 #[tokio::test]
-async fn another_contact_with_the_ticket_is_asked_for_the_code() {
+async fn another_contact_with_the_transfer_key_is_asked_for_the_code() {
     let ((alex, _, _), (kari, _, _)) = paired().await;
     let dir = tempfile::tempdir().unwrap();
     let trip = folder(dir.path());
@@ -270,7 +276,7 @@ async fn another_contact_with_the_ticket_is_asked_for_the_code() {
 
     // Sent to nobody in particular: Kari is a contact, but the files were not sent to her.
     let sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
-    let ticket = sender.ticket().clone();
+    let transfer_key = sender.transfer_key().clone();
     let (stx, _) = unbounded_channel();
     let asked = Arc::new(AtomicBool::new(false));
     let was_asked = asked.clone();
@@ -282,9 +288,15 @@ async fn another_contact_with_the_ticket_is_asked_for_the_code() {
         stx,
     ));
     let (rtx, _) = unbounded_channel();
-    let err = receive(kari.endpoint(), &ticket, &dest, |_| async { true }, rtx)
-        .await
-        .unwrap_err();
+    let err = receive(
+        kari.endpoint(),
+        &transfer_key,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap_err();
     assert!(format!("{err:#}").contains("did not confirm"), "{err:#}");
     assert!(asked.load(Ordering::SeqCst), "the owner was not asked");
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);

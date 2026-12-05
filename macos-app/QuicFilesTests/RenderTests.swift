@@ -42,14 +42,14 @@ struct RenderTests {
     @Test(.enabled(if: dir != nil))
     func drawsDirectTransfers() async throws {
         let dir = try #require(Self.dir)
-        let ticket = "qf1-" + String(repeating: "pmrhg5dbor2cyitzmvzgg2lpnyrdu", count: 12)
+        let transferKey = "qf1-" + String(repeating: "pmrhg5dbor2cyitzmvzgg2lpnyrdu", count: 12)
         var steps: [(String, TransferInfo)] = []
         func step(_ name: String, _ state: TransferState, _ direction: TransferDirection = .send,
                   change: (inout TransferInfo) -> Void = { _ in }) {
             var t = DirectTests.transfer(state, id: name, direction: direction)
             t = TransferInfo(
                 id: t.id, direction: t.direction, name: "Trip photos", path: "/Users/me/Pictures/Trip photos",
-                ticket: direction == .send ? ticket : nil, reachableFromInternet: false, state: state,
+                transferKey: direction == .send ? transferKey : nil, reachableFromInternet: false, state: state,
                 code: "479 723", files: [
                     TransferFile(path: "Day 1/IMG_0001.jpg", size: 2_400_000),
                     TransferFile(path: "Day 1/Raw/IMG_0001.dng", size: 24_000_000),
@@ -86,22 +86,22 @@ struct RenderTests {
                          to: "\(dir)/direct-receive-pane.png", appearance: .aqua)
     }
 
-    /// Contacts, with a friend joining and the code to compare, then an invite to give.
+    /// Contacts, with someone joining and the code to compare, then an invite to give.
     @Test(.enabled(if: dir != nil))
     func drawsContacts() async throws {
         let dir = try #require(Self.dir)
-        // To a contact: no ticket, the contact's name.
+        // To a contact: no transfer key, the contact's name.
         let contactStore = ShareStore.preview()
         var pushed = DirectTests.transfer(.waiting, id: "send-to-contact")
         pushed.contact = "Kari's PC"
-        pushed.showTicket = false
+        pushed.showTransferKey = false
         pushed.message = "Kari's PC has the list of files and decides whether to take it."
         contactStore.direct.updated(pushed)
         contactStore.selection = .transfer(pushed.id)
         try await render(MainWindow(), store: contactStore, size: NSSize(width: 900, height: 640),
                          to: "\(dir)/direct-send-to-contact.png", appearance: .aqua)
 
-        let ticket = "qf1-" + String(repeating: "pmrhg5dbor2cyitzmvzgg2lpnyrdu", count: 12)
+        let transferKey = "qf1-" + String(repeating: "pmrhg5dbor2cyitzmvzgg2lpnyrdu", count: 12)
         let contacts = ShareStore.preview()
         contacts.direct.reconcile(
             contacts: [
@@ -120,8 +120,8 @@ struct RenderTests {
         contacts.direct.reconcile(
             contacts: contacts.direct.contacts,
             pairings: [
-                PairingInfo(id: "p2", role: .invite, state: .waiting, code: nil, invite: "qf1p-" + String(ticket.dropFirst(4)),
-                            peer: nil, message: nil, createdAt: 2),
+                PairingInfo(id: "p2", role: .invite, state: .waiting, code: nil,
+                            invite: "qf1p-" + String(transferKey.dropFirst(4)), peer: nil, message: nil, createdAt: 2),
             ],
             me: MeInfo(name: "Alex's Mac", port: 41000, public: nil, receiveDir: "/Users/me/Downloads")
         )

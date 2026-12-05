@@ -77,6 +77,22 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// An address the whole internet can route to: not private, not link-local, not loopback.
+pub fn is_public(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !(v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+                // Carrier-grade NAT, 100.64.0.0/10: shared, not reachable from outside.
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            // Global unicast is 2000::/3; unique-local (fc00::/7) and link-local are not reachable.
+            (first & 0xe000) == 0x2000
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

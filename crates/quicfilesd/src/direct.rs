@@ -1,4 +1,4 @@
-//! Direct transfers, contacts and pairing: files straight to or from a friend's QuicFiles, end to end
+//! Direct transfers, contacts and pairing: files straight to or from another QuicFiles, end to end
 //! encrypted, with nobody in between.
 //!
 //! The daemon keeps one node: an endpoint with this machine's own key (from the system's keystore) on a
@@ -25,7 +25,7 @@ use quicfiles_core::{
 };
 use quicfiles_secure::{
     Book, Contact, EndpointId, IncomingPush, Invite, Inviting, Listen, Manifest, Me, Node, Paired,
-    PushTo, ReceiveEvent, SendEvent, Sender, Ticket, contacts,
+    PushTo, ReceiveEvent, SendEvent, Sender, TransferKey, contacts,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -460,14 +460,14 @@ impl Direct {
         self.transfers.lock().expect("transfers lock").remove(&id);
     }
 
-    /// Lists and checksums what is sent and answers with the ticket. To a contact, it is pushed; otherwise,
-    /// or if the contact cannot be reached, it waits, in the background, for the friend to come with the
-    /// ticket.
+    /// Lists and checksums what is sent and answers with the transfer key. To a contact, it is pushed; otherwise,
+    /// or if the contact cannot be reached, it waits, in the background, for the recipient to come with the
+    /// transfer key.
     pub async fn send(self: &Arc<Self>, req: SendDirect) -> Result<TransferInfo> {
         let to = req.to.as_deref().map(|id| self.contact(id)).transpose()?;
         let node = self.node().await?;
         // Only the contact it is sent to is let in without a code (`push` trusts it): anyone else who comes
-        // with the ticket, another contact too, is asked for the code, as the files were not meant for them.
+        // with the transfer key, another contact too, is asked for the code, as the files were not meant for them.
         let sender = Sender::prepare(&node, &req.path, &req.include).await?;
         let m = sender.manifest();
         let t = self.add_transfer(TransferInfo {
@@ -475,7 +475,7 @@ impl Direct {
             direction: Direction::Send,
             name: m.name.clone(),
             path: req.path.clone(),
-            ticket: Some(sender.ticket().to_string()),
+            transfer_key: Some(sender.transfer_key().to_string()),
             reachable_from_internet: sender.reachable_from_internet(),
             state: TransferState::Waiting,
             code: None,
@@ -488,7 +488,7 @@ impl Direct {
             saved: None,
             created_at: now_secs(),
             contact: to.as_ref().map(|c| c.name.clone()),
-            show_ticket: to.is_none(),
+            show_transfer_key: to.is_none(),
         })?;
         let info = t.info();
         let (this, from_name) = (self.clone(), self.me().name);
@@ -534,23 +534,26 @@ impl Direct {
         Ok(info)
     }
 
-    /// Starts connecting to the sender in the ticket; the transfer goes on in the background.
+    /// Starts connecting to the sender in the transfer key; the transfer goes on in the background.
     pub async fn receive(self: &Arc<Self>, req: ReceiveDirect) -> Result<TransferInfo> {
-        let ticket: Ticket = req.ticket.parse()?;
+        let transfer_key: TransferKey = req.transfer_key.parse()?;
         if !req.dest.is_dir() {
             bail!("{} is not a folder", req.dest.display());
         }
         let node = self.node().await?;
-        if ticket.sender == node.id() {
-            bail!("this is your own ticket: give it to your friend");
+        if transfer_key.sender == node.id() {
+            bail!("this is your own transfer key: give it to the recipient");
         }
-        let contact = self.book().contact(&ticket.sender).map(|c| c.name.clone());
+        let contact = self
+            .book()
+            .contact(&transfer_key.sender)
+            .map(|c| c.name.clone());
         let t = self.add_transfer(TransferInfo {
             id: String::new(),
             direction: Direction::Receive,
             name: String::new(),
             path: req.dest.clone(),
-            ticket: None,
+            transfer_key: None,
             reachable_from_internet: node.reachable_from_internet(),
             state: TransferState::Waiting,
             code: None,
@@ -561,7 +564,7 @@ impl Direct {
             saved: None,
             created_at: now_secs(),
             contact,
-            show_ticket: false,
+            show_transfer_key: false,
         })?;
         let info = t.info();
         let this = self.clone();
@@ -571,7 +574,7 @@ impl Direct {
             let ask = t.clone();
             let accept = move |m: Manifest| async move { offered(&ask, &m).await };
             let result = tokio::select! {
-                r = quicfiles_secure::receive(node.endpoint(), &ticket, &req.dest, accept, tx) => {
+                r = quicfiles_secure::receive(node.endpoint(), &transfer_key, &req.dest, accept, tx) => {
                     r.map(|saved| match saved {
                         Some(path) => Ending::Done(Some(path)),
                         None => Ending::Cancelled("You declined it; nothing was saved.".into()),
@@ -608,7 +611,7 @@ impl Direct {
             direction: Direction::Receive,
             name: String::new(),
             path: dest.clone(),
-            ticket: None,
+            transfer_key: None,
             reachable_from_internet: false,
             state: TransferState::Waiting,
             code: None,
@@ -619,7 +622,7 @@ impl Direct {
             saved: None,
             created_at: now_secs(),
             contact: Some(name),
-            show_ticket: false,
+            show_transfer_key: false,
         }) else {
             return;
         };
@@ -727,7 +730,7 @@ impl Direct {
         self.pairings.lock().expect("pairings lock").remove(&id);
     }
 
-    /// Makes an invite for a friend and waits, in the background, for the friend to join with it.
+    /// Makes an invite and waits, in the background, for the other side to join with it.
     pub async fn invite(self: &Arc<Self>) -> Result<PairingInfo> {
         let node = self.node().await?;
         let inviting = Inviting::new(&node, &self.me().name)?;
@@ -760,12 +763,12 @@ impl Direct {
         Ok(info)
     }
 
-    /// Joins with a friend's invite, in the background.
+    /// Joins with an invite from the other side, in the background.
     pub async fn join(self: &Arc<Self>, req: JoinPairing) -> Result<PairingInfo> {
         let invite: Invite = req.invite.parse()?;
         let node = self.node().await?;
         if invite.inviter == node.id() {
-            bail!("this is your own invite: give it to your friend");
+            bail!("this is your own invite: give it to the other person");
         }
         let p = self.add_pairing(PairingRole::Join, None, Some(invite.name.clone()))?;
         let info = p.info();
@@ -882,22 +885,23 @@ async fn follow_sending(
     names: HashMap<EndpointId, String>,
 ) {
     let mut meter = Meter::new();
-    let them = t.info().contact.unwrap_or_else(|| "your friend".into());
+    let them = t.info().contact.unwrap_or_else(|| "the recipient".into());
+    let them_first = capital(&them);
     while let Some(event) = rx.recv().await {
         match event {
             SendEvent::Pushed => t.update(|i| {
-                i.message = Some(format!("{them} has the list of files and decides whether to take it."));
+                i.message = Some(format!("{them_first} has the list of files and decides whether to take it."));
             }),
             SendEvent::Unreachable { reason } => t.update(|i| {
-                i.show_ticket = true;
+                i.show_transfer_key = true;
                 i.message = Some(format!(
-                    "Could not reach {them} directly ({reason}). Give them the ticket instead: as a contact, \
+                    "Could not reach {them} directly ({reason}). Give them the transfer key instead: as a contact, \
                      they need no code."
                 ));
             }),
             SendEvent::Offered { peer, code_checked } => t.update(|i| {
                 i.state = TransferState::Transferring;
-                // Whoever came with the ticket may turn out to be a contact.
+                // Whoever came with the transfer key may turn out to be a contact.
                 if let Some(name) = names.get(&peer) {
                     i.contact = Some(name.clone());
                 }

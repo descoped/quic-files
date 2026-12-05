@@ -19,8 +19,8 @@ use std::{
 use axum::{
     Form, Router,
     body::{Body, Bytes},
-    extract::{Path, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    extract::{ConnectInfo, Path, State},
+    http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -34,6 +34,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     api::{EndReason, Event},
+    network::Peer,
     progress::Progress,
     sealed::{self, Meta, Seal},
     source::Source,
@@ -361,6 +362,7 @@ async fn download(
     Path(token): Path<String>,
     method: Method,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
     // A sealed share never sends the file in the clear.
     if !secret_matches(&token, &share.token) || share.sealed.is_some() {
@@ -447,7 +449,7 @@ async fn download(
 
     share.emit(Event::DownloadStarted {
         id: share.id.clone(),
-        from: downloader(&headers),
+        from: downloader(&headers, extensions.get::<ConnectInfo<Peer>>().map(|c| c.0)),
         resumed_at_percent: (start > 0).then(|| share.progress.percent(start)),
     });
 
@@ -465,8 +467,12 @@ async fn download(
     (status, res_headers, Body::from_stream(stream)).into_response()
 }
 
-/// Who downloads, as Cloudflare reports it.
-fn downloader(headers: &HeaderMap) -> String {
+/// Who downloads: on a network link, the address that connected; through the tunnel, as Cloudflare
+/// reports it.
+fn downloader(headers: &HeaderMap, peer: Option<Peer>) -> String {
+    if let Some(Peer(addr)) = peer {
+        return addr.ip().to_canonical().to_string();
+    }
     headers
         .get("cf-connecting-ip")
         .and_then(|v| v.to_str().ok())
@@ -599,7 +605,7 @@ async fn sealed_chunk(
     if index == 0 || now.saturating_sub(before) > NEW_DOWNLOAD_AFTER_SECS {
         share.emit(Event::DownloadStarted {
             id: share.id.clone(),
-            from: downloader(&headers),
+            from: downloader(&headers, None),
             resumed_at_percent: (index > 0).then(|| share.progress.percent(start)),
         });
     }

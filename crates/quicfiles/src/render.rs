@@ -58,6 +58,15 @@ pub fn summary(share: &ShareInfo) {
     say(format!("Sharing  {what}"));
     say(format!("SHA-256  {}", share.sha256));
     say(format!("Link     {}", share.link));
+    if let Some(curl) = &share.curl {
+        say(format!("Run      {curl}"));
+        if let Some(windows) = &share.curl_windows {
+            say(format!("Windows  {windows}"));
+        }
+        say(
+            "         On a device on this network: it checks this link's key, and run again, resumes.",
+        );
+    }
     let access = access(share);
     if access != "link" {
         say(format!("Access   {access}"));

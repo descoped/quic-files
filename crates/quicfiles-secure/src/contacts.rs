@@ -185,16 +185,16 @@ mod tests {
 
         let path = dir.path().join("contacts.json");
         let mut book = Book::load(&path).unwrap();
-        let friend = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
         book.add(Contact {
-            id: friend,
+            id: other,
             name: "Kari".into(),
             addrs: vec!["192.168.1.20:40000".parse().unwrap()],
             paired_at: 1,
             last_seen: 1,
         });
         book.add(Contact {
-            id: friend,
+            id: other,
             name: "ignored".into(),
             addrs: vec!["192.168.1.21:40000".parse().unwrap()],
             paired_at: 2,

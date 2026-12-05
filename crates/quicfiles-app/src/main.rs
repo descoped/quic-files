@@ -360,7 +360,7 @@ impl App {
             })
             .collect();
         let recipients: Vec<SharedString> =
-            std::iter::once("A one-off ticket (with a code)".into())
+            std::iter::once("A one-off transfer key (with a code)".into())
                 .chain(d.contacts.iter().map(|c| c.name.clone().into()))
                 .collect();
         let links: Vec<LinkRow> = d.shares.values().map(link_row).collect();
@@ -403,7 +403,11 @@ fn state_name(state: TransferState) -> &'static str {
 
 fn transfer_row(t: &TransferInfo, speed: u64) -> TransferRow {
     let sending = t.direction == Direction::Send;
-    let who = t.contact.as_deref().unwrap_or("a friend");
+    let who = t.contact.as_deref().unwrap_or(if sending {
+        "the recipient"
+    } else {
+        "the sender"
+    });
     let mut detail = if sending {
         format!("To {who}")
     } else {
@@ -449,8 +453,8 @@ fn transfer_row(t: &TransferInfo, speed: u64) -> TransferRow {
         sending,
         state: state_name(t.state).into(),
         code: t.code.clone().unwrap_or_default().into(),
-        ticket: t.ticket.clone().unwrap_or_default().into(),
-        show_ticket: t.show_ticket,
+        transfer_key: t.transfer_key.clone().unwrap_or_default().into(),
+        show_transfer_key: t.show_transfer_key,
         reachable: t.reachable_from_internet,
         message: t.message.clone().unwrap_or_default().into(),
         fraction: if t.total == 0 {
@@ -488,7 +492,7 @@ fn pairing_row(p: &PairingInfo) -> PairingRow {
         peer: p
             .peer
             .clone()
-            .unwrap_or_else(|| "your friend".into())
+            .unwrap_or_else(|| "the other person".into())
             .into(),
         message: p.message.clone().unwrap_or_default().into(),
     }
@@ -513,6 +517,8 @@ fn link_row(s: &ShareInfo) -> LinkRow {
         id: s.id.clone().into(),
         name: s.name.clone().into(),
         link: s.link.clone().into(),
+        curl: s.curl.clone().unwrap_or_default().into(),
+        curl_windows: s.curl_windows.clone().unwrap_or_default().into(),
         detail: detail.into(),
     }
 }
@@ -576,7 +582,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                 }
             });
         };
-        if ui.get_send_direct() {
+        if ui.get_send_kind() == SendKind::Direct {
             let to = this.contact_id(ui.get_recipient_index());
             this.act(move |client| async move {
                 let sent = client
@@ -595,7 +601,9 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                 .copied()
                 .unwrap_or(86_400);
             let max_downloads = ui.get_link_downloads().trim().parse().unwrap_or(1).max(1);
-            let passphrase = Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty());
+            let network = ui.get_send_kind() == SendKind::Network;
+            let passphrase =
+                Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty() && !network);
             this.act(move |client| async move {
                 let made = client
                     .create(&CreateShare {
@@ -607,6 +615,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                         local: false,
                         include: Vec::new(),
                         open: false,
+                        network,
                     })
                     .await;
                 done(made.is_ok().then_some(PAGE_LINKS));
@@ -618,15 +627,15 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     let (weak, this) = (ui.as_weak(), app.clone());
     ui.on_receive(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let ticket: String = ui.get_receive_ticket().split_whitespace().collect();
+        let transfer_key: String = ui.get_receive_transfer_key().split_whitespace().collect();
         let dest = PathBuf::from(ui.get_receive_dir().as_str());
         let weak = weak.clone();
         this.act(move |client| async move {
             client
-                .receive_direct(&ReceiveDirect { ticket, dest })
+                .receive_direct(&ReceiveDirect { transfer_key, dest })
                 .await?;
             let _ = weak.upgrade_in_event_loop(|ui| {
-                ui.set_receive_ticket(SharedString::new());
+                ui.set_receive_transfer_key(SharedString::new());
                 ui.set_page(PAGE_TRANSFERS);
             });
             Ok(())
@@ -634,10 +643,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     });
 
     let (weak, board) = (ui.as_weak(), clipboard.clone());
-    ui.on_paste_ticket(move || {
+    ui.on_paste_transfer_key(move || {
         let text = board.borrow_mut().as_mut().and_then(|b| b.get_text().ok());
         if let (Some(ui), Some(text)) = (weak.upgrade(), text) {
-            ui.set_receive_ticket(text.trim().into());
+            ui.set_receive_transfer_key(text.trim().into());
         }
     });
 

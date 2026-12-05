@@ -10,9 +10,9 @@ blake3 = "1.8.9"
 data-encoding.workspace = true
 fs4.workspace = true
 getrandom.workspace = true
-iroh = "1.6.0"
+# Without the default "portmapper": QuicFiles never asks the router to open a port.
+iroh = { version = "1.6.0", default-features = false, features = ["fast-apple-datapath", "tls-ring"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
-portmapper = "0.20.3"
 quicfiles-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

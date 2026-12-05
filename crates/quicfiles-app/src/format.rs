@@ -47,10 +47,10 @@ pub fn seen(at: u64) -> String {
 
 pub fn reach(reachable: Option<bool>) -> String {
     match reachable {
-        Some(true) => "Reachable from the internet: friends elsewhere can connect directly.",
+        Some(true) => "Reachable from the internet, through the port you forwarded in the router.",
         Some(false) => {
-            "Only computers on your network can reach this one now: the router did not open a port when \
-             asked."
+            "Reachable from this network only (home, office or company VPN): no port is opened in the \
+             router. For someone elsewhere, share a sealed link."
         }
         None => "Not listening yet: that starts with the first direct transfer or contact.",
     }

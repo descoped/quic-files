@@ -74,7 +74,7 @@ private struct Sidebar: View {
         List(selection: $store.selection) {
             Label("New Share", systemImage: "plus.circle")
                 .tag(SidebarItem.newShare)
-            Label("Receive from a Friend", systemImage: "tray.and.arrow.down")
+            Label("Receive with a Transfer Key", systemImage: "tray.and.arrow.down")
                 .tag(SidebarItem.receive)
             Label {
                 HStack {
@@ -102,8 +102,8 @@ private struct Sidebar: View {
                                 if transfer.state.isFinished {
                                     Button("Remove") { store.direct.forget(transfer.id) }
                                 } else {
-                                    if transfer.givesTicket, transfer.ticket != nil {
-                                        Button("Copy Ticket") { store.direct.copyTicket(transfer) }
+                                    if transfer.givesTransferKey, transfer.transferKey != nil {
+                                        Button("Copy Transfer Key") { store.direct.copyTransferKey(transfer) }
                                     }
                                     Button("Cancel", role: .destructive) { store.direct.cancel(transfer) }
                                 }
@@ -215,9 +215,9 @@ private struct SidebarTransferRow: View {
     private var subtitle: String {
         let sending = transfer.direction == .send
         switch transfer.state {
-        case .waiting: return sending ? "Waiting for \(transfer.friend)" : "Connecting…"
+        case .waiting: return sending ? "Waiting for \(transfer.peer)" : "Connecting…"
         case .confirmCode: return "Check the code"
-        case .showCode: return "Read the code to your friend"
+        case .showCode: return "Read the code to the sender"
         case .offered: return "Offered to you"
         case .transferring: return "\(sending ? "Sending" : "Receiving"), \(Int(transfer.fraction * 100))%"
         case .done: return sending ? "Sent" : "Received"
@@ -283,7 +283,10 @@ struct ShareActions: View {
     let share: ShareInfo
 
     var body: some View {
-        Button("Copy Link") { store.copy(share) }
+        Button(share.copyTitle) { store.copy(share) }
+        if share.curlWindows != nil {
+            Button("Copy curl Command for Windows") { store.copyForWindows(share) }
+        }
         Button("Show in Finder") { reveal(share.path) }
         Divider()
         Button("Allow One More Download") { store.change(share, addDownloads: 1) }

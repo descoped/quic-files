@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Receive from a friend: paste the ticket they gave you, choose where to save, connect.
+/// Receive with a transfer key: paste the transfer key the sender gave you, choose where to save, connect.
 struct ReceivePane: View {
     @Environment(ShareStore.self) private var store
     @AppStorage(AppSettings.receiveFolder) private var folderPath = ReceivePane.downloads.path
-    @State private var ticket = ""
+    @State private var transferKey = ""
 
     static var downloads: URL {
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -13,7 +13,12 @@ struct ReceivePane: View {
     }
 
     private var folder: URL { URL(fileURLWithPath: folderPath, isDirectory: true) }
-    private var ticketOK: Bool { Ticket.looksValid(ticket) }
+    private var transferKeyOK: Bool { TransferKey.looksValid(transferKey) && !isOwn }
+    /// One this Mac made for sending: it goes to the recipient, it cannot be received here.
+    private var isOwn: Bool {
+        let clean = transferKey.filter { !$0.isWhitespace }
+        return !clean.isEmpty && store.direct.transfers.contains { $0.transferKey == clean }
+    }
 
     var body: some View {
         ScrollView {
@@ -23,23 +28,37 @@ struct ReceivePane: View {
                         .font(.system(size: 34))
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Receive from a Friend")
+                        Text("Receive with a Transfer Key")
                             .font(.title2.weight(.semibold))
-                        Text("Paste the ticket your friend's QuicFiles made for you.")
+                        Text("Paste the transfer key the sender's QuicFiles made for you. The sender must be on this network.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 DirectBadge()
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Ticket")
-                        .font(.headline)
-                    TextField("qf1-…", text: $ticket, axis: .vertical)
+                    HStack {
+                        Text("Transfer key")
+                            .font(.headline)
+                        Spacer()
+                        // Read only when asked: the clipboard is not looked at on its own.
+                        Button("Paste") {
+                            transferKey = NSPasteboard.general.string(forType: .string) ?? ""
+                        }
+                        .controlSize(.small)
+                    }
+                    TextField("qf1-…", text: $transferKey, axis: .vertical)
                         .font(.system(.body, design: .monospaced))
                         .lineLimit(3...6)
                         .textFieldStyle(.roundedBorder)
-                    if !ticket.isEmpty, !ticketOK {
-                        Text("This is not a whole ticket: it starts with qf1- and is a few hundred letters long.")
+                    if isOwn {
+                        Text("This is a transfer key this Mac made for sending. Give it to the recipient; "
+                            + "it cannot be received here.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if !transferKey.isEmpty, !TransferKey.looksValid(transferKey) {
+                        Text("This is not a whole transfer key: it starts with qf1- and is a few hundred letters long.")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -63,7 +82,7 @@ struct ReceivePane: View {
                 }
 
                 HStack {
-                    Text("You see a code to read to your friend, then what they offer, before anything is saved.")
+                    Text("You see a code to read to the sender, then what they offer, before anything is saved.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -74,20 +93,16 @@ struct ReceivePane: View {
                     Button("Connect", action: connect)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!ticketOK || store.direct.isStarting)
+                        .disabled(!transferKeyOK || store.direct.isStarting)
                 }
             }
             .padding(24)
             .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle("Receive from a Friend")
+        .navigationTitle("Receive with a Transfer Key")
         .onAppear {
             store.direct.startError = nil
-            // A ticket just copied from a chat is most likely the one to use.
-            if ticket.isEmpty, let copied = NSPasteboard.general.string(forType: .string), Ticket.looksValid(copied) {
-                ticket = copied
-            }
         }
     }
 
@@ -105,8 +120,8 @@ struct ReceivePane: View {
 
     private func connect() {
         Task {
-            if let started = await store.direct.receive(ticket: ticket, into: folder) {
-                ticket = ""
+            if let started = await store.direct.receive(transferKey: transferKey, into: folder) {
+                transferKey = ""
                 store.selection = .transfer(started.id)
             }
         }
