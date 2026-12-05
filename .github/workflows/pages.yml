@@ -1,0 +1,108 @@
+name: Site
+
+# Builds the site (site/, a krantho static site: a landing page, and the markdown files in docs/ as the documentation)
+# and publishes it to GitHub Pages when either changes on main, and when a release is published, so the download
+# buttons lead to the new files. Nothing of the Rust or Swift build runs here. Pages is set to publish from GitHub
+# Actions, on the custom domain quicfiles.descoped.io.
+#
+# On a pull request that changes the site's dependencies it builds the site and checks its links without publishing.
+# Other pull requests build nothing here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'site/package.json'
+      - 'site/pnpm-lock.yaml'
+      - 'site/pnpm-workspace.yaml'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+# One deployment at a time, and one that has started always finishes; a pull request's build is replaced by its next
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.ref) || format('pages-{0}', github.event_name == 'release' && 'release' || 'build') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # A release runs on its tag, and only main may deploy to Pages: start this workflow again on main, which then builds
+  # with the new release's downloads
+  on-release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The whole history: each page is dated by its file's last commit
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - id: pages
+        if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
+      # The pictures' AVIF and WebP copies from the last build; krantho reuses a copy whose picture and settings have
+      # not changed. Keyed on docs/images, the lockfile and the krantho config.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: site/public/_krantho
+          key: krantho-images-${{ hashFiles('docs/images/**', 'site/pnpm-lock.yaml', 'site/krantho.config.ts') }}
+          restore-keys: krantho-images-
+      # Where Pages serves the site (https://quicfiles.descoped.io, the custom domain), which every page's canonical
+      # link, the sitemap and robots.txt name; on the domain's root. Pages reports http:// until HTTPS is enforced; the
+      # site is served over https either way. A pull request, which does not publish, builds for the same domain. The
+      # token lets the build ask GitHub for the latest release's downloads.
+      - run: KRANTHO_SITE_BASE_URL="https://${BASE_URL#*://}" pnpm run build
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url || 'https://quicfiles.descoped.io' }}
+          GITHUB_TOKEN: ${{ github.token }}
+      # A link to a page, a heading or a file of the repository that does not exist fails the deploy
+      - run: pnpm run check-links
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: site/out
+
+  # Only main is published, even when the workflow is started by hand on another branch
+  deploy:
+    if: github.event_name != 'pull_request' && github.event_name != 'release' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

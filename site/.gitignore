@@ -1,0 +1,19 @@
+node_modules/
+out/
+.next/
+.krantho/
+next-env.d.ts
+.env.local
+*.db
+*.db-journal
+public/_krantho/
+
+# A copy of ../docs/images, made by `pnpm run copy-images` before each build (krantho's prepareImages then makes the
+# AVIF and WebP copies in public/_krantho, next.config.ts)
+/public/images/
+
+# The latest release's downloads, found by `pnpm run download` before each build
+/generated/
+
+# tsc --noEmit writes its cache here
+*.tsbuildinfo
