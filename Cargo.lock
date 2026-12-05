@@ -5540,6 +5540,7 @@ dependencies = [
  "quicfiles-core",
  "quicfiles-secure",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-util",

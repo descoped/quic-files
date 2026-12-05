@@ -250,6 +250,16 @@ impl Direct {
             bail!("{} is not a folder", new.receive_dir.display());
         }
         let old = self.me();
+        // The node takes its port and its reach when it opens, and it can only open again when nothing runs
+        // through it. Saved now but applied later, a cleared public address would go on admitting the
+        // internet while the settings say otherwise.
+        let reopen = (old.port, old.public) != (new.port, new.public);
+        if reopen && !self.is_idle() {
+            bail!(
+                "the port and the public address can change once no transfer or pairing is under way; \
+                 finish or cancel those first"
+            );
+        }
         let me = Me {
             name: name.to_owned(),
             port: new.port,
@@ -261,8 +271,9 @@ impl Direct {
             book.me = Some(me.clone());
             self.save(&book)?;
         }
-        // A new port or public address takes effect when the node opens again: at once if nothing runs.
-        if (old.port, old.public) != (me.port, me.public) && self.is_idle() {
+        // A new port or public address takes effect when the node opens again, at once. (Should a transfer
+        // have started since the check above, it is not cut off: the change then waits for a restart.)
+        if reopen && self.is_idle() {
             if let Some(node) = self.node.lock().await.take() {
                 node.close().await;
             }
@@ -1011,4 +1022,59 @@ fn sentence(text: &str) -> String {
         s.push('.');
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quicfiles_core::api::{PairingRole, PairingState};
+
+    /// The port and public address apply only when the node opens again, so they are refused while
+    /// anything runs through it, rather than saved and not applied.
+    #[tokio::test]
+    async fn the_reach_does_not_change_while_a_pairing_waits() {
+        let home = tempfile::tempdir().unwrap();
+        let (events, _) = broadcast::channel(16);
+        let direct = Direct::new(
+            home.path().to_owned(),
+            false,
+            events.clone(),
+            CancellationToken::new(),
+            TaskTracker::new(),
+        )
+        .unwrap();
+        let me = direct.me_info();
+        let pairing = Arc::new(Asking {
+            info: Mutex::new(PairingInfo {
+                id: "p1".into(),
+                role: PairingRole::Invite,
+                state: PairingState::Waiting,
+                code: None,
+                invite: None,
+                peer: None,
+                message: None,
+                created_at: 0,
+            }),
+            answer: Mutex::default(),
+            cancel: CancellationToken::new(),
+            events,
+            event: |pairing| Event::PairingUpdated { pairing },
+        });
+        direct.pairings.lock().unwrap().insert("p1".into(), pairing);
+
+        let public = MeInfo {
+            public: Some("203.0.113.7".parse().unwrap()),
+            receive_dir: home.path().to_owned(),
+            ..me.clone()
+        };
+        assert!(direct.set_me(public).await.is_err());
+        assert_eq!(direct.me_info().public, None, "nothing was saved");
+        // The name may change meanwhile.
+        let renamed = MeInfo {
+            name: "Studio".into(),
+            receive_dir: home.path().to_owned(),
+            ..me
+        };
+        assert_eq!(direct.set_me(renamed).await.unwrap().name, "Studio");
+    }
 }
