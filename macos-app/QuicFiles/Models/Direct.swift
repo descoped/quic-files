@@ -73,6 +73,37 @@ nonisolated struct TransferInfo: Codable, Identifiable, Equatable, Sendable {
     var finderPath: String { saved ?? path }
 }
 
+nonisolated extension TransferInfo {
+    /// A service from before 0.3, which the app keeps while it is busy, names the transfer key `ticket`.
+    private enum OldKeys: String, CodingKey {
+        case ticket
+        case showTicket
+    }
+
+    init(from decoder: any Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        let old = try decoder.container(keyedBy: OldKeys.self)
+        id = try keys.decode(String.self, forKey: .id)
+        direction = try keys.decode(TransferDirection.self, forKey: .direction)
+        name = try keys.decode(String.self, forKey: .name)
+        path = try keys.decode(String.self, forKey: .path)
+        transferKey = try keys.decodeIfPresent(String.self, forKey: .transferKey)
+            ?? old.decodeIfPresent(String.self, forKey: .ticket)
+        reachableFromInternet = try keys.decode(Bool.self, forKey: .reachableFromInternet)
+        state = try keys.decode(TransferState.self, forKey: .state)
+        code = try keys.decodeIfPresent(String.self, forKey: .code)
+        files = try keys.decode([TransferFile].self, forKey: .files)
+        total = try keys.decode(UInt64.self, forKey: .total)
+        done = try keys.decode(UInt64.self, forKey: .done)
+        message = try keys.decodeIfPresent(String.self, forKey: .message)
+        saved = try keys.decodeIfPresent(String.self, forKey: .saved)
+        createdAt = try keys.decode(UInt64.self, forKey: .createdAt)
+        contact = try keys.decodeIfPresent(String.self, forKey: .contact)
+        showTransferKey = try keys.decodeIfPresent(Bool.self, forKey: .showTransferKey)
+            ?? old.decodeIfPresent(Bool.self, forKey: .showTicket)
+    }
+}
+
 /// The body of `POST /v1/transfers/send`.
 nonisolated struct SendDirect: Encodable, Equatable, Sendable {
     var path: String

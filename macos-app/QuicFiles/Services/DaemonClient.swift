@@ -85,7 +85,14 @@ nonisolated struct DaemonClient: Sendable {
         var req = request("POST", "/v1/shares", timeout: 600)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try APICoding.encoder().encode(share)
-        return try APICoding.decoder().decode(ShareInfo.self, from: try await send(req))
+        let info = try APICoding.decoder().decode(ShareInfo.self, from: try await send(req))
+        // A service from before network links ignores `network` and makes a Cloudflare link instead.
+        if share.network && info.curl == nil {
+            try? await stop(info.id)
+            throw DaemonError.message("The sharing service running is older and cannot make a network link. "
+                + "Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+        }
+        return info
     }
 
     func change(_ id: String, _ change: ChangeShare) async throws -> ShareInfo {

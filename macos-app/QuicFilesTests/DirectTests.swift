@@ -36,6 +36,21 @@ struct DirectTests {
             == .transferProgress(id: "d1", done: 600, total: 1200, bytesPerSec: 300))
     }
 
+    /// A service from before 0.3, kept while busy, still names the transfer key `ticket`.
+    @Test
+    func readsTheTransferKeyByItsOldName() throws {
+        let old = Self.json
+            .replacingOccurrences(of: "\"transfer_key\"", with: "\"ticket\"")
+            .replacingOccurrences(of: "\"created_at\"", with: "\"show_ticket\":true,\"created_at\"")
+        guard case .transferUpdated(let t) = try APICoding.decoder().decode(DaemonEvent.self, from: Data(old.utf8)) else {
+            Issue.record("not a transfer")
+            return
+        }
+        #expect(t.transferKey == "qf1-abc")
+        #expect(t.showTransferKey == true)
+        #expect(t.givesTransferKey)
+    }
+
     @Test
     func asksForAttentionWhenTheOwnerMustAnswerAndWhenItEnds() {
         let store = DirectStore()

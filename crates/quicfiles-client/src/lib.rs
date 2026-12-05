@@ -19,6 +19,10 @@ use quicfiles_core::{
 use reqwest::{Method, RequestBuilder, Response, header};
 use serde::{Serialize, de::DeserializeOwned};
 
+/// Why a network link could not be made: the service running predates them.
+const OLDER_SERVICE: &str = "the sharing service running is older and cannot make a network link; quit it \
+     (quicfiles quit, once nothing is shared) and try again";
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -96,7 +100,13 @@ impl Client {
             .json(req)
             .send()
             .await?;
-        Ok(checked(res).await?.json().await?)
+        let share: ShareInfo = checked(res).await?.json().await?;
+        // A service from before network links ignores `network` and makes a Cloudflare link instead.
+        if req.network && share.curl.is_none() {
+            let _ = self.stop(&share.id).await;
+            bail!(OLDER_SERVICE);
+        }
+        Ok(share)
     }
 
     pub async fn change(&self, id: &str, change: &ChangeShare) -> Result<ShareInfo> {

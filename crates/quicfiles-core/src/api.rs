@@ -64,7 +64,8 @@ pub struct SendDirect {
 /// The body of `POST /v1/transfers/receive`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiveDirect {
-    /// The transfer key from the sender, starting with `qf1-`.
+    /// The transfer key from the sender, starting with `qf1-`. Also read as `ticket`, its name before 0.3.
+    #[serde(alias = "ticket")]
     pub transfer_key: String,
     /// The folder to save in.
     pub dest: PathBuf,
@@ -126,7 +127,8 @@ pub struct TransferInfo {
     pub name: String,
     /// Sending: what is sent. Receiving: the folder to save in.
     pub path: PathBuf,
-    /// Sending: the transfer key to give the recipient.
+    /// Sending: the transfer key to give the recipient. Also read as `ticket`, its name before 0.3.
+    #[serde(default, alias = "ticket")]
     pub transfer_key: Option<String>,
     /// Sending: whether someone on another network can reach this machine.
     pub reachable_from_internet: bool,
@@ -147,7 +149,7 @@ pub struct TransferInfo {
     pub contact: Option<String>,
     /// Sending: whether the owner should give the transfer key (always without a contact; with one, only when the
     /// contact could not be reached directly).
-    #[serde(default)]
+    #[serde(default, alias = "show_ticket")]
     pub show_transfer_key: bool,
     /// Unix seconds.
     pub created_at: u64,
@@ -387,6 +389,22 @@ pub struct ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command line or app from before 0.3 sends `ticket`, and one talking to an older service reads it.
+    #[test]
+    fn the_transfer_key_is_read_by_its_old_name_too() {
+        let req: ReceiveDirect =
+            serde_json::from_str(r#"{"ticket":"qf1-abc","dest":"/tmp/in"}"#).unwrap();
+        assert_eq!(req.transfer_key, "qf1-abc");
+        let info: TransferInfo = serde_json::from_str(
+            r#"{"id":"d1","direction":"send","name":"a","path":"/a","ticket":"qf1-abc",
+                "reachable_from_internet":false,"state":"waiting","code":null,"files":[],"total":0,
+                "done":0,"message":null,"saved":null,"show_ticket":true,"created_at":0}"#,
+        )
+        .unwrap();
+        assert_eq!(info.transfer_key.as_deref(), Some("qf1-abc"));
+        assert!(info.show_transfer_key);
+    }
 
     #[test]
     fn events_are_tagged_json() {
