@@ -44,11 +44,18 @@ async fn sends_a_folder_and_resumes_a_part() {
     let trip = folder(dir.path());
     let dest = dir.path().join("inbox");
     std::fs::create_dir_all(dest.join("Trip/day 1")).unwrap();
-    // Half of the big file is already here, from an interrupted try.
+    // Half of the big file is already here, from an interrupted try, under a part name that carries the
+    // start of its hash.
     let big = std::fs::read(trip.join("day 1/big.bin")).unwrap();
+    let part = format!(
+        "day 1/big.bin.{}.quicfiles-part",
+        &blake3::hash(&big).to_hex()[..8]
+    );
+    std::fs::write(dest.join("Trip").join(&part), &big[..1_500_000]).unwrap();
+    // A part of another file of the same name is left alone, not resumed.
     std::fs::write(
-        dest.join("Trip/day 1/big.bin.quicfiles-part"),
-        &big[..1_500_000],
+        dest.join("Trip/day 1/big.bin.00000000.quicfiles-part"),
+        b"something else",
     )
     .unwrap();
 
@@ -78,7 +85,7 @@ async fn sends_a_folder_and_resumes_a_part() {
         std::fs::read_to_string(saved.join("notes.txt")).unwrap(),
         "hello"
     );
-    assert!(!saved.join("day 1/big.bin.quicfiles-part").exists());
+    assert!(!saved.join(&part).exists());
 
     // The big file resumed: the first progress for it starts past the half already here.
     let mut first_offset = None;
