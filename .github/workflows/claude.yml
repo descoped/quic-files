@@ -1,0 +1,182 @@
+name: Claude
+
+# Two jobs, one action:
+#
+# - `review` reads a pull request when it is opened or reopened and posts one
+#   review. It changes nothing.
+# - `respond` answers an `@claude` mention from the owner or a collaborator, in
+#   a pull request or an issue: sort out a finding, or fix it and push the fix.
+#
+# `reopened` is the way to have a pull request reviewed again. Deliberately not
+# `synchronize`: that would review every push to every open pull request.
+#
+# Needs the secret CLAUDE_CODE_OAUTH_TOKEN (the organisation's, shared with this
+# repository) and the Claude GitHub app installed on this repository.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request:
+    types: [opened, reopened]
+  issues:
+    types: [opened, assigned]
+  pull_request_review:
+    types: [submitted]
+
+# A newer opened or reopened event cancels a review that is still running.
+# Only for `pull_request`: the action's own "Claude Code is working…" comment
+# arrives as `issue_comment` in this same group, and cancelling on that would
+# stop the review that wrote it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Runs on every opened pull request, so its token cannot write to the
+  # repository: a review reads the diff and posts a comment.
+  review:
+    # No check on who opened it: the instruction is the fixed text below (the
+    # pull request's own text never becomes the instruction).
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'claude[bot]'
+    runs-on: ubuntu-latest
+    # A review cut off by the timeout still reports success with a half-filled
+    # comment, so the ceiling is generous.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 1
+
+      # Comments Claude creates or edits from here on belong to this review.
+      - name: Note when the review starts
+        run: echo "REVIEW_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Run Claude Code
+        uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19  # v1 (v1.0.295)
+        with:
+          # The model is named, not inherited. `Agent` is denied so the review
+          # is one pass: a subagent still running when the main turn ends never
+          # reports, and nothing is posted. The read-only gh and git commands
+          # are granted because the action refuses every Bash call by default.
+          claude_args: >-
+            --model opus
+            --disallowedTools "Agent"
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Review this PR. QuicFiles is a privacy-first file exchange. The PR may change the Rust crates (crates/: the sharing engine quicfiles-core, the direct transfers quicfiles-secure, the service quicfilesd, the command line quicfiles, its client, and the Slint app for Windows and Linux, quicfiles-app), the macOS app in Swift (macos-app/), or both; review every part it changes. README.md describes how each way of sharing works; read the parts the PR touches.
+
+            Never-violate rules. When you flag a violation, name the rule.
+            1. Direct transfers have nobody in between: no relay, no address lookup service, and nothing that asks the router to open a port (no UPnP, NAT-PMP or PCP; iroh stays without its default "portmapper" feature). A connection from a public address is ignored before the handshake, unless the owner set a forwarded public address by hand.
+            2. The sealed link: the key exists only in the link after `#`. It never reaches a server, a log, a query string or a Debug output (Seal is not Debug). A sealed share never sends the file in the clear (/download answers 404), its page names nothing, every piece gets a fresh random nonce, and its place and whether it is the last are sealed in (the associated data).
+            3. The network link (curl on the same network): it listens on this machine's private address only, closes connections from public addresses before the TLS handshake, makes a new key per link kept in memory only, and its curl commands pin that key (--pinnedpubkey). Both commands are quoted so nothing in a file name runs in the shell: POSIX single quotes for macOS, Linux and routers, and for Windows curl.exe in double quotes, with what PowerShell or the Command Prompt would act on replaced.
+            4. Secrets (share tokens, session cookies, transfer key secrets, the six-digit codes, invites, the control API's token) are compared in constant time (secret_matches) and are never logged or shown in an error.
+            5. The control API listens on 127.0.0.1 only, needs the bearer token from control.json (mode 600), and refuses requests that carry an Origin header.
+            6. Only what was shared goes out: the very file that was shared (pinned.rs), folders zipped without symlinks, included paths that cannot leave the folder; a receiver never writes outside the folder it chose.
+            7. The control API's JSON types (crates/quicfiles-core/src/api.rs) are mirrored by the Swift models (macos-app/QuicFiles/Models, snake_case to camelCase): a field added, renamed or removed on one side is done on the other, and a new field has a serde default so older clients keep working.
+            8. Words people read: "the recipient", "the sender", "the other person", "contact"; never "friend". The qf1- string is the "transfer key" (never "ticket"), the six-digit number is the "code", the qf1p- string is the "invite".
+            9. Nothing personal in code, tests or docs: no real names, IP addresses, email addresses or team IDs; use the documentation ranges (203.0.113.0/24, 198.51.100.0/24, 2001:db8::/32) and example.com.
+
+            Rust (crates/):
+            - Correctness and error handling: errors carry context and reach the caller or the log, nothing is silently dropped, no unwrap or expect on input that can fail outside tests.
+            - Async: no blocking file, hash or zip work on the async runtime outside spawn_blocking; no std Mutex guard held across an await; stopping a share or a transfer ends its tasks and leaves nothing half-done (a listener, a tunnel, a zip in the scratch folder).
+            - Input from the network (a request, a peer, a manifest) is bounded and checked before it is used in a path, a size or an allocation.
+            - Dependencies: no new C library the Windows build (x86_64-pc-windows-gnu) cannot cross-compile; TLS uses ring, as iroh does.
+            - A feature for the Mac app also reaches the Slint app and the command line, or the PR says why not.
+
+            Swift (macos-app/):
+            - The app talks to quicfilesd only over its HTTP control API (DaemonClient); it never runs Rust in-process.
+            - Swift 6 strict concurrency: @Observable @MainActor stores, no data races, no force unwraps, try! or as! without an inline SwiftLint disable comment that says why.
+            - project.yml (XcodeGen) is the source of truth for the project.
+            - The clipboard is read only when the person asks (a Paste button), never on its own.
+            - SwiftLint limits hold: lines of 130, type bodies of 250, files of 400 lines.
+
+            Also: hardcoded values, leaked secrets, and docs (README.md) that no longer say what the code does.
+
+            The tests cannot run here. Distinguish CRITICAL (must fix before merge) from SUGGESTION (non-blocking). Post one concise PR review with file:line citations, grouped by Rust and Swift when the PR changes both. If the PR is clean, say so plainly; do not manufacture issues. Complete the entire review within this run and post the consolidated review before ending; never end the turn while any review pass is deferred, backgrounded or promised for later.
+          track_progress: true
+
+      # The action reports success even when no review was posted: when it
+      # skips itself (a pull request that changes this file; the file must
+      # match the default branch) or ends early. So the job fails unless
+      # Claude created or edited a comment during this run, and that comment
+      # has no unticked boxes (a run that ends early leaves them unticked).
+      - name: Fail when the review did not post
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # --jq runs once per page, so each matching body is printed as one
+          # JSON line and the last line over all pages is taken.
+          body=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq '.[] | select(.user.login == "claude[bot]" and .updated_at >= env.REVIEW_STARTED) | .body | @json' \
+            | tail -n 1 | jq -r .)
+          if [ -z "$body" ]; then
+            echo "::error::Claude posted no review in this run; it was skipped or failed (a pull request that changes claude.yml is never reviewed)"
+            exit 1
+          fi
+          if printf '%s' "$body" | grep -q -- '- \[ \]'; then
+            echo "::error::the review comment still has unchecked boxes; the review did not post"
+            exit 1
+          fi
+
+  respond:
+    # The comment or issue text becomes Claude's instruction, with a token that
+    # can write and the OAuth secret, so the author must be the owner, a member
+    # or a collaborator.
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') && github.event.comment.user.login != 'claude[bot]' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') && github.event.comment.user.login != 'claude[bot]' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude') && github.event.review.user.login != 'claude[bot]' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) && github.event.issue.user.login != 'claude[bot]' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
+    # Linux, where the whole Rust workspace builds and its tests run (the Slint
+    # app needs the packages below). The macOS app cannot be built here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install what the Slint app builds against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev
+
+      - name: Bring Rust up to date
+        run: rustup update stable --no-self-update && rustup component add clippy rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+
+      - name: Run Claude Code
+        uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19  # v1 (v1.0.295)
+        with:
+          # No prompt: the action answers the mention. Besides the read-only
+          # gh and git commands it may run the Rust gate and its parts, so a
+          # fix is checked here and not only afterwards.
+          claude_args: >-
+            --model opus
+            --disallowedTools "Agent"
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(just check),Bash(cargo fmt:*),Bash(cargo clippy:*),Bash(cargo check:*),Bash(cargo build:*),Bash(cargo test:*)"
+            --append-system-prompt "Read README.md and the review rules in .github/workflows/claude.yml before changing anything; they hold for a fix too. When you change Rust code, run just check and push only when it passes; say plainly when it does not. The macOS app (macos-app/) cannot be built or tested here; when a fix needs a change there, make it carefully and say that it is untested."
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          track_progress: true
