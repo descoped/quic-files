@@ -67,7 +67,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <nav id="mobile-menu" className="mobile-menu" aria-label="Menu">
           <ul>
             <li>
-              <NavLink href="/docs/install/">Download</NavLink>
+              {/* A plain link, as in the header: the install page is marked as the current page in the list below */}
+              <Link href="/docs/install/">Download</Link>
             </li>
           </ul>
           <h2>Documentation</h2>
