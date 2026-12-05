@@ -261,9 +261,9 @@ its port.
 
 ## Acceptable use
 
-QuicFiles is for sending files to people you know. Using it for anything illegal, above all material that shows the
-sexual abuse of children, is against the law and against everything Descoped and QuicFiles stand for. QuicFiles is
-private, not anonymous. See [Acceptable use](docs/acceptable-use.md).
+QuicFiles is for sending files to people you know, and only for lawful use: Descoped does not permit any unlawful
+use of it. You are solely responsible for what you send. QuicFiles is private, not anonymous. See
+[Acceptable use](docs/acceptable-use.md).
 
 ## Build
 
