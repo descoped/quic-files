@@ -33,11 +33,24 @@ fn pipe_to(cmd: &[&str], text: &str) -> bool {
     else {
         return false;
     };
+    let bytes = if cmd[0] == "clip" {
+        clip_bytes(text)
+    } else {
+        text.as_bytes().to_vec()
+    };
     let wrote = child
         .stdin
         .take()
-        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+        .is_some_and(|mut stdin| stdin.write_all(&bytes).is_ok());
     wrote && child.wait().is_ok_and(|s| s.success())
+}
+
+/// What `clip` reads as Unicode: UTF-16LE after a byte order mark. Plain UTF-8 it reads in the console's
+/// code page, which garbles a name like "Møte.pdf".
+fn clip_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
 }
 
 /// Shows a notification. The message goes in as an argument, never as script source, so a file name with
@@ -75,4 +88,14 @@ pub fn qr_code(text: &str) -> Option<String> {
             .light_color(Dense1x2::Dark)
             .build(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_gets_utf16_with_a_byte_order_mark() {
+        assert_eq!(clip_bytes("Mø"), [0xFF, 0xFE, b'M', 0, 0xF8, 0]);
+    }
 }

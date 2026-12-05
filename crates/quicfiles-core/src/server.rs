@@ -93,6 +93,9 @@ pub struct Share {
     pub completed: AtomicU32,
     pub passphrase: Option<String>,
     pub wrong_passphrases: AtomicU32,
+    /// Held from the lockout check to the count of a wrong guess, so guesses sent at once cannot all pass
+    /// the check before any of them is counted.
+    guessing: std::sync::Mutex<()>,
     /// The cookie value a browser gets once it has typed the right passphrase.
     pub session: String,
     /// Mark the cookie Secure; off only for plain-http local testing.
@@ -135,6 +138,7 @@ impl Share {
             completed: AtomicU32::new(0),
             passphrase,
             wrong_passphrases: AtomicU32::new(0),
+            guessing: std::sync::Mutex::new(()),
             session,
             https,
             progress,
@@ -329,10 +333,15 @@ async fn unlock(
     let Some(expected) = &share.passphrase else {
         return Redirect::to(&format!("/{token}")).into_response();
     };
+    let guess = share
+        .guessing
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if share.closed() {
         return gone();
     }
     if secret_matches(&form.passphrase, expected) {
+        drop(guess);
         let secure = if share.https { "; Secure" } else { "" };
         let cookie = format!(
             "{COOKIE}={}; Path=/{token}; HttpOnly; SameSite=Lax{secure}",
@@ -346,6 +355,7 @@ async fn unlock(
         return res;
     }
     let wrong = share.wrong_passphrases.fetch_add(1, Ordering::SeqCst) + 1;
+    drop(guess);
     share.emit(Event::WrongPassphrase {
         id: share.id.clone(),
         count: wrong,
@@ -482,7 +492,7 @@ fn downloader(headers: &HeaderMap, peer: Option<Peer>) -> String {
     headers
         .get("cf-connecting-ip")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("this Mac")
+        .unwrap_or("this computer")
         .to_owned()
 }
 
