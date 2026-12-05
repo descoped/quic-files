@@ -7,8 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 const narrow = '(max-width: 48rem)'
 
 /**
- * The menu button of a phone or a narrow window: opens and closes the menu (`#mobile-menu`: the downloads, every
- * page of the documentation and GitHub), which covers the page under the header, by the `menu-open` class on the
+ * The menu button of a phone or a narrow window: opens and closes the menu (`#mobile-menu`: every page of the
+ * documentation, then GitHub), which covers the page under the header, by the `menu-open` class on the
  * root element. While it is open the page behind does not scroll, on iOS and Android as on a desktop, and is inert:
  * Tab and a screen reader reach only the header and the menu.
  *

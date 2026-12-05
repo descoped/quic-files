@@ -49,7 +49,7 @@ drawn by `macos-app/scripts/make-icon.swift`.
 ## Releases
 
 A release is built on GitHub's machines by
-[`.github/workflows/release.yml`](../.github/workflows/release.yml), from a pushed tag `v<version>`:
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml), from a pushed tag `v<version>`:
 
 - **The Mac app** as a disk image signed with Descoped's Developer ID and notarised by Apple, and the signed update
   feed (`appcast.xml`) that installed copies read with [Sparkle](https://sparkle-project.org).

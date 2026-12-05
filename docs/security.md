@@ -1,42 +1,41 @@
 ---
-title: "What anyone outside can reach"
-description: "What QuicFiles exposes and to whom: one small server per link behind a 256-bit token, a direct port closed to everyone outside your network, a control API on 127.0.0.1, and every file pinned when it is chosen."
+title: "How your files stay safe"
+description: "How QuicFiles keeps your files private: a key for each file, nothing kept in a cloud, nobody outside your network let in, and a code to check it is really them."
 order: 6
 ---
 
-# What anyone outside can reach
+# How your files stay safe
 
-Only what you chose, and only with its secret.
+QuicFiles is made so that only the person you send to can open your files, and nobody else learns what you sent.
 
-- **A link** reaches one small web server for that share, on `127.0.0.1`, through the tunnel. It answers only the
-  share's 256-bit token, and with the one file (or zip) made when you shared, in sealed pieces numbered from 0; every
-  other path is "not found". There is no file browsing and no path in any request.
-- **The direct port** (UDP, on this network only: nothing is opened in the router, and connections from outside the
-  private address ranges are dropped unanswered) answers three kinds of connection:
-  - with a transfer key's 128-bit secret, the files go only after you confirmed the code, unless it is the contact
-    you sent them to;
-  - with an invite's secret, pairing happens only after you confirmed the code;
-  - a contact may offer you files.
+## Every way of sending
 
-  Anyone else is closed on at once. A peer then asks for a file by its number in the list you offered, never by a
-  path. A stranger gets ten seconds and 64 KB to show a secret.
-- **The control API** listens on `127.0.0.1` only and needs the access key in a file only you can read.
-- **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its length. A
-  transfer key may wait for hours and a link may live for weeks, so if something else is put at the path meanwhile
-  (a link to a private file, by another program, another user or a synced folder), it is refused, not sent.
-  Symbolic links inside a shared folder are never followed.
+- **No account.** QuicFiles knows nothing about you: no name, no email address, no password.
+- **No tracking.** No ads, and nothing about what you send is collected.
+- **Nothing kept in a cloud.** Files come from your computer while you share them, and are gone when the share ends.
+- **Only what you chose goes out.** If a shared file is swapped for another before it is sent, it is refused, not
+  sent. A shortcut inside a shared folder is never followed to somewhere else.
+- **Shares end.** A link or a transfer key stops after its downloads, when its time is up, or when you stop it.
+- **Your computer stays closed.** QuicFiles never opens a port in your router, and lets in nobody from outside your
+  network.
+- **Only you control it.** Other computers cannot tell QuicFiles what to do: only you can, on your own computer.
+
+## Each way of sending
+
+Each page says what keeps that way safe: [a link](sealed-link.md#why-it-is-safe),
+[directly](direct.md#why-it-is-safe) and [to a device](network-link.md#why-it-is-safe).
+
+| | A link | Directly | To a device |
+|---|---|---|---|
+| Who carries the file | Cloudflare, locked | nobody | nobody |
+| Who can open it | the recipient | the recipient | your device |
+| Who sees your IP address | Cloudflare, not the recipient | the recipient, on your network | the device |
+| Who gets in | whoever has the whole link, and the passphrase or PIN if you asked for one | a contact, or whoever has the transfer key **and** reads you the right code | whoever has the command, on your network |
 
 ## What QuicFiles cannot protect against
 
-- A program running as you on your own computer can do whatever you can, here as anywhere.
-- Whoever has the whole link (and its passphrase) can download it.
-- Cloudflare sees who downloads a link's file, and when, though it cannot see inside it.
-
-## Who sees what
-
-| | Sealed link | Directly | curl on your network |
-|---|---|---|---|
-| Who carries the bytes | Cloudflare, sealed | nobody | nobody |
-| Who can read the file | the recipient | the recipient | the device (HTTPS, key pinned) |
-| Who learns your IP address | Cloudflare, not the recipient | the recipient (a local address) | the device (a local address) |
-| Who gets in | whoever has the whole link (and the passphrase or email) | a contact; or whoever has the transfer key **and** reads you the right code | whoever has the command, on this network |
+- **A program on your own computer** that runs as you can do whatever you can, here as anywhere.
+- **Whoever has the whole link** can download the file. Send it only to the recipient, and add a passphrase or limit
+  it to their email address for more.
+- **Cloudflare** sees who downloads a link, and when, though not what.
+- **QuicFiles is private, not anonymous.** See [Acceptable use](acceptable-use.md).
