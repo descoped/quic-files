@@ -73,10 +73,12 @@ enum FilePicker {
     }
 }
 
-/// How a new share goes: straight to a friend's QuicFiles, or as a link anyone with a browser can open.
+/// How a new share goes: straight to another QuicFiles on this network, as a link anyone with a browser can
+/// open, or over HTTPS on this network to a device with only curl (a router, a NAS).
 enum ShareMode: String, CaseIterable {
     case direct
     case link
+    case network
 }
 
 /// The options of a new share, remembered between shares.
@@ -84,7 +86,7 @@ private struct ShareOptionsForm: View {
     @Environment(ShareStore.self) private var store
     @Environment(\.openWindow) private var openWindow
     @AppStorage(AppSettings.shareMode) private var mode = ShareMode.direct.rawValue
-    /// The contact it goes to; empty for a ticket.
+    /// The contact it goes to; empty for a transfer key.
     @State private var recipient = ""
     let item: URL
     let cancel: () -> Void
@@ -104,13 +106,14 @@ private struct ShareOptionsForm: View {
     private var badEmail: String? { emails.first { !Format.isEmailLike($0) } }
 
     private var isDirect: Bool { mode == ShareMode.direct.rawValue }
+    private var isNetwork: Bool { mode == ShareMode.network.rawValue }
     private var isBusy: Bool { store.isCreating || store.direct.isStarting }
 
     private var problem: String? {
         if let folder, folder.root != nil, folder.chosenFiles == 0 {
             return "Tick at least one file to share."
         }
-        if isDirect {
+        if isDirect || isNetwork {
             return nil
         }
         if onlyPeople, emails.isEmpty {
@@ -180,26 +183,30 @@ private struct ShareOptionsForm: View {
         }
     }
 
-    private var kind: String {
-        guard isFolder else {
-            return "File"
-        }
-        return isDirect ? "Folder, sent as its files" : "Folder, sent as one zip"
-    }
-
     /// The choice between the two ways, each with what it means for privacy.
     @ViewBuilder
     private var modePicker: some View {
         Picker("How", selection: $mode) {
-            Label("To a Friend's QuicFiles", systemImage: "lock.fill").tag(ShareMode.direct.rawValue)
+            Label("Directly to QuicFiles", systemImage: "lock.fill").tag(ShareMode.direct.rawValue)
             Label("As a Download Link", systemImage: "link").tag(ShareMode.link.rawValue)
+            Label("With curl", systemImage: "terminal").tag(ShareMode.network.rawValue)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         if isDirect {
             Label {
-                Text("Private: end-to-end encrypted and sent straight to your friend's Mac or PC, with nothing in "
-                    + "between. Your friend needs QuicFiles.")
+                Text("Private: end-to-end encrypted and sent straight to the recipient's Mac or PC, with nothing in "
+                    + "between. The recipient needs QuicFiles, on this network (home, office or company VPN).")
+            } icon: {
+                Image(systemName: "lock.shield.fill").foregroundStyle(.green)
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+        } else if isNetwork {
+            Label {
+                Text("For a device on this network with only curl, such as a router or a NAS: you get a command to "
+                    + "paste into its terminal. HTTPS straight from this Mac, checked against a key made for this "
+                    + "link; nothing passes through a server, and no port is opened in the router.")
             } icon: {
                 Image(systemName: "lock.shield.fill").foregroundStyle(.green)
             }
@@ -251,15 +258,6 @@ private struct ShareOptionsForm: View {
         (isDirect ? store.direct.startError : store.createError) ?? problemShown
     }
 
-    private var busyText: String {
-        if isDirect {
-            return store.direct.contact(recipient) == nil
-                ? "Checksumming and asking your router to open a port…"
-                : "Checksumming and offering it to \(store.direct.contact(recipient)?.name ?? "them")…"
-        }
-        return isFolder ? "Zipping and opening the tunnel…" : "Opening the tunnel…"
-    }
-
     @ViewBuilder
     private var linkOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -279,28 +277,8 @@ private struct ShareOptionsForm: View {
                 }
             }
 
-            Toggle("Only people I name", isOn: $onlyPeople)
-            if onlyPeople {
-                TextField("friend@example.com", text: $emailText, axis: .vertical)
-                    .lineLimit(1...3)
-                    .textFieldStyle(.roundedBorder)
-                Text(
-                    "Cloudflare emails them a one-time PIN before the link opens. Separate addresses with commas; "
-                        + "*@example.com allows a whole domain."
-                )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Toggle("Passphrase", isOn: $usePassphrase)
-            if usePassphrase {
-                SecureField("At least 6 characters", text: $passphrase)
-                    .textFieldStyle(.roundedBorder)
-                Text("Send it another way than the link, such as by phone. Five wrong tries close the link.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !isNetwork {
+                accessOptions
             }
         }
     }
@@ -322,7 +300,7 @@ private struct ShareOptionsForm: View {
             if let transfer = await store.direct.send(request) {
                 store.newShareItem = nil
                 store.selection = .transfer(transfer.id)
-                // From the menu bar, the ticket is shown in the main window.
+                // From the menu bar, the transfer key is shown in the main window.
                 openWindow(id: MainWindowID.value)
                 cancel()
             }
@@ -334,9 +312,10 @@ private struct ShareOptionsForm: View {
             path: item.standardizedFileURL.path,
             expiresSecs: UInt64(expiry),
             maxDownloads: UInt32(maxDownloads),
-            allow: onlyPeople ? emails : [],
-            passphrase: usePassphrase ? passphrase : nil,
-            include: folder?.include ?? []
+            allow: onlyPeople && !isNetwork ? emails : [],
+            passphrase: usePassphrase && !isNetwork ? passphrase : nil,
+            include: folder?.include ?? [],
+            network: isNetwork
         )
         Task {
             if let share = await store.create(request) {
@@ -347,19 +326,69 @@ private struct ShareOptionsForm: View {
 }
 
 extension ShareOptionsForm {
+    private var busyText: String {
+        if isDirect {
+            return store.direct.contact(recipient) == nil
+                ? "Listing and checksumming…"
+                : "Checksumming and offering it to \(store.direct.contact(recipient)?.name ?? "them")…"
+        }
+        if isNetwork {
+            return isFolder ? "Zipping and checksumming…" : "Checksumming…"
+        }
+        return isFolder ? "Zipping and opening the tunnel…" : "Opening the tunnel…"
+    }
+
+    /// Who may open a link through Cloudflare: named people, a passphrase.
+    @ViewBuilder
+    private var accessOptions: some View {
+        Toggle("Only people I name", isOn: $onlyPeople)
+        if onlyPeople {
+            TextField("name@example.com", text: $emailText, axis: .vertical)
+                .lineLimit(1...3)
+                .textFieldStyle(.roundedBorder)
+            Text(
+                "Cloudflare emails them a one-time PIN before the link opens. Separate addresses with commas; "
+                    + "*@example.com allows a whole domain."
+            )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        Toggle("Passphrase", isOn: $usePassphrase)
+        if usePassphrase {
+            SecureField("At least 6 characters", text: $passphrase)
+                .textFieldStyle(.roundedBorder)
+            Text("Send it another way than the link, such as by phone. Five wrong tries close the link.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var kind: String {
+        guard isFolder else {
+            return "File"
+        }
+        return isDirect ? "Folder, sent as its files" : "Folder, sent as one zip"
+    }
+
     private var actionTitle: String {
+        if isNetwork {
+            return "Create curl Command"
+        }
         guard isDirect else {
             return "Create Link"
         }
-        return store.direct.contact(recipient).map { "Send to \($0.name)" } ?? "Create Ticket"
+        return store.direct.contact(recipient).map { "Send to \($0.name)" } ?? "Create Transfer Key"
     }
 
-    /// To a contact, without a ticket or code; or to anyone with a ticket.
+    /// To a contact, without a transfer key or code; or to anyone with a transfer key.
     @ViewBuilder
     private var recipientPicker: some View {
         if !store.direct.contacts.isEmpty {
             Picker("To", selection: $recipient) {
-                Text("Anyone, with a ticket and a code").tag("")
+                Text("Anyone, with a transfer key and a code").tag("")
                 Divider()
                 ForEach(store.direct.contacts) { contact in
                     Label(contact.name, systemImage: "person.crop.circle").tag(contact.id)

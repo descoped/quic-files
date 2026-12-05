@@ -11,8 +11,8 @@
 //! - `GET    /v1/shares/{id}`  one share
 //! - `DELETE /v1/shares/{id}`  stop a share at once
 //! - `GET    /v1/transfers`               the direct transfers under way
-//! - `POST   /v1/transfers/send`          send straight to a friend (`SendDirect`); answers with the ticket
-//! - `POST   /v1/transfers/receive`       receive with a friend's ticket (`ReceiveDirect`)
+//! - `POST   /v1/transfers/send`          send straight to another QuicFiles (`SendDirect`); answers with the transfer key
+//! - `POST   /v1/transfers/receive`       receive with a transfer key (`ReceiveDirect`)
 //! - `GET    /v1/transfers/{id}`          one transfer
 //! - `POST   /v1/transfers/{id}/answer`   the owner's answer: the code matches, or take the files (`Answer`)
 //! - `DELETE /v1/transfers/{id}`          cancel a transfer
@@ -21,8 +21,8 @@
 //! - `PATCH  /v1/contacts/{id}`           rename a contact (`RenameContact`)
 //! - `DELETE /v1/contacts/{id}`           remove a contact
 //! - `GET    /v1/pairings`                pairings under way
-//! - `POST   /v1/pairings/invite`         make an invite for a friend (`PairingInfo` with the invite)
-//! - `POST   /v1/pairings/join`           join with a friend's invite (`JoinPairing`)
+//! - `POST   /v1/pairings/invite`         make an invite (`PairingInfo` with the invite)
+//! - `POST   /v1/pairings/join`           join with an invite (`JoinPairing`)
 //! - `POST   /v1/pairings/{id}/answer`    the owner's answer: the code matches (`Answer`)
 //! - `DELETE /v1/pairings/{id}`           cancel a pairing
 //! - `GET    /v1/events`       Server-Sent Events, one JSON `Event` each
@@ -306,7 +306,7 @@ async fn get_transfer(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
     }
 }
 
-/// Answers once the files are listed and checksummed and the node listens, with the ticket.
+/// Answers once the files are listed and checksummed and the node listens, with the transfer key.
 async fn send_direct(State(app): State<Arc<App>>, Json(req): Json<SendDirect>) -> Response {
     created(app.direct.send(req).await)
 }
@@ -480,7 +480,7 @@ async fn log_events(mut rx: broadcast::Receiver<Event>) {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(share.expires_at)
                 )
             ),
-            // The log says what happened, never the code or the ticket.
+            // The log says what happened, never the code or the transfer key.
             Event::TransferUpdated { transfer: t } => format!(
                 "{} {} {}: {}{}",
                 t.id,

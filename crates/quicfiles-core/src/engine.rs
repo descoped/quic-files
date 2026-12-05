@@ -2,19 +2,22 @@
 //! limit, the expiry, too many wrong passphrases, or by hand.
 
 use std::{
-    future::IntoFuture,
+    future::{Future, IntoFuture},
     net::SocketAddr,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
+use axum::serve::Listener as _;
 use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{ChangeShare, CreateShare, EndReason, Event, ShareInfo},
+    network,
     sealed::Seal,
     server::{self, Sealed, Share},
     source::{self, Source},
@@ -44,6 +47,12 @@ fn linger(bytes_per_sec: u64) -> Duration {
         .checked_div(bytes_per_sec)
         .map_or(Duration::ZERO, Duration::from_secs);
     drain.clamp(TUNNEL_LINGER, MAX_LINGER)
+}
+
+/// Where a share listens: on loopback behind the tunnel (or for testing), or on the network over HTTPS.
+enum Listening {
+    Loopback(TcpListener),
+    Network(network::TlsListener),
 }
 
 pub struct RunningShare {
@@ -114,6 +123,12 @@ pub fn validate(req: &CreateShare) -> Result<()> {
     if req.expires_secs == 0 || Duration::from_secs(req.expires_secs) > MAX_EXPIRY {
         bail!("the expiry must be between 1 second and 30 days");
     }
+    if req.network && (req.local || req.passphrase.is_some() || !req.allow.is_empty()) {
+        bail!(
+            "a network link is for curl on this network: it takes no passphrase or email access, \
+             and cannot be local only"
+        );
+    }
     if req.local && !req.allow.is_empty() {
         bail!(
             "email access works through the Cloudflare tunnel, so it cannot be used with a local share"
@@ -158,23 +173,59 @@ pub async fn start(
         .await?
         .context("cannot compute the checksum")?;
 
-    // Listen on loopback only: the tunnel is the one way in from outside.
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
-    let local = listener.local_addr()?;
-    let (base, tunnel) = if req.local {
-        (format!("http://{local}"), None)
+    let (listener, base, tunnel, pin) = if req.network {
+        // On this machine's network address only, over HTTPS with a key made for this link.
+        let ip = network::local_address()?;
+        let tls = network::Tls::new(ip)?;
+        let listener = network::TlsListener::bind(ip, &tls).await?;
+        let base = format!("https://{}", listener.local_addr()?);
+        (
+            Listening::Network(listener),
+            base,
+            None,
+            Some(tls.pin().to_owned()),
+        )
     } else {
-        let (url, child) = tunnel::open(local, &req.allow).await?;
-        (url, Some(child))
+        // On loopback only: the tunnel is the one way in from outside.
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+        let local = listener.local_addr()?;
+        if req.local {
+            (
+                Listening::Loopback(listener),
+                format!("http://{local}"),
+                None,
+                None,
+            )
+        } else {
+            let (url, child) = tunnel::open(local, &req.allow).await?;
+            (
+                Listening::Loopback(listener),
+                url,
+                Some((local, child)),
+                None,
+            )
+        }
     };
 
     let token = random_hex(32)?;
-    // Sealed unless asked otherwise: the key goes in the link after `#`, which no server ever sees.
-    let seal = if req.open { None } else { Some(Seal::new()?) };
+    // Sealed unless asked otherwise: the key goes in the link after `#`, which no server ever sees. A
+    // network link is not: curl cannot open sealed pieces, and nothing stands between the two machines.
+    let seal = if req.open || req.network {
+        None
+    } else {
+        Some(Seal::new()?)
+    };
     let link = match &seal {
         Some(seal) => format!("{base}/{token}#{}", seal.key_text()),
         None => format!("{base}/{token}"),
     };
+    let url = format!("{base}/{token}");
+    let curl = pin
+        .as_ref()
+        .map(|pin| network::curl_command(&url, pin, &source.name, &id));
+    let curl_windows = pin
+        .as_ref()
+        .map(|pin| network::curl_command_windows(&url, pin, &source.name));
     let sealed = seal
         .map(|seal| Sealed::new(seal, &source, &sha256))
         .transpose()?;
@@ -195,6 +246,8 @@ pub async fn start(
         passphrase: req.passphrase.is_some(),
         active_downloads: 0,
         sealed: sealed.is_some(),
+        curl,
+        curl_windows,
     };
     let share = Arc::new(Share::new(
         id,
@@ -250,10 +303,24 @@ pub async fn start(
             }
         };
         // Ending on its own, sharing lets a download under way finish. Stopped by hand, it does not.
-        let serve =
-            axum::serve(listener, server::router(share.clone())).with_graceful_shutdown(stop);
+        let router = server::router(share.clone());
+        let serve: Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>> = match listener {
+            Listening::Loopback(listener) => Box::pin(
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(stop)
+                    .into_future(),
+            ),
+            Listening::Network(listener) => Box::pin(
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<network::Peer>(),
+                )
+                .with_graceful_shutdown(stop)
+                .into_future(),
+            ),
+        };
         tokio::select! {
-            result = serve.into_future() => {
+            result = serve => {
                 if result.is_err() {
                     share.set_end_reason(EndReason::Failed);
                 }
@@ -268,7 +335,7 @@ pub async fn start(
         // A finished download has left this Mac but may still be on its way through Cloudflare, so the
         // tunnel stays up a little longer. Nothing new gets through: the server above has closed, and in its
         // place the link answers with a page saying why it ended.
-        {
+        if let Some((local, tunnel)) = tunnel {
             let share = share.clone();
             tokio::spawn(async move {
                 let wait = linger(share.progress.speed());

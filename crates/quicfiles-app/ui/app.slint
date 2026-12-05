@@ -1,6 +1,10 @@
-// QuicFiles for Windows and Linux. Two ways to share, kept apart and named for what they are:
-// Direct (straight to a friend's QuicFiles, end to end encrypted, nobody in between) and Link (a download
-// link through Cloudflare, for anyone with a browser, less private).
+// QuicFiles for Windows and Linux. Three ways to share, kept apart and named for what they are:
+// Direct (straight to another QuicFiles, end to end encrypted, nobody in between), Link (a download
+// link through Cloudflare, for anyone with a browser, less private) and Network (over HTTPS on this
+// network, for a device with only curl, such as a router).
+
+// What the Send page makes.
+export enum SendKind { direct, link, network }
 
 import {
     Button, LineEdit, ComboBox, ScrollView, ProgressIndicator, Palette, Spinner,
@@ -14,8 +18,8 @@ export struct TransferRow {
     // waiting, confirm_code, show_code, offered, transferring, done, failed, cancelled
     state: string,
     code: string,
-    ticket: string,
-    show-ticket: bool,
+    transfer-key: string,
+    show-transfer-key: bool,
     reachable: bool,
     message: string,
     fraction: float,
@@ -46,6 +50,12 @@ export struct LinkRow {
     id: string,
     name: string,
     link: string,
+    // A network link's curl command; empty for a link through Cloudflare.
+    curl: string,
+    // The same for a Windows terminal: curl.exe.
+    curl-windows: string,
+    // Through Cloudflare, end to end encrypted; false for a plain link and a network link.
+    sealed: bool,
     detail: string,
 }
 
@@ -105,6 +115,16 @@ component DirectBadge inherits Badge {
 component LinkBadge inherits Badge {
     tint: Look.orange;
     text: "Link through Cloudflare, end-to-end encrypted: Cloudflare carries the file but cannot read it. It sees your IP address and the recipient's, and anyone with the whole link can open it.";
+}
+
+component PlainLinkBadge inherits Badge {
+    tint: Look.orange;
+    text: "Plain link through Cloudflare, not encrypted end to end: Cloudflare can read the file. It sees your IP address and the recipient's, and anyone with the link can open it.";
+}
+
+component NetworkBadge inherits Badge {
+    tint: Look.green;
+    text: "On this network only, over HTTPS pinned to this link's key. Nothing passes through a server, and no port is opened in the router.";
 }
 
 component Code inherits Text {
@@ -202,10 +222,10 @@ component TransferCard inherits Card {
         }
     }
 
-    if root.t.sending && root.t.state == "waiting" && root.t.show-ticket: VerticalLayout {
+    if root.t.sending && root.t.state == "waiting" && root.t.show-transfer-key: VerticalLayout {
         spacing: 8px;
         Text {
-            text: "Give your friend this ticket, privately";
+            text: "Give the recipient this transfer key, privately";
             font-weight: 700;
         }
         Rectangle {
@@ -215,7 +235,7 @@ component TransferCard inherits Card {
             Text {
                 x: 8px;
                 width: parent.width - 16px;
-                text: root.t.ticket;
+                text: root.t.transfer-key;
                 font-family: "monospace";
                 overflow: elide;
             }
@@ -223,10 +243,10 @@ component TransferCard inherits Card {
         HorizontalLayout {
             alignment: start;
             Button {
-                text: "Copy Ticket";
+                text: "Copy Transfer Key";
                 primary: true;
                 clicked => {
-                    root.copy(root.t.ticket);
+                    root.copy(root.t.transfer-key);
                 }
             }
         }
@@ -235,28 +255,28 @@ component TransferCard inherits Card {
         }
         if !root.t.reachable: Badge {
             tint: Look.orange;
-            text: "Only computers on your network can reach you now: your router did not open a port when asked. For a friend elsewhere, turn on UPnP or NAT-PMP in the router, or forward a UDP port to this computer and enter it in Settings.";
+            text: "Only computers on this network can connect: QuicFiles opens no port in the router. For someone elsewhere, share a sealed link instead.";
         }
         Waiting {
-            text: "Waiting for your friend to connect…";
+            text: "Waiting for the recipient to connect…";
         }
     }
 
-    if root.t.state == "waiting" && !(root.t.sending && root.t.show-ticket): Waiting {
+    if root.t.state == "waiting" && !(root.t.sending && root.t.show-transfer-key): Waiting {
         text: root.t.message != "" ? root.t.message : "Connecting directly…";
     }
 
     if root.t.state == "confirm_code": VerticalLayout {
         spacing: 8px;
         Text {
-            text: "Someone connected with the ticket";
+            text: "Someone connected with the transfer key";
             font-weight: 700;
         }
         Code {
             text: root.t.code;
         }
         Secondary {
-            text: "Ask your friend to read you the code on their screen. Send only if it is the same: if not, someone else has the ticket.";
+            text: "Ask the recipient to read you the code on their screen. Send only if it is the same: if not, someone else has the transfer key.";
         }
         HorizontalLayout {
             alignment: start;
@@ -280,7 +300,7 @@ component TransferCard inherits Card {
     if root.t.state == "show_code": VerticalLayout {
         spacing: 8px;
         Text {
-            text: "Read this code to your friend";
+            text: "Read this code to the sender";
             font-weight: 700;
         }
         Code {
@@ -333,7 +353,7 @@ component TransferCard inherits Card {
         spacing: 6px;
         Badge {
             tint: Look.green;
-            text: root.t.sending ? "Sent. Your friend has every file, and each one matched its checksum." : "Received. Every file arrived and matched its checksum.";
+            text: root.t.sending ? "Sent. The recipient has every file, and each one matched its checksum." : "Received. Every file arrived and matched its checksum.";
         }
         if root.t.saved != "": HorizontalLayout {
             alignment: start;
@@ -364,7 +384,7 @@ component PairingCard inherits Card {
 
     HorizontalLayout {
         Text {
-            text: root.p.inviting ? "Inviting a friend" : "Joining " + root.p.peer;
+            text: root.p.inviting ? "Inviting a contact" : "Joining " + root.p.peer;
             font-weight: 700;
             horizontal-stretch: 1;
             vertical-alignment: center;
@@ -379,7 +399,7 @@ component PairingCard inherits Card {
     if root.p.inviting && root.p.state == "waiting": VerticalLayout {
         spacing: 8px;
         Secondary {
-            text: "Give your friend this invite, privately. They choose Join in Contacts and paste it; then you compare a code once, and never again.";
+            text: "Give the other person this invite, privately. They choose Join in Contacts and paste it; then you compare a code once, and never again.";
         }
         Rectangle {
             background: Palette.background;
@@ -404,7 +424,7 @@ component PairingCard inherits Card {
             }
         }
         Waiting {
-            text: "Waiting for your friend to join…";
+            text: "Waiting for the other person to join…";
         }
     }
     if !root.p.inviting && root.p.state == "waiting": Waiting {
@@ -419,7 +439,7 @@ component PairingCard inherits Card {
             text: root.p.code;
         }
         Secondary {
-            text: "Ask your friend to read you the code on their screen. Accept only if it is the same.";
+            text: "Ask the other person to read you the code on their screen. Accept only if it is the same.";
         }
         HorizontalLayout {
             alignment: start;
@@ -476,14 +496,14 @@ export component AppWindow inherits Window {
     in property <bool> busy;
 
     in-out property <string> send-path;
-    in-out property <bool> send-direct: true;
+    in-out property <SendKind> send-kind: SendKind.direct;
     in property <[string]> recipients;
     in-out property <int> recipient-index: 0;
     in-out property <int> link-expiry-index: 1;
     in-out property <string> link-downloads: "1";
     in-out property <string> link-passphrase;
 
-    in-out property <string> receive-ticket;
+    in-out property <string> receive-transfer-key;
     in-out property <string> receive-dir;
 
     in property <[TransferRow]> transfers;
@@ -504,7 +524,7 @@ export component AppWindow inherits Window {
     callback choose-folder();
     callback send();
     callback choose-receive-dir();
-    callback paste-ticket();
+    callback paste-transfer-key();
     callback receive();
     callback copy(string);
     callback open(string);
@@ -633,24 +653,32 @@ export component AppWindow inherits Window {
                     Button {
                         text: "Direct";
                         checkable: true;
-                        checked: root.send-direct;
+                        checked: root.send-kind == SendKind.direct;
                         clicked => {
-                            root.send-direct = true;
+                            root.send-kind = SendKind.direct;
                         }
                     }
                     Button {
                         text: "Link";
                         checkable: true;
-                        checked: !root.send-direct;
+                        checked: root.send-kind == SendKind.link;
                         clicked => {
-                            root.send-direct = false;
+                            root.send-kind = SendKind.link;
+                        }
+                    }
+                    Button {
+                        text: "Network (curl)";
+                        checkable: true;
+                        checked: root.send-kind == SendKind.network;
+                        clicked => {
+                            root.send-kind = SendKind.network;
                         }
                     }
                 }
-                if root.send-direct: Card {
+                if root.send-kind == SendKind.direct: Card {
                     DirectBadge { }
                     Secondary {
-                        text: "Your friend needs QuicFiles on their Mac or PC. To a contact it goes without a ticket or a code; to anyone else you give a one-off ticket and compare a code.";
+                        text: "The recipient needs QuicFiles on their Mac or PC, on the same network. To a contact it goes without a transfer key or a code; to anyone else you give a one-off transfer key and compare a code.";
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -664,10 +692,14 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if !root.send-direct: Card {
-                    LinkBadge { }
-                    Secondary {
+                if root.send-kind != SendKind.direct: Card {
+                    if root.send-kind == SendKind.link: LinkBadge { }
+                    if root.send-kind == SendKind.link: Secondary {
                         text: "For someone without QuicFiles: they download in a browser. Use Direct for anything confidential.";
+                    }
+                    if root.send-kind == SendKind.network: NetworkBadge { }
+                    if root.send-kind == SendKind.network: Secondary {
+                        text: "For a device on this network with only curl, such as a router or a NAS: copy the curl command in Links and paste it into its terminal. Run again, it resumes.";
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -689,7 +721,7 @@ export component AppWindow inherits Window {
                             width: 70px;
                         }
                     }
-                    LineEdit {
+                    if root.send-kind == SendKind.link: LineEdit {
                         text <=> root.link-passphrase;
                         input-type: password;
                         placeholder-text: "Passphrase (optional, give it another way than the link)";
@@ -699,7 +731,7 @@ export component AppWindow inherits Window {
                     alignment: start;
                     spacing: 10px;
                     Button {
-                        text: root.send-direct ? "Send Directly" : "Make Link";
+                        text: root.send-kind == SendKind.direct ? "Send Directly" : root.send-kind == SendKind.network ? "Make curl Command" : "Make Link";
                         primary: true;
                         enabled: root.send-path != "" && !root.busy;
                         clicked => {
@@ -714,16 +746,16 @@ export component AppWindow inherits Window {
 
             if root.page == 1: Page {
                 Heading {
-                    text: "Receive from a friend";
+                    text: "Receive with a transfer key";
                 }
                 DirectBadge { }
                 Secondary {
-                    text: "Paste the ticket your friend gave you. A contact's files come by themselves: you are asked in Transfers.";
+                    text: "Paste the transfer key the sender gave you. A contact's files come by themselves: you are asked in Transfers.";
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     LineEdit {
-                        text <=> root.receive-ticket;
+                        text <=> root.receive-transfer-key;
                         placeholder-text: "qf1-…";
                         accepted => {
                             root.receive();
@@ -732,7 +764,7 @@ export component AppWindow inherits Window {
                     Button {
                         text: "Paste";
                         clicked => {
-                            root.paste-ticket();
+                            root.paste-transfer-key();
                         }
                     }
                 }
@@ -760,7 +792,7 @@ export component AppWindow inherits Window {
                     Button {
                         text: "Connect";
                         primary: true;
-                        enabled: root.receive-ticket != "" && root.receive-dir != "";
+                        enabled: root.receive-transfer-key != "" && root.receive-dir != "";
                         clicked => {
                             root.receive();
                         }
@@ -782,7 +814,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.transfers.length == 0: Secondary {
-                    text: "Nothing yet. Files you send directly, and files friends send you, show here.";
+                    text: "Nothing yet. Files you send directly, and files sent to you, show here.";
                 }
                 for t in root.transfers: TransferCard {
                     t: t;
@@ -809,7 +841,7 @@ export component AppWindow inherits Window {
                     text: "Contacts";
                 }
                 Secondary {
-                    text: "Pair once with a friend's QuicFiles, comparing a code; after that, files go between you directly, without tickets or codes, and only contacts can offer you files.";
+                    text: "Pair once with another QuicFiles, comparing a code; after that, files go between you directly, without transfer keys or codes, and only contacts can offer you files.";
                 }
                 for p in root.pairings: PairingCard {
                     p: p;
@@ -826,7 +858,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Button {
-                        text: "Invite a Friend";
+                        text: "Make an Invite";
                         primary: true;
                         clicked => {
                             root.invite();
@@ -834,7 +866,7 @@ export component AppWindow inherits Window {
                     }
                     LineEdit {
                         text <=> root.join-invite;
-                        placeholder-text: "Or paste a friend's invite (qf1p-…)";
+                        placeholder-text: "Or paste an invite you were given (qf1p-…)";
                         accepted => {
                             root.join();
                         }
@@ -876,11 +908,13 @@ export component AppWindow inherits Window {
                 Heading {
                     text: "Links";
                 }
-                LinkBadge { }
                 if root.links.length == 0: Secondary {
-                    text: "No links running. Make one in Send, with Link.";
+                    text: "No links running. Make one in Send, with Link or curl.";
                 }
                 for l in root.links: Card {
+                    if l.curl != "": NetworkBadge { }
+                    if l.curl == "" && l.sealed: LinkBadge { }
+                    if l.curl == "" && !l.sealed: PlainLinkBadge { }
                     HorizontalLayout {
                         spacing: 8px;
                         VerticalLayout {
@@ -895,9 +929,15 @@ export component AppWindow inherits Window {
                             }
                         }
                         Button {
-                            text: "Copy Link";
+                            text: l.curl != "" ? "Copy curl Command" : "Copy Link";
                             clicked => {
-                                root.copy(l.link);
+                                root.copy(l.curl != "" ? l.curl : l.link);
+                            }
+                        }
+                        if l.curl-windows != "": Button {
+                            text: "Copy for Windows";
+                            clicked => {
+                                root.copy(l.curl-windows);
                             }
                         }
                         Button {
@@ -908,7 +948,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     Text {
-                        text: l.link;
+                        text: l.curl != "" ? l.curl : l.link;
                         font-family: "monospace";
                         overflow: elide;
                     }
@@ -990,7 +1030,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     Secondary {
-                        text: "Most routers open the port when asked. If yours does not, forward this UDP port to this computer and enter the router's public address. The port stays the same, so contacts find you again.";
+                        text: "Direct transfers have nobody in between and open no port in your router, so they work within this network (home, office or company VPN); anything from outside it is refused. Only if you forward this UDP port in the router yourself and enter your public IP address can machines elsewhere connect. The port stays the same, so contacts find you again.";
                     }
                 }
                 HorizontalLayout {

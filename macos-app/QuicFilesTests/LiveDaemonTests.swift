@@ -67,14 +67,59 @@ struct LiveDaemonTests {
         try await client.shutdown()
     }
 
-    /// A folder from this Mac to a friend through two daemons, the way the app does it: first with a ticket
+    /// A network link, as the router gets it: the curl command the app copies, run in a shell, fetches the
+    /// file over HTTPS from this Mac's own network address, checked against the link's key.
+    @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
+    func sharesWithCurlOnTheNetwork() async throws {
+        let client = try await DaemonLauncher.connect()
+        let file = FileManager.default.temporaryDirectory.appending(path: "router's firmware.bin")
+        let bytes = Data((0..<300_000).map { UInt8($0 % 251) })
+        try bytes.write(to: file)
+
+        let events = client.events()
+        let share = try await client.create(CreateShare(
+            path: file.path, expiresSecs: 600, maxDownloads: 1, allow: [], passphrase: nil, network: true
+        ))
+        let curl = try #require(share.curl)
+        #expect(share.copyText == curl)
+        #expect(share.link.hasPrefix("https://"))
+        #expect(curl.contains("--pinnedpubkey 'sha256//"))
+        // Downloads under a name of the link's own, and renames it once all of it is there.
+        #expect(curl.contains("-o 'router'\\''s firmware.bin.quicfiles-\(share.id)'"))
+        #expect(curl.hasSuffix("&& mv -f -- 'router'\\''s firmware.bin.quicfiles-\(share.id)' 'router'\\''s firmware.bin'"))
+        let windows = try #require(share.curlWindows)
+        #expect(windows.hasPrefix("curl.exe -fk --pinnedpubkey \"sha256//"))
+        #expect(windows.contains("-o \"router's firmware.bin\""))
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", curl]
+        shell.currentDirectoryURL = folder
+        try shell.run()
+        shell.waitUntilExit()
+        #expect(shell.terminationStatus == 0)
+        #expect(try Data(contentsOf: folder.appending(path: "router's firmware.bin")) == bytes)
+
+        for try await event in events {
+            if case .shareEnded(let id, let reason) = event, id == share.id {
+                #expect(reason == .limitReached)
+                break
+            }
+        }
+        try await client.shutdown()
+    }
+
+    /// A folder from this Mac to another QuicFiles through two daemons, the way the app does it: first with a transfer key
     /// (the code both sides see, the owner's two answers, every file checked), then the two pair, and the
-    /// next folder goes to the contact without a ticket or a code.
+    /// next folder goes to the contact without a transfer key or a code.
     @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
     func sendsDirectlyThroughTheDaemon() async throws {
         let client = try await DaemonLauncher.connect()
-        let (friend, friendProcess) = try await startFriend()
-        defer { friendProcess.terminate() }
+        let (other, otherProcess) = try await startOther()
+        defer { otherProcess.terminate() }
         let root = FileManager.default.temporaryDirectory.appending(path: "direct live test \(UUID().uuidString)")
         let folder = root.appending(path: "Trip")
         let inbox = root.appending(path: "Inbox")
@@ -87,14 +132,14 @@ struct LiveDaemonTests {
         let store = DirectStore()
         store.client = { client }
         let theirs = DirectStore()
-        theirs.client = { friend }
+        theirs.client = { other }
         let following = Task {
             for try await event in client.events() {
                 store.apply(event)
             }
         }
         let theirFollowing = Task {
-            for try await event in friend.events() {
+            for try await event in other.events() {
                 theirs.apply(event)
             }
         }
@@ -104,26 +149,26 @@ struct LiveDaemonTests {
         }
         try await Task.sleep(for: .milliseconds(200))
 
-        try await sendWithTicket(store, theirs, folder: folder, inbox: inbox)
+        try await sendWithTransferKey(store, theirs, folder: folder, inbox: inbox)
         let mine = Side(client: client, store: store)
-        try await pairAndPush(mine, Side(client: friend, store: theirs), folder: folder, inbox: inbox)
+        try await pairAndPush(mine, Side(client: other, store: theirs), folder: folder, inbox: inbox)
         #expect(try await client.transfers().isEmpty)
         try await client.shutdown()
-        try await friend.shutdown()
+        try await other.shutdown()
     }
 
-    /// With a ticket: our own is refused here, plainly; the friend's side shows the same code, both answer,
+    /// With a transfer key: our own is refused here, plainly; the other side shows the same code, both answer,
     /// and every file arrives checked.
-    private func sendWithTicket(_ store: DirectStore, _ theirs: DirectStore, folder: URL, inbox: URL) async throws {
-        // Our own ticket is refused here, plainly.
+    private func sendWithTransferKey(_ store: DirectStore, _ theirs: DirectStore, folder: URL, inbox: URL) async throws {
+        // Our own transfer key is refused here, plainly.
         let sending = try #require(await store.send(SendDirect(path: folder.path)), "\(store.startError ?? "")")
-        let ticket = try #require(sending.ticket)
+        let transferKey = try #require(sending.transferKey)
         #expect(sending.files.count == 2)
-        #expect(await store.receive(ticket: ticket, into: inbox) == nil)
-        #expect(store.startError?.contains("your own ticket") == true)
+        #expect(await store.receive(transferKey: transferKey, into: inbox) == nil)
+        #expect(store.startError?.contains("your own transfer key") == true)
 
-        // With a ticket: a code on both sides.
-        let receiving = try #require(await theirs.receive(ticket: ticket, into: inbox), "\(theirs.startError ?? "")")
+        // With a transfer key: a code on both sides.
+        let receiving = try #require(await theirs.receive(transferKey: transferKey, into: inbox), "\(theirs.startError ?? "")")
         let asked = try await until(store, sending.id, .confirmCode)
         let shown = try await until(theirs, receiving.id, .showCode)
         #expect(asked.code != nil)
@@ -140,16 +185,16 @@ struct LiveDaemonTests {
 
     }
 
-    /// The two pair (we invite, the friend joins, we compare the code), and the folder goes to the contact
-    /// without a ticket or a code.
+    /// The two pair (we invite, the other joins, we compare the code), and the folder goes to the contact
+    /// without a transfer key or a code.
     private func pairAndPush(_ mine: Side, _ them: Side, folder: URL, inbox: URL) async throws {
-        let (client, store, friend, theirs) = (mine.client, mine.store, them.client, them.store)
-        var friendMe = try await friend.me()
-        friendMe.name = "Kari's PC"
-        friendMe.receiveDir = inbox.path
-        _ = try await friend.setMe(friendMe)
+        let (client, store, other, theirs) = (mine.client, mine.store, them.client, them.store)
+        var otherMe = try await other.me()
+        otherMe.name = "Kari's PC"
+        otherMe.receiveDir = inbox.path
+        _ = try await other.setMe(otherMe)
         let invite = try await client.invite()
-        _ = try await friend.join(try #require(invite.invite))
+        _ = try await other.join(try #require(invite.invite))
         let joining = try await untilPairing(theirs, .showCode)
         let confirming = try await untilPairing(store, .confirmCode)
         #expect(confirming.peer == "Kari's PC")
@@ -160,10 +205,10 @@ struct LiveDaemonTests {
         }
         let kari = try #require(store.contacts.first)
 
-        // To the contact: no ticket, no code; they take it or not.
+        // To the contact: no transfer key, no code; they take it or not.
         let pushed = try #require(await store.send(SendDirect(path: folder.path, to: kari.id)), "\(store.startError ?? "")")
         #expect(pushed.contact == "Kari's PC")
-        #expect(!pushed.givesTicket)
+        #expect(!pushed.givesTransferKey)
         while !theirs.transfers.contains(where: { $0.state == .offered && $0.contact != nil }) {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -182,9 +227,9 @@ struct LiveDaemonTests {
         let store: DirectStore
     }
 
-    /// A second daemon, in a folder of its own: the friend's QuicFiles.
-    private func startFriend() async throws -> (DaemonClient, Process) {
-        let home = try #require(Self.home) + "-friend"
+    /// A second daemon, in a folder of its own: the other QuicFiles.
+    private func startOther() async throws -> (DaemonClient, Process) {
+        let home = try #require(Self.home) + "-other"
         try? FileManager.default.removeItem(atPath: home)
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
         let process = Process()
@@ -204,7 +249,7 @@ struct LiveDaemonTests {
             }
         }
         process.terminate()
-        throw DaemonError.message("the friend's daemon did not start")
+        throw DaemonError.message("the second daemon did not start")
     }
 
     private func untilPairing(_ store: DirectStore, _ state: PairingState) async throws -> PairingInfo {

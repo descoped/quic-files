@@ -73,7 +73,7 @@ private struct NewShareSettings: View {
     }
 }
 
-/// This Mac as contacts know it, and how a friend elsewhere reaches it for a direct transfer. Kept by the
+/// This Mac as contacts know it, and who can reach it for a direct transfer. Kept by the
 /// sharing service, which uses them.
 private struct DirectSettings: View {
     @Environment(ShareStore.self) private var store
@@ -100,7 +100,7 @@ private struct DirectSettings: View {
                         Button("Choose…") { choose { contactsFolder = $0 } }
                     }
                 }
-                LabeledContent("Files from a ticket go to") {
+                LabeledContent("Files from a transfer key go to") {
                     HStack {
                         Text(URL(fileURLWithPath: receiveFolder).lastPathComponent)
                         Button("Choose…") { choose { receiveFolder = $0 } }
@@ -118,16 +118,17 @@ private struct DirectSettings: View {
                 if let reachable = store.direct.me?.reachableFromInternet {
                     Label(
                         reachable
-                            ? "Friends elsewhere can reach this Mac."
-                            : "Only Macs and PCs on your network can reach this Mac now.",
+                            ? "Reachable from the internet, through the port you forwarded."
+                            : "Only Macs and PCs on this network can reach this Mac.",
                         systemImage: reachable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                     )
                     .foregroundStyle(reachable ? .green : .orange)
                 }
             } footer: {
-                Text("Direct transfers have nobody in between, so one side must be reachable. QuicFiles asks your "
-                    + "router to open this port (UPnP, NAT-PMP or PCP). If your router does not, forward the UDP port "
-                    + "to this Mac and enter your public IP address. The port stays the same, so contacts find you again.")
+                Text("Direct transfers have nobody in between and open no port in your router, so they work "
+                    + "within this network (home, office or company VPN); anything from outside it is refused. "
+                    + "Only if you forward this UDP port in the router yourself and enter your public IP address "
+                    + "can machines elsewhere connect. The port stays the same, so contacts find you again.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

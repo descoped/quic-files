@@ -1,6 +1,6 @@
 [package]
 name = "quicfiles-app"
-description = "QuicFiles for Windows and Linux: send files straight to a friend, or share a link"
+description = "QuicFiles for Windows and Linux: send files directly to another QuicFiles, or share a sealed link"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,5 @@
 //! What was chosen is what goes out. A shared file is read when it is chosen and again, by its path, each
-//! time it is sent: a ticket may wait for hours and a link may live for weeks. Meanwhile something could put
+//! time it is sent: a transfer key may wait for hours and a link may live for weeks. Meanwhile something could put
 //! another thing at that path, such as a link to a private file elsewhere: another program, another user who
 //! can write in the folder, or someone else's change that a synced folder brings in. Following the path then
 //! would send that file instead.

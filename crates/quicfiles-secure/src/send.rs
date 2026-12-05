@@ -1,11 +1,11 @@
 //! The sending side. Two ways to reach the recipient:
 //!
-//! - **A ticket.** The recipient connects with the ticket's secret. Anyone with the ticket could, so the
+//! - **A transfer key.** The recipient connects with the transfer key's secret. Anyone with the transfer key could, so the
 //!   owner confirms a code the two read to each other first, unless the one who connects is the contact the
 //!   files are for: its key proves who it is. Any other contact is asked for the code like anyone else.
 //! - **A push to a contact.** The sender connects to the contact's machine where it was last seen and
 //!   offers the files; the contact's owner takes them or not. If the contact cannot be reached, it falls
-//!   back to the ticket, which the owner gives the contact another way.
+//!   back to the transfer key, which the owner gives the contact another way.
 //!
 //! Either way the files are then served one by one, from an offset when the recipient resumes.
 
@@ -30,21 +30,21 @@ use crate::{
     ALPN_PUSH,
     manifest::Manifest,
     node::{Node, Route, Stream, Visitor, deliver},
-    ticket::Ticket,
+    transfer_key::TransferKey,
     verification_code,
     wire::{self, Push, Request, Response},
 };
 
-/// How long to try to reach a contact before falling back to a ticket.
+/// How long to try to reach a contact before falling back to a transfer key.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub enum SendEvent {
-    /// Someone with the ticket connected; the owner should check this code with the recipient.
+    /// Someone with the transfer key connected; the owner should check this code with the recipient.
     Confirm { code: String },
     /// The contact's machine has the list of files; its owner decides.
     Pushed,
-    /// The contact could not be reached directly; the ticket is the way now.
+    /// The contact could not be reached directly; the transfer key is the way now.
     Unreachable { reason: String },
     /// The recipient is taking the files: `peer`, after the owner confirmed its code, or the contact they
     /// are for (no code).
@@ -72,11 +72,11 @@ pub struct PushTo {
 pub struct Sender {
     node: Arc<Node>,
     route: Route<Visitor>,
-    ticket: Ticket,
+    transfer_key: TransferKey,
     manifest: Manifest,
     /// Each file as it was listed: only that very file is sent.
     sources: Vec<Pinned>,
-    /// Who is let in with the ticket without a code, its key proving who it is: the contact the files are
+    /// Who is let in with the transfer key without a code, its key proving who it is: the contact the files are
     /// for, and nobody else.
     trusted: HashSet<EndpointId>,
 }
@@ -88,17 +88,17 @@ enum Outcome {
 }
 
 impl Sender {
-    /// Lists and checksums what is shared and makes the ticket for it on `node`.
+    /// Lists and checksums what is shared and makes the transfer key for it on `node`.
     pub async fn prepare(node: &Arc<Node>, path: &Path, include: &[PathBuf]) -> Result<Sender> {
         let (path, include) = (path.to_owned(), include.to_vec());
         let (manifest, sources) =
             tokio::task::spawn_blocking(move || Manifest::read(&path, &include)).await??;
-        // A name some system cannot hold (such as "a?.jpg" on Windows) is caught here, not at the friend's.
+        // A name some system cannot hold (such as "a?.jpg" on Windows) is caught here, not at the recipient's.
         manifest
             .check()
-            .context("rename it first, as your friend's system may not allow the name")?;
+            .context("rename it first, as the recipient's system may not allow the name")?;
         let route = node.offer()?;
-        let ticket = Ticket {
+        let transfer_key = TransferKey {
             sender: node.id(),
             addrs: node.addrs(),
             token: route.token,
@@ -106,15 +106,15 @@ impl Sender {
         Ok(Sender {
             node: node.clone(),
             route,
-            ticket,
+            transfer_key,
             manifest,
             sources,
             trusted: HashSet::new(),
         })
     }
 
-    pub fn ticket(&self) -> &Ticket {
-        &self.ticket
+    pub fn transfer_key(&self) -> &TransferKey {
+        &self.transfer_key
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -125,12 +125,12 @@ impl Sender {
         self.node.reachable_from_internet()
     }
 
-    /// Lets these in with the ticket without asking for the code.
+    /// Lets these in with the transfer key without asking for the code.
     pub fn trust(&mut self, ids: impl IntoIterator<Item = EndpointId>) {
         self.trusted.extend(ids);
     }
 
-    /// Pushes to the contact; if it cannot be reached, waits for it to come with the ticket instead.
+    /// Pushes to the contact; if it cannot be reached, waits for it to come with the transfer key instead.
     /// Returns true once the contact has every file and has checked it, false if it declined.
     pub async fn push<F: Future<Output = bool>>(
         mut self,
@@ -184,7 +184,7 @@ impl Sender {
         Ok(outcome)
     }
 
-    /// Waits for the recipient to come with the ticket and sends everything. `confirm` is asked, with the
+    /// Waits for the recipient to come with the transfer key and sends everything. `confirm` is asked, with the
     /// verification code, before anyone but a contact gets the list of files; only a confirmed recipient
     /// may come back to resume. Returns once the recipient has every file and has checked it.
     pub async fn run<F: Future<Output = bool>>(
@@ -239,7 +239,7 @@ impl Sender {
         // even with the right secret, has to be confirmed by the owner.
         let code_checked = !self.trusted.contains(&peer);
         if code_checked && *confirmed != Some(peer) {
-            let code = verification_code(&self.ticket.token, &self.node.id(), &peer);
+            let code = verification_code(&self.transfer_key.token, &self.node.id(), &peer);
             let _ = events.send(SendEvent::Confirm { code: code.clone() });
             if !confirm(code).await {
                 wire::write(

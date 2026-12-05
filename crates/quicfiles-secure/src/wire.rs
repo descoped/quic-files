@@ -20,7 +20,7 @@ const FIRST_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
-    /// The first message of a connection: the ticket's secret.
+    /// The first message of a connection: the transfer key's secret.
     Hello { token: String },
     /// One file, from a byte offset (to resume).
     Get { index: usize, offset: u64 },

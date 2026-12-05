@@ -1,11 +1,9 @@
-//! The endpoint: direct connections only. No relay server, no address lookup service; nothing outside the
-//! two machines takes part, except the sender's own router when it is asked to open a port.
+//! The endpoint: direct connections only. No relay server, no address lookup service, and no port opened
+//! in the router: nothing outside the two machines takes part. So direct transfers work within one network
+//! (a home or office network, or a company VPN) and no further, unless the owner has forwarded a port by
+//! hand and given the public address ([`Scope::Internet`]).
 
-use std::{
-    net::{IpAddr, SocketAddr},
-    num::NonZeroU16,
-    time::Duration,
-};
+use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context, Result, bail};
 use iroh::{Endpoint, RelayMode, SecretKey, endpoint::presets};
@@ -32,46 +30,53 @@ pub async fn endpoint(secret: SecretKey, port: Option<u16>) -> Result<Endpoint> 
     })
 }
 
-/// Where an endpoint can be reached, and the port the router opened for it, kept open while this lives.
+/// Who may connect to the direct port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Machines on this network only: private addresses (home, office, a company VPN), never the internet.
+    /// The default; nothing is opened in the router.
+    LocalNetwork,
+    /// Anyone who can reach the port, because the owner forwarded it in the router by hand.
+    Internet,
+}
+
+impl Scope {
+    /// Whether a connection from `ip` is let in. Anything else is dropped unanswered, before the handshake.
+    pub fn admits(self, ip: IpAddr) -> bool {
+        self == Scope::Internet || !is_public(ip.to_canonical())
+    }
+}
+
+/// Where an endpoint can be reached, and by whom.
 pub struct Reach {
     pub addrs: Vec<SocketAddr>,
-    /// Dropping it gives the port back to the router.
-    _mapping: portmapper::Client,
+    pub scope: Scope,
 }
 
 impl Reach {
     /// Whether anyone outside this network can reach these addresses.
     pub fn from_internet(&self) -> bool {
-        self.addrs.iter().any(|a| is_public(a.ip()))
+        self.scope == Scope::Internet
     }
 }
 
-/// The addresses the endpoint can be reached at: those of this machine, and a port on the router, which is
-/// asked to open one (UPnP, NAT-PMP or PCP). This asks only the router; nothing outside the network.
-/// iroh asks the router only when it uses relays, so with relays off this does it itself.
-/// `public`, when given, is an address the owner knows reaches this machine, such as the router's public
-/// address with a port forwarded here; it is put first.
-pub async fn reach(ep: &Endpoint, public: Option<SocketAddr>) -> Result<Reach> {
-    let mapping = portmapper::Client::default();
-    if let Some(port) = ep
-        .bound_sockets()
-        .iter()
-        .find(|a| a.is_ipv4())
-        .and_then(|a| NonZeroU16::new(a.port()))
-    {
-        mapping.update_local_port(port);
-        mapping.procure_mapping();
-    }
-    let mut external = mapping.watch_external_address();
-    let opened = tokio::time::timeout(Duration::from_secs(5), external.wait_for(Option::is_some))
-        .await
-        .ok()
-        .and_then(|r| r.ok().and_then(|a| *a));
-
-    let mut addrs: Vec<SocketAddr> = ep.addr().ip_addrs().copied().collect();
-    if let Some(opened) = opened {
-        addrs.insert(0, SocketAddr::V4(opened));
-    }
+/// The addresses the endpoint can be reached at. Within the local network: this machine's private
+/// addresses only; a public one (such as a global IPv6 address) is left out of transfer keys, and connections
+/// from it are refused. `public`, when given, is an address the owner knows reaches this machine (the
+/// router's public address with a port forwarded here by hand): it opens the endpoint to the internet and
+/// is put first.
+pub fn reach(ep: &Endpoint, public: Option<SocketAddr>) -> Result<Reach> {
+    let scope = if public.is_some() {
+        Scope::Internet
+    } else {
+        Scope::LocalNetwork
+    };
+    let mut addrs: Vec<SocketAddr> = ep
+        .addr()
+        .ip_addrs()
+        .copied()
+        .filter(|a| scope.admits(a.ip()))
+        .collect();
     if let Some(public) = public {
         addrs.insert(0, public);
     }
@@ -82,27 +87,10 @@ pub async fn reach(ep: &Endpoint, public: Option<SocketAddr>) -> Result<Reach> {
     if addrs.is_empty() {
         bail!("this machine has no network address to be reached at");
     }
-    Ok(Reach {
-        addrs,
-        _mapping: mapping,
-    })
+    Ok(Reach { addrs, scope })
 }
 
-/// An address the whole internet can route to: not private, not link-local, not loopback.
-pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
-                // Carrier-grade NAT, 100.64.0.0/10: shared, not reachable from outside.
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64))
-        }
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            // Global unicast is 2000::/3; unique-local (fc00::/7) and link-local are not reachable.
-            (first & 0xe000) == 0x2000
-        }
-    }
-}
+pub use quicfiles_core::util::is_public;
 
 #[cfg(test)]
 mod tests {
@@ -123,6 +111,28 @@ mod tests {
             "::1",
         ] {
             assert!(!is_public(private.parse().unwrap()), "{private}");
+        }
+    }
+
+    #[test]
+    fn the_local_network_lets_in_no_one_from_outside() {
+        let local = Scope::LocalNetwork;
+        for inside in [
+            "192.168.1.10",
+            "10.2.3.4",
+            "100.70.1.1",
+            "127.0.0.1",
+            "fd00::5",
+            "::ffff:192.168.1.10",
+        ] {
+            assert!(local.admits(inside.parse().unwrap()), "{inside}");
+        }
+        for outside in ["203.0.113.10", "2001:db8::1", "::ffff:203.0.113.10"] {
+            assert!(!local.admits(outside.parse().unwrap()), "{outside}");
+            assert!(
+                Scope::Internet.admits(outside.parse().unwrap()),
+                "{outside}"
+            );
         }
     }
 }

@@ -3,15 +3,6 @@ import Foundation
 import Observation
 import OSLog
 
-/// A download under way, as the latest progress event told it.
-struct Transfer: Equatable {
-    var sent: UInt64
-    var len: UInt64
-    var bytesPerSec: UInt64
-
-    var fraction: Double { len == 0 ? 1 : Double(sent) / Double(len) }
-}
-
 /// What the app knows: the daemon's shares, kept up to date from its events.
 @Observable
 final class ShareStore {
@@ -24,7 +15,7 @@ final class ShareStore {
     private static let log = Logger(subsystem: "io.descoped.quicfiles.app", category: "store")
 
     private(set) var connection: Connection = .connecting
-    /// Files straight to or from a friend's QuicFiles.
+    /// Files straight to or from another QuicFiles.
     let direct: DirectStore
     private(set) var shares: [ShareInfo] = []
     private(set) var transfers: [String: Transfer] = [:]
@@ -46,6 +37,7 @@ final class ShareStore {
     var createError: String?
     /// Shown briefly after the link of a new share is copied.
     private(set) var copiedShareID: String?
+    private(set) var copiedWindowsShareID: String?
 
     var notificationsOn: Bool {
         didSet { UserDefaults.standard.set(notificationsOn, forKey: "notificationsOn") }
@@ -237,8 +229,8 @@ final class ShareStore {
         log[id, default: []].append(ActivityEntry(at: Date(), symbol: symbol, text: text))
     }
 
-    /// Starts a share; the link is copied to the clipboard once it works. Nil when it failed, with the
-    /// reason in `createError`.
+    /// Starts a share; the link (a network link's curl command) is copied to the clipboard once it works.
+    /// Nil when it failed, with the reason in `createError`.
     func create(_ request: CreateShare) async -> ShareInfo? {
         isCreating = true
         createError = nil
@@ -247,7 +239,9 @@ final class ShareStore {
             let client = try await currentClient()
             let share = try await client.create(request)
             added(share)
-            if !request.local {
+            if share.curl != nil {
+                activity[share.id] = "curl command copied. Paste it into the other device's terminal."
+            } else if !request.local {
                 // DNS servers learn a new tunnel's name slowly; one asked too early says "no such site".
                 activity[share.id] = "Link copied. A new link can take up to a minute before it opens."
             }
@@ -345,13 +339,23 @@ extension ShareStore {
     }
 
     func copy(_ share: ShareInfo) {
+        put(share.copyText, marking: \.copiedShareID, share.id)
+    }
+
+    /// A network link's curl command for a Windows terminal.
+    func copyForWindows(_ share: ShareInfo) {
+        share.curlWindows.map { put($0, marking: \.copiedWindowsShareID, share.id) }
+    }
+
+    /// Puts `text` on the clipboard, and shows `id` as copied for two seconds.
+    private func put(_ text: String, marking copied: ReferenceWritableKeyPath<ShareStore, String?>, _ id: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(share.link, forType: .string)
-        copiedShareID = share.id
+        NSPasteboard.general.setString(text, forType: .string)
+        self[keyPath: copied] = id
         Task {
             try? await Task.sleep(for: .seconds(2))
-            if copiedShareID == share.id {
-                copiedShareID = nil
+            if self[keyPath: copied] == id {
+                self[keyPath: copied] = nil
             }
         }
     }
@@ -364,8 +368,8 @@ extension ShareStore {
         let (title, body): (String, String)
         switch t.state {
         case .confirmCode:
-            (title, body) = ("Check the code", "Someone connected to receive \(t.title). Compare the code with your friend.")
-        case .offered: (title, body) = ("Files offered", "\(t.friend.capitalizedFirst) offers \(t.title). Take it?")
+            (title, body) = ("Check the code", "Someone connected to receive \(t.title). Compare the code with the recipient.")
+        case .offered: (title, body) = ("Files offered", "\(t.peer.capitalizedFirst) offers \(t.title). Take it?")
         case .done: (title, body) = (t.direction == .send ? "Sent" : "Received", "\(t.title): every file matched its checksum.")
         case .failed: (title, body) = ("Transfer failed", "\(t.title): \(t.message ?? "it failed.")")
         default: return
@@ -375,11 +379,11 @@ extension ShareStore {
         }
     }
 
-    /// A friend joined with an invite: the owner compares the code.
+    /// The other side joined with an invite: the owner compares the code.
     func needsAttention(_ p: PairingInfo) {
         selection = .contacts
         if notificationsOn && !NSApp.isActive {
-            notifier.post(title: "Check the code", body: "\(p.peer ?? "Your friend") wants to become a contact. "
+            notifier.post(title: "Check the code", body: "\(p.peer ?? "Someone") wants to become a contact. "
                 + "Compare the code.")
         }
     }
@@ -390,8 +394,4 @@ extension ShareStore {
             selection = .newShare
         }
     }
-}
-
-extension UInt32 {
-    func saturatingDecrement() -> UInt32 { self == 0 ? 0 : self - 1 }
 }

@@ -59,6 +59,12 @@ nonisolated struct DaemonClient: Sendable {
             if let data, let body = try? APICoding.decoder().decode(APIErrorBody.self, from: data) {
                 throw DaemonError.message(Self.sentence(body.error))
             }
+            // The service's own refusals carry a message; a request it could not read at all comes from an
+            // app of another version than the service running (one kept while it was busy).
+            if http.statusCode == 422 {
+                throw DaemonError.message("The sharing service running is of another version and did not "
+                    + "understand this. Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+            }
             throw DaemonError.message("The daemon answered \(http.statusCode).")
         }
     }
@@ -85,7 +91,14 @@ nonisolated struct DaemonClient: Sendable {
         var req = request("POST", "/v1/shares", timeout: 600)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try APICoding.encoder().encode(share)
-        return try APICoding.decoder().decode(ShareInfo.self, from: try await send(req))
+        let info = try APICoding.decoder().decode(ShareInfo.self, from: try await send(req))
+        // A service from before network links ignores `network` and makes a Cloudflare link instead.
+        if share.network && info.curl == nil {
+            try? await stop(info.id)
+            throw DaemonError.message("The sharing service running is older and cannot make a network link. "
+                + "Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+        }
+        return info
     }
 
     func change(_ id: String, _ change: ChangeShare) async throws -> ShareInfo {
@@ -103,7 +116,7 @@ nonisolated struct DaemonClient: Sendable {
         try APICoding.decoder().decode([TransferInfo].self, from: try await send(request("GET", "/v1/transfers")))
     }
 
-    /// Answers once the files are listed and checksummed and the router was asked for a port, with the ticket.
+    /// Answers once the files are listed and checksummed and the node listens, with the transfer key.
     func sendDirect(_ body: SendDirect) async throws -> TransferInfo {
         try await post("/v1/transfers/send", body, timeout: 600)
     }
@@ -147,7 +160,7 @@ nonisolated struct DaemonClient: Sendable {
         try APICoding.decoder().decode([PairingInfo].self, from: try await send(request("GET", "/v1/pairings")))
     }
 
-    /// Makes an invite for a friend; the pairing waits for them in the background.
+    /// Makes an invite; the pairing waits for them in the background.
     func invite() async throws -> PairingInfo {
         try await post("/v1/pairings/invite", [String: String](), timeout: 30)
     }

@@ -1,8 +1,8 @@
 //! A node: one endpoint, with a key and a port, that every direct transfer of a machine goes through. It
 //! accepts each connection and hands it to what it is for:
 //!
-//! - a recipient with a ticket ([`ALPN`]) goes to the offer whose secret it shows;
-//! - a friend joining with an invite ([`ALPN_PAIR`]) goes to the invite whose secret it shows;
+//! - a recipient with a transfer key ([`ALPN`]) goes to the offer whose secret it shows;
+//! - a machine joining with an invite ([`ALPN_PAIR`]) goes to the invite whose secret it shows;
 //! - a contact pushing files ([`ALPN_PUSH`]) goes to the inbox, and only a contact: anyone else is closed
 //!   on before a byte is read.
 //!
@@ -96,14 +96,14 @@ impl Drop for Node {
 }
 
 impl Node {
-    /// Opens the endpoint, asks the router for a port, and starts accepting. Files contacts push arrive on
-    /// the receiver.
+    /// Opens the endpoint and starts accepting, from this network only unless a forwarded port was given.
+    /// Files contacts push arrive on the receiver.
     pub async fn bind(
         secret: SecretKey,
         listen: &Listen,
     ) -> Result<(Arc<Node>, UnboundedReceiver<IncomingPush>)> {
         let ep = net::endpoint(secret, listen.port).await?;
-        let reach = net::reach(&ep, listen.public).await?;
+        let reach = net::reach(&ep, listen.public)?;
         let (pushes, inbox) = unbounded_channel();
         let shared = Arc::new(Shared {
             offers: Mutex::default(),
@@ -111,7 +111,7 @@ impl Node {
             contacts: Mutex::default(),
             pushes,
         });
-        let accepting = tokio::spawn(accept_loop(ep.clone(), shared.clone()));
+        let accepting = tokio::spawn(accept_loop(ep.clone(), shared.clone(), reach.scope));
         Ok((
             Arc::new(Node {
                 ep,
@@ -143,8 +143,8 @@ impl Node {
         self.reach.addrs.clone()
     }
 
-    /// Whether someone on another network can reach this node: the router opened a port, or the machine
-    /// has a public address of its own.
+    /// Whether someone on another network can reach this node: only when the owner forwarded a port by
+    /// hand.
     pub fn reachable_from_internet(&self) -> bool {
         self.reach.from_internet()
     }
@@ -228,8 +228,17 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn accept_loop(ep: Endpoint, shared: Arc<Shared>) {
+async fn accept_loop(ep: Endpoint, shared: Arc<Shared>, scope: net::Scope) {
     while let Some(incoming) = ep.accept().await {
+        // From outside the allowed network: dropped unanswered, so the port does not even say it is there.
+        let admitted = match incoming.remote_addr() {
+            iroh::endpoint::IncomingAddr::Ip(addr) => scope.admits(addr.ip()),
+            _ => false,
+        };
+        if !admitted {
+            incoming.ignore();
+            continue;
+        }
         let shared = shared.clone();
         tokio::spawn(async move {
             let Ok(conn) = incoming.await else {
@@ -304,7 +313,7 @@ async fn route(conn: Connection, shared: &Shared) -> Result<()> {
                 wire::write(
                     &mut tx,
                     &Response::Refused {
-                        reason: "this ticket is not valid".into(),
+                        reason: "this transfer key is not valid".into(),
                     },
                 )
                 .await?;

@@ -55,7 +55,7 @@ struct ShareRow: View {
             }
 
             HStack(spacing: 8) {
-                Text(share.link)
+                Text(share.copyText)
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -65,25 +65,12 @@ struct ShareRow: View {
                 Button {
                     store.copy(share)
                 } label: {
-                    Label(store.copiedShareID == share.id ? "Copied" : "Copy link",
+                    Label(store.copiedShareID == share.id ? "Copied" : share.copyTitle,
                           systemImage: store.copiedShareID == share.id ? "checkmark" : "doc.on.doc")
                 }
-                .help("Copy the link")
-                Button {
-                    showingQR.toggle()
-                } label: {
-                    Label("QR code", systemImage: "qrcode")
-                        .labelStyle(.iconOnly)
-                }
-                .help("Show the link as a QR code")
-                .popover(isPresented: $showingQR, arrowEdge: .bottom) {
-                    VStack(spacing: 10) {
-                        QRCodeView(text: share.link)
-                        Text("Scan to open the link on a phone.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding()
+                .help(share.curl == nil ? "Copy the link" : "Copy the curl command to paste into the other device's terminal")
+                if share.curl == nil {
+                    qrButton
                 }
                 Button(role: .destructive) {
                     store.stop(share)
@@ -98,5 +85,24 @@ struct ShareRow: View {
         .padding(10)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
+    }
+
+    private var qrButton: some View {
+        Button {
+            showingQR.toggle()
+        } label: {
+            Label("QR code", systemImage: "qrcode")
+                .labelStyle(.iconOnly)
+        }
+        .help("Show the link as a QR code")
+        .popover(isPresented: $showingQR, arrowEdge: .bottom) {
+            VStack(spacing: 10) {
+                QRCodeView(text: share.link)
+                Text("Scan to open the link on a phone.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+        }
     }
 }

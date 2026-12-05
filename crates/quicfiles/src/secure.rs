@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use quicfiles_core::util::human_size;
 use quicfiles_secure::{
-    Listen, Manifest, Node, ReceiveEvent, SecretKey, SendEvent, Sender, Ticket, receive,
+    Listen, Manifest, Node, ReceiveEvent, SecretKey, SendEvent, Sender, TransferKey, receive,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -40,14 +40,16 @@ pub async fn send(
         human_size(m.total())
     ));
     say("");
-    say("Give your friend this ticket, privately (it works once, and only while this runs):");
+    say(
+        "Give the recipient this transfer key, privately (it works once, and only while this runs):",
+    );
     say("");
-    say(sender.ticket());
+    say(sender.transfer_key());
     say("");
     say(format!(
-        "They run: quicfiles secure receive <ticket>. Reachable at: {}",
+        "They run: quicfiles secure receive <transfer-key>. Reachable at: {}",
         sender
-            .ticket()
+            .transfer_key()
             .addrs
             .iter()
             .map(ToString::to_string)
@@ -58,15 +60,9 @@ pub async fn send(
     if !sender.reachable_from_internet() {
         say("");
         say(
-            "Note: only machines on this network can reach you now. Your router did not open a port",
+            "Only machines on this network can connect: no port is opened in the router. For someone",
         );
-        say(
-            "(UPnP, NAT-PMP or PCP is off or missing) and this machine has no public address. For a",
-        );
-        say(
-            "friend elsewhere, turn on UPnP or NAT-PMP in your router, or forward a UDP port to this",
-        );
-        say("machine and run again with --port <that port> --public <your public IP address>.");
+        say("elsewhere, share a sealed link instead (quicfiles send).");
     }
 
     let total = m.total();
@@ -78,9 +74,10 @@ pub async fn send(
             |code: String| async move {
                 say("");
                 say(format!(
-                    "Someone connected with the ticket. Their code: {code}"
+                    "Someone connected with the transfer key. Their code: {code}"
                 ));
-                ask("Does your friend read you the same code? Send only if it matches [y/N] ").await
+                ask("Does the recipient read you the same code? Send only if it matches [y/N] ")
+                    .await
             },
             tx,
         )
@@ -88,7 +85,7 @@ pub async fn send(
     printer.abort();
     result?;
     say("");
-    say("Sent. Your friend has every file, and each one matched its checksum.");
+    say("Sent. The recipient has every file, and each one matched its checksum.");
     Ok(())
 }
 
@@ -109,7 +106,7 @@ async fn show_sending(mut rx: UnboundedReceiver<SendEvent>, sizes: Vec<u64>, tot
             }
             SendEvent::Offered { .. } => say("Code confirmed. Sending directly…"),
             SendEvent::Interrupted { reason } => say(format!(
-                "The connection dropped ({reason}). Waiting for your friend to resume…"
+                "The connection dropped ({reason}). Waiting for the recipient to resume…"
             )),
             SendEvent::Refused { reason } => say(format!("Refused: {reason}. Still waiting…")),
             SendEvent::Confirm { .. } | SendEvent::Pushed | SendEvent::Unreachable { .. } => {}
@@ -117,8 +114,8 @@ async fn show_sending(mut rx: UnboundedReceiver<SendEvent>, sizes: Vec<u64>, tot
     }
 }
 
-pub async fn receive_cmd(ticket: String, to: Option<PathBuf>, yes: bool) -> Result<()> {
-    let ticket: Ticket = ticket.parse()?;
+pub async fn receive_cmd(transfer_key: String, to: Option<PathBuf>, yes: bool) -> Result<()> {
+    let transfer_key: TransferKey = transfer_key.parse()?;
     let dest = match to {
         Some(dir) => dir,
         None => std::env::current_dir()?,
@@ -135,7 +132,7 @@ pub async fn receive_cmd(ticket: String, to: Option<PathBuf>, yes: bool) -> Resu
     let ep = quicfiles_secure::net::endpoint(SecretKey::generate(), None).await?;
     let saved = receive(
         &ep,
-        &ticket,
+        &transfer_key,
         &dest,
         |m: Manifest| async move {
             say("");
