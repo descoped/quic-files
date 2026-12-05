@@ -21,7 +21,7 @@ use quicfiles_core::{
         ContactInfo, Direction, Event, JoinPairing, MeInfo, PairingInfo, PairingRole, PairingState,
         ReceiveDirect, SendDirect, TransferFile, TransferInfo, TransferState,
     },
-    util::random_hex,
+    util::{self, random_hex},
 };
 use quicfiles_secure::{
     Book, Contact, EndpointId, IncomingPush, Invite, Inviting, Listen, Manifest, Me, Node, Paired,
@@ -252,6 +252,17 @@ impl Direct {
             bail!("{} is not a folder", new.receive_dir.display());
         }
         let old = self.me();
+        // The public address opens the node to the internet: only an address the internet can reach
+        // belongs there. A private one typed by mistake would admit the internet for nothing. Checked
+        // only when it changes, so one saved by an older version does not block a rename.
+        if let Some(ip) = new.public
+            && new.public != old.public
+            && !util::is_public(ip)
+        {
+            bail!(
+                "{ip} is not a public address; leave the field empty unless you forwarded the port"
+            );
+        }
         // The node takes its port and its reach when it opens, and it can only open again when nothing runs
         // through it. Saved now but applied later, a cleared public address would go on admitting the
         // internet while the settings say otherwise.
@@ -590,7 +601,11 @@ impl Direct {
                 r = quicfiles_secure::receive(node.endpoint(), &transfer_key, &req.dest, accept, tx) => {
                     r.map(|saved| match saved {
                         Some(path) => Ending::Done(Some(path)),
-                        None => Ending::Cancelled("You declined it; nothing was saved.".into()),
+                        None => Ending::Cancelled(if ask_cancelled(&t) {
+                            "You cancelled it; nothing was saved.".into()
+                        } else {
+                            "You declined it; nothing was saved.".into()
+                        }),
                     })
                 }
                 () = t.cancel.cancelled() => Ok(Ending::Cancelled("You cancelled it.".into())),
@@ -643,7 +658,12 @@ impl Direct {
         self.tasks.spawn(async move {
             if !offered(&t, &push.manifest).await {
                 push.decline().await;
-                this.end_transfer(&t, Ok(Ending::Cancelled("You declined it.".into())));
+                let why = if ask_cancelled(&t) {
+                    "You cancelled it."
+                } else {
+                    "You declined it."
+                };
+                this.end_transfer(&t, Ok(Ending::Cancelled(why.into())));
                 return;
             }
             let (tx, rx) = mpsc::unbounded_channel();
@@ -802,6 +822,11 @@ impl Direct {
         });
         Ok(info)
     }
+}
+
+/// Whether an offer was turned away by Cancel rather than by Decline: both make [`offered`] false.
+fn ask_cancelled(t: &Transfer) -> bool {
+    t.cancel.is_cancelled()
 }
 
 /// Shows the owner what is offered and waits for the answer.
@@ -1138,5 +1163,38 @@ mod tests {
             ..me
         };
         assert_eq!(direct.set_me(renamed).await.unwrap().name, "Studio");
+    }
+
+    #[tokio::test]
+    async fn a_private_address_is_not_taken_as_the_public_one() {
+        let home = tempfile::tempdir().unwrap();
+        let (events, _) = broadcast::channel(16);
+        let direct = Direct::new(
+            home.path().to_owned(),
+            false,
+            events,
+            CancellationToken::new(),
+            TaskTracker::new(),
+        )
+        .unwrap();
+        for ip in ["192.168.1.20", "10.0.0.1", "127.0.0.1"] {
+            let me = MeInfo {
+                public: Some(ip.parse().unwrap()),
+                receive_dir: home.path().to_owned(),
+                ..direct.me_info()
+            };
+            assert!(direct.set_me(me).await.is_err(), "{ip}");
+        }
+        assert_eq!(direct.me_info().public, None);
+
+        // One saved by an older version, before this check, does not block a rename.
+        let older = Some("192.168.1.20".parse().unwrap());
+        direct.book().me.as_mut().unwrap().public = older;
+        let renamed = MeInfo {
+            name: "Studio".into(),
+            receive_dir: home.path().to_owned(),
+            ..direct.me_info()
+        };
+        assert_eq!(direct.set_me(renamed).await.unwrap().public, older);
     }
 }

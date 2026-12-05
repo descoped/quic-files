@@ -71,14 +71,17 @@ pub const LOG_KEEP: u64 = 1 << 20;
 /// Cuts the log back to its last [`LOG_KEEP`] bytes, from the start of a line, when it is past
 /// [`LOG_LIMIT`]. Call it only while no daemon writes to it: before starting one.
 pub fn trim_log() -> Result<()> {
-    let path = log_file()?;
-    let Ok(meta) = fs::metadata(&path) else {
+    trim(&log_file()?)
+}
+
+fn trim(path: &std::path::Path) -> Result<()> {
+    let Ok(meta) = fs::metadata(path) else {
         return Ok(());
     };
     if meta.len() <= LOG_LIMIT {
         return Ok(());
     }
-    let mut file = fs::File::open(&path)?;
+    let mut file = fs::File::open(path)?;
     std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(meta.len() - LOG_KEEP))?;
     let mut tail = Vec::with_capacity(LOG_KEEP as usize);
     std::io::Read::read_to_end(&mut file, &mut tail)?;
@@ -87,7 +90,7 @@ pub fn trim_log() -> Result<()> {
     fs::write(&tmp, &tail[start..])?;
     #[cfg(windows)]
     let _ = fs::remove_file(&path);
-    fs::rename(&tmp, &path)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -182,19 +185,19 @@ mod tests {
 
     #[test]
     fn trims_a_long_log_from_a_line_start() -> Result<()> {
+        // A path of its own, not QUICFILES_HOME: setting the environment while other tests run is a race.
         let dir = tempfile::tempdir()?;
-        // SAFETY: only this test sets it, before anything reads it.
-        unsafe { std::env::set_var("QUICFILES_HOME", dir.path()) };
+        let log = dir.path().join("daemon.log");
         let line = "2026-12-04T10:00:00Z something happened\n";
         let whole = line.repeat((LOG_LIMIT as usize / line.len()) + 10);
-        fs::write(log_file()?, &whole)?;
-        trim_log()?;
-        let kept = fs::read_to_string(log_file()?)?;
+        fs::write(&log, &whole)?;
+        trim(&log)?;
+        let kept = fs::read_to_string(&log)?;
         assert!(kept.len() as u64 <= LOG_KEEP && kept.len() as u64 > LOG_KEEP - line.len() as u64);
         assert!(kept.starts_with("2026-") && kept.ends_with('\n'));
         // Under the limit, nothing happens.
-        trim_log()?;
-        assert_eq!(fs::read_to_string(log_file()?)?, kept);
+        trim(&log)?;
+        assert_eq!(fs::read_to_string(&log)?, kept);
         Ok(())
     }
 }

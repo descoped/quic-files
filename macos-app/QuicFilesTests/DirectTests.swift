@@ -172,4 +172,22 @@ struct DirectTests {
         #expect(loaded.map(\.transfer.id) == ["old", "new"])
         #expect(loaded.last?.activity.first?.text == "It failed.")
     }
+
+    /// One entry that no longer reads costs that entry, not the whole history.
+    @Test
+    func aBadHistoryEntryCostsOnlyItself() throws {
+        let suite = "quicfiles-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = DirectHistory(defaults: defaults)
+        history.save([
+            EndedTransfer(transfer: Self.transfer(.done, id: "kept"), activity: []),
+            EndedTransfer(transfer: Self.transfer(.done, id: "spoilt"), activity: []),
+        ])
+        let data = try #require(defaults.data(forKey: "endedTransfers"))
+        var entries = try #require(try JSONSerialization.jsonObject(with: data) as? [Any])
+        entries[1] = ["something": "else"]
+        defaults.set(try JSONSerialization.data(withJSONObject: entries), forKey: "endedTransfers")
+        #expect(history.load().map(\.transfer.id) == ["kept"])
+    }
 }

@@ -34,6 +34,9 @@ struct AppCommands: Commands {
             Button(store.selectedShare?.copyTitle ?? "Copy Link") { store.selectedShare.map(store.copy) }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(store.selectedShare == nil)
+            if let share = store.selectedShare, share.curlWindows != nil {
+                Button("Copy curl Command for Windows") { store.copyForWindows(share) }
+            }
             Button("Show in Finder") { store.selectedShare.map { reveal($0.path) } }
                 .keyboardShortcut("r")
                 .disabled(store.selectedShare == nil)

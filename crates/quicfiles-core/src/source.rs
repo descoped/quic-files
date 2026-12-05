@@ -162,19 +162,48 @@ fn zip_folder(dir: &Path, top: &str, chosen: &Chosen, out: &File) -> Result<usiz
         if kind.is_dir() {
             zip.add_directory(name, SimpleFileOptions::default())?;
         } else if kind.is_file() && entry.file_name() != ".DS_Store" {
-            let size = entry.metadata()?.len();
+            // The entry itself, not what a link points at: the walk does not follow links.
+            let seen = entry.metadata()?;
+            let size = seen.len();
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .large_file(size >= u32::MAX as u64);
-            zip.start_file(name, options)?;
-            let mut file = File::open(entry.path())
+            let mut file = open_seen(entry.path())
                 .with_context(|| format!("cannot read {}", entry.path().display()))?;
+            // A file swapped for a link after the walk saw it would be opened through the link, and a
+            // file from outside the folder would go into the zip: only the file the walk saw is read.
+            // (On Windows a link needs privilege or Developer Mode, and this is not checked.)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let opened = file.metadata()?;
+                if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+                    anyhow::bail!(
+                        "{} changed while the folder was zipped, so nothing is shared",
+                        entry.path().display()
+                    );
+                }
+            }
+            zip.start_file(name, options)?;
             std::io::copy(&mut file, &mut zip)?;
             files += 1;
         }
     }
     zip.finish()?;
     Ok(files)
+}
+
+/// Opens a file of a folder being zipped. On Unix it refuses a symbolic link outright, and does not wait
+/// on a FIFO swapped in: a plain open would block there for good.
+fn open_seen(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    options.open(path)
 }
 
 /// The SHA-256 of the file that goes out, read from that very file.
@@ -195,6 +224,17 @@ pub fn sha256(source: &Pinned) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_of_the_folder_is_never_opened_through_a_link() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("real.txt"), "hello")?;
+        std::os::unix::fs::symlink("/etc/hosts", dir.path().join("swapped.txt"))?;
+        assert!(open_seen(&dir.path().join("real.txt")).is_ok());
+        assert!(open_seen(&dir.path().join("swapped.txt")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn zips_a_folder_without_symlinks() -> Result<()> {

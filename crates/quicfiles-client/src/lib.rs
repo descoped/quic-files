@@ -300,13 +300,26 @@ impl Events {
                 if data.is_empty() {
                     continue;
                 }
-                return Ok(Some(serde_json::from_str(&data.join("\n"))?));
+                if let Some(event) = decode(&data.join("\n"))? {
+                    return Ok(Some(event));
+                }
             }
             match self.res.chunk().await? {
                 Some(chunk) => self.buf.extend_from_slice(&chunk),
                 None => return Ok(None),
             }
         }
+    }
+}
+
+/// One event, or `None` for an event of a kind this client does not know: it comes from a newer service,
+/// and is skipped, as the Mac app does, rather than ending the stream. A known kind that does not read
+/// (its fields changed) is an error, so a real mismatch shows.
+fn decode(json: &str) -> Result<Option<Event>> {
+    match serde_json::from_str(json) {
+        Ok(event) => Ok(Some(event)),
+        Err(e) if e.is_data() && e.to_string().starts_with("unknown variant") => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -358,4 +371,25 @@ fn spawn_daemon() -> Result<()> {
     );
     command.spawn().context("cannot start quicfilesd")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_of_a_newer_service_is_skipped() {
+        assert!(
+            decode(r#"{"type":"something_new","id":"x"}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            decode(r#"{"type":"share_ended","id":"x","reason":"stopped"}"#).unwrap(),
+            Some(Event::ShareEnded { .. })
+        ));
+        assert!(decode("not json").is_err());
+        // A known kind with a field of the wrong shape is not skipped.
+        assert!(decode(r#"{"type":"share_ended","id":7}"#).is_err());
+    }
 }

@@ -281,7 +281,9 @@ async fn change(
     };
     match share.change(&req) {
         Ok(info) => Json(info).into_response(),
-        Err(e) => error(StatusCode::CONFLICT, &format!("{e:#}")),
+        // 409 when the share has ended; 400 for a change it cannot take (nothing, or past the limits).
+        Err(e) if share.has_ended() => error(StatusCode::CONFLICT, &format!("{e:#}")),
+        Err(e) => error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
     }
 }
 
@@ -320,6 +322,9 @@ async fn answer_transfer(
     Path(id): Path<String>,
     Json(req): Json<Answer>,
 ) -> Response {
+    if app.direct.transfer(&id).is_none() {
+        return error(StatusCode::NOT_FOUND, "no such transfer");
+    }
     done(
         app.direct.answer_transfer(&id, req.accept),
         StatusCode::CONFLICT,
@@ -350,6 +355,9 @@ async fn rename_contact(
     Path(id): Path<String>,
     Json(req): Json<RenameContact>,
 ) -> Response {
+    if !app.direct.contacts().iter().any(|c| c.id == id) {
+        return error(StatusCode::NOT_FOUND, "no such contact");
+    }
     match app.direct.rename_contact(&id, &req.name) {
         Ok(c) => Json(c).into_response(),
         Err(e) => error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
@@ -377,6 +385,9 @@ async fn answer_pairing(
     Path(id): Path<String>,
     Json(req): Json<Answer>,
 ) -> Response {
+    if !app.direct.pairings().iter().any(|p| p.id == id) {
+        return error(StatusCode::NOT_FOUND, "no such pairing");
+    }
     done(
         app.direct.answer_pairing(&id, req.accept),
         StatusCode::CONFLICT,

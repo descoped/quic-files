@@ -142,7 +142,7 @@ fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
                 .filter(|m| m.len() == entry.size)
                 .map(|m| m.len())
                 .or_else(|| {
-                    std::fs::metadata(with_suffix(&target, PART))
+                    std::fs::metadata(part_name(&target, &entry.hash))
                         .ok()
                         .map(|m| m.len())
                 })
@@ -192,7 +192,7 @@ async fn fetch(
             let _ = events.send(ReceiveEvent::Verified { index });
             continue;
         }
-        let part = with_suffix(&target, PART);
+        let part = part_name(&target, &entry.hash);
         let mut offset = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
         if offset > entry.size {
             offset = 0;
@@ -260,10 +260,17 @@ async fn hash_of(path: &Path) -> Result<String> {
     tokio::task::spawn_blocking(move || hash_file(&path)).await?
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    path.with_file_name(name)
+/// Where `target` is fetched to until it is whole: "name.<hash>.quicfiles-part". The start of the file's
+/// hash means only a part of this same file is resumed, never one left by another file of the same name.
+/// The name is cut short, on a character, so the whole stays within the 255 bytes a file name may have.
+fn part_name(target: &Path, hash: &str) -> PathBuf {
+    let suffix = format!(".{}{PART}", &hash[..hash.len().min(8)]);
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut cut = name.len().min(255 - suffix.len());
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    target.with_file_name(format!("{}{suffix}", &name[..cut]))
 }
 
 /// `path`, or "name (2).ext" and so on when something different is there already: nothing is overwritten.
@@ -284,4 +291,21 @@ fn free_name(path: &Path) -> PathBuf {
         .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
         .find(|p| !p.exists())
         .expect("some name is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_name_is_of_this_file_and_fits() {
+        let part = part_name(Path::new("/in/report.pdf"), "ab12cd34ef");
+        assert_eq!(part, Path::new("/in/report.pdf.ab12cd34.quicfiles-part"));
+        // A name of 250 bytes, with a two-byte character where it must be cut, still gets a part name.
+        let long = format!("{}ø.bin", "x".repeat(225));
+        let part = part_name(&Path::new("/in").join(&long), "ab12cd34ef");
+        let name = part.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() <= 255 && name.ends_with(".ab12cd34.quicfiles-part"));
+        assert!(name.starts_with(&"x".repeat(225)));
+    }
 }

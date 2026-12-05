@@ -13,7 +13,10 @@ struct QuickShareView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let created {
-                Label("The link is on your clipboard", systemImage: "checkmark.circle.fill")
+                Label(
+                    created.curl == nil ? "The link is on your clipboard" : "The curl command is on your clipboard",
+                    systemImage: "checkmark.circle.fill"
+                )
                     .font(.headline)
                     .foregroundStyle(.green)
                 if let share = store.shares.first(where: { $0.id == created.id }) {

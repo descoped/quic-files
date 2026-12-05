@@ -312,7 +312,7 @@ pub fn curl_command_windows(url: &str, pin: &str, name: &str) -> String {
 /// becomes `_`. That is `$` and `` ` `` in PowerShell, which also ends a string at a typographic double
 /// quote (“ ” „), `%` in the Command Prompt, `"` in both, and control characters. So are `\`, `/` and `:`,
 /// which would make curl write elsewhere than the folder the command runs in (the name is a file name,
-/// never a path).
+/// never a path), and `?`, `*`, `|`, `<` and `>`, which Windows does not allow in a file name.
 fn windows_quote(s: &str) -> String {
     let clean: String = s
         .chars()
@@ -320,7 +320,20 @@ fn windows_quote(s: &str) -> String {
             if c.is_control()
                 || matches!(
                     c,
-                    '"' | '\u{201C}' | '\u{201D}' | '\u{201E}' | '$' | '`' | '%' | '\\' | '/' | ':'
+                    '"' | '\u{201C}'
+                        | '\u{201D}'
+                        | '\u{201E}'
+                        | '$'
+                        | '`'
+                        | '%'
+                        | '\\'
+                        | '/'
+                        | ':'
+                        | '?'
+                        | '*'
+                        | '|'
+                        | '<'
+                        | '>'
                 )
             {
                 '_'
@@ -382,6 +395,7 @@ mod tests {
             "\".._.._Startup_x.bat\""
         );
         assert_eq!(windows_quote("27: specs/v2.pdf"), "\"27_ specs_v2.pdf\"");
+        assert_eq!(windows_quote("why? <a|b>*.txt"), "\"why_ _a_b__.txt\"");
     }
 
     /// Any server key, for a test client that only needs a connection.

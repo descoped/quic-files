@@ -88,9 +88,9 @@ struct TransferDetailView: View {
                     + "if not, someone else has the transfer key."
             ) {
                 HStack {
+                    // No Return shortcut: a code is confirmed by comparing it, never by a stray key.
                     Button("Codes Match, Send") { direct.answer(transfer, accept: true) }
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
                     Button("Not the Same", role: .destructive) { direct.answer(transfer, accept: false) }
                 }
             }

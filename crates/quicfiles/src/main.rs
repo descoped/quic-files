@@ -312,6 +312,16 @@ async fn list() -> Result<()> {
             .collect();
         say(line.join("  ").trim_end());
     }
+    // A network link is used through its curl command, which the table has no room for, and which a
+    // share left running with --detach cannot be got back from anywhere else on the command line.
+    for s in &shares {
+        if let Some(curl) = &s.curl {
+            say(format!("\n{}  {curl}", s.id));
+            if let Some(windows) = &s.curl_windows {
+                say(format!("{}  {windows}", " ".repeat(s.id.chars().count())));
+            }
+        }
+    }
     Ok(())
 }
 

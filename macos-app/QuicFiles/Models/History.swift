@@ -51,6 +51,16 @@ nonisolated enum SidebarItem: Hashable, Sendable {
     case ended(String)
 }
 
+/// One entry of a saved list, or nil when it does not decode: one bad entry (written by another version,
+/// say) costs that entry, not the whole history.
+nonisolated struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
+    }
+}
+
 /// The history of ended shares, kept in the app's defaults between launches.
 nonisolated struct HistoryStore {
     static let limit = 100
@@ -62,7 +72,7 @@ nonisolated struct HistoryStore {
         guard let data = defaults?.data(forKey: key) else {
             return []
         }
-        return (try? JSONDecoder().decode([EndedShare].self, from: data)) ?? []
+        return (try? JSONDecoder().decode([Lossy<EndedShare>].self, from: data))?.compactMap(\.value) ?? []
     }
 
     func save(_ ended: [EndedShare]) {
