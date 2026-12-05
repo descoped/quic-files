@@ -182,8 +182,14 @@ impl Share {
         self.wrong_passphrases.load(Ordering::SeqCst) >= MAX_WRONG_PASSPHRASES
     }
 
+    /// Past its expiry by the wall clock. The engine's timer ends the share too, but a timer does not count
+    /// the time the machine slept, so every request checks the clock itself.
+    fn expired(&self) -> bool {
+        crate::util::now_secs() >= self.expires_at.load(Ordering::SeqCst)
+    }
+
     fn closed(&self) -> bool {
-        self.used_up() || self.locked() || self.stopped.load(Ordering::SeqCst)
+        self.used_up() || self.locked() || self.expired() || self.stopped.load(Ordering::SeqCst)
     }
 
     fn unlocked(&self, headers: &HeaderMap) -> bool {
@@ -939,6 +945,51 @@ mod tests {
         let head = String::from_utf8_lossy(&raw[..split]).to_string();
         let status = head[9..12].parse().unwrap();
         (status, head, raw[split + 4..].to_vec())
+    }
+
+    /// A link past its expiry answers "gone" on every route, even when the engine's timer has not fired,
+    /// as after the machine slept.
+    #[tokio::test]
+    async fn an_expired_link_answers_gone_without_its_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, vec![1u8; 3 * sealed::CHUNK as usize]).unwrap();
+        let expired = crate::util::now_secs() - 1;
+        let (events, _) = broadcast::channel(64);
+        let plain = Arc::new(Share::new(
+            "t".into(),
+            Source::prepare(&path, dir.path(), &[]).unwrap(),
+            "0".repeat(64),
+            "tok".into(),
+            1,
+            expired,
+            None,
+            "s".into(),
+            false,
+            events.clone(),
+            None,
+        ));
+        let source = Source::prepare(&path, dir.path(), &[]).unwrap();
+        let sealed_share = Sealed::new(Seal::new().unwrap(), &source, &"ab".repeat(32)).unwrap();
+        let sealed = Arc::new(Share::new(
+            "u".into(),
+            source,
+            "ab".repeat(32),
+            "tok".into(),
+            1,
+            expired,
+            None,
+            "s".into(),
+            false,
+            events,
+            Some(sealed_share),
+        ));
+        for (share, path) in [(plain, "/tok/download"), (sealed, "/tok/chunk/0")] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(axum::serve(listener, router(share)).into_future());
+            assert_eq!(get(addr, path).await.0, 410, "{path}");
+        }
     }
 
     /// What the recipient's browser does with a sealed piece.

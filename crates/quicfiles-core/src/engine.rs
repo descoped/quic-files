@@ -289,7 +289,9 @@ pub async fn start(
                         .load(Ordering::SeqCst)
                         .saturating_sub(now_secs());
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(left)) => {
+                        // At most a minute at a time: the timer does not count the time the machine
+                        // slept, so after a wake the share still ends within a minute of its expiry.
+                        _ = tokio::time::sleep(Duration::from_secs(left.min(60))) => {
                             if now_secs() >= share.expires_at.load(Ordering::SeqCst) {
                                 share.set_end_reason(EndReason::Expired);
                                 break;
