@@ -100,6 +100,16 @@ async function replaceAsync(
  * - a relative link to a file outside the documentation (source code, `CHANGELOG.md`, a POM) leads to that file on
  *   GitHub, as it does when the page is read there (`folder` is the page's folder in the repository).
  */
+/** A heading's text without its tags: stripped until nothing changes, then any `<` left over dropped */
+function textOf(html: string): string {
+  let text = html
+  for (let before = ''; before !== text; ) {
+    before = text
+    text = text.replace(/<[^>]*>/g, '')
+  }
+  return text.replace(/</g, '')
+}
+
 export async function prepareHtml(
   source: string,
   folder: string,
@@ -107,7 +117,7 @@ export async function prepareHtml(
   const slugger = new GithubSlugger()
   const toc: TocEntry[] = []
   let html = source.replace(/<h([1-6])>([\s\S]*?)<\/h\1>/g, (_, level: string, inner: string) => {
-    const text = decode(inner.replace(/<[^>]+>/g, ''))
+    const text = decode(textOf(inner))
     const id = slugger.slug(text)
     if (level === '2' || level === '3') toc.push({ id, text, level: Number(level) as 2 | 3 })
     return `<h${level} id="${id}"><a class="anchor" href="#${id}" aria-hidden="true" tabindex="-1">#</a>${inner}</h${level}>`

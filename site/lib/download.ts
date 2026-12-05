@@ -14,22 +14,22 @@ const platforms: Record<string, RegExp> = {
   'linux-arm64': new RegExp(`${base}-linux-arm64\\.tar\\.gz$`),
 }
 
+// generated/download.json, read once per build; without it (the script did not run) no button changes
+let read: Promise<Record<string, unknown>> | undefined
+const downloads = (): Promise<Record<string, unknown>> => {
+  read ??= readFile(join(process.cwd(), 'generated', 'download.json'), 'utf8')
+    .then((text) => JSON.parse(text) as Record<string, unknown>)
+    .catch(() => ({}))
+  return read
+}
+
 /**
  * A page's HTML with each download button (`…/releases/latest#<platform>`) pointed at that platform's file of the
  * latest release, as scripts/download-link.mjs found it before the build. A button without one keeps the release
  * page.
  */
 export async function withDownloadLinks(html: string): Promise<string> {
-  if (!html.includes(latestRelease)) return html
-  let found: Record<string, unknown>
-  try {
-    found = JSON.parse(await readFile(join(process.cwd(), 'generated', 'download.json'), 'utf8')) as Record<
-      string,
-      unknown
-    >
-  } catch {
-    return html
-  }
+  const found = await downloads()
   let out = html
   for (const [platform, pattern] of Object.entries(platforms)) {
     const url = found[platform]
