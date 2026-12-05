@@ -1,7 +1,7 @@
 # QuicFiles: the technical documentation
 
 For developers, and for anyone who wants the details. The documentation for people using QuicFiles is one folder up,
-and on [quicfiles.descoped.io](https://quicfiles.descoped.io/docs/).
+and on [quicfiles.app](https://quicfiles.app/docs/).
 
 - [How it works](how-it-works.md): the parts, how a share ends, and why a download goes at the recipient's pace.
 - [The sealed link](sealed-link.md): the encryption, resuming, and what Cloudflare sees.

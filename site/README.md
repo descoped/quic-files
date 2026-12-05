@@ -1,6 +1,6 @@
 # The site of QuicFiles
 
-The site that GitHub Pages serves at <https://quicfiles.descoped.io/>: a landing page, and the documentation in
+The site that GitHub Pages serves at <https://quicfiles.app/>: a landing page, and the documentation in
 `../docs` as pages. The documentation is for people using the apps; the technical documentation, in
 `../docs/technical`, stays on GitHub and is not on the site (a collection reads one folder). It is a static site made with [krantho](https://krantho.com) and Next.js; nothing of it runs on a
 server.

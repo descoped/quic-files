@@ -6,7 +6,7 @@ or to anyone anywhere through a sealed download link that Cloudflare carries but
 working after the download, after a set time, or when you stop it. QuicFiles never opens a port in your
 router.
 
-The site, with the downloads and the documentation: <https://quicfiles.descoped.io> (its pages are in `docs/`).
+The site, with the downloads and the documentation: <https://quicfiles.app> (its pages are in `docs/`).
 
 ```
 quicfiles send ~/Documents/Report --allow name@example.com --passphrase --qr --expires 1d
