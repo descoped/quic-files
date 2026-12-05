@@ -23,6 +23,10 @@ use serde::{Serialize, de::DeserializeOwned};
 const OLDER_SERVICE: &str = "the sharing service running is older and cannot make a network link; quit it \
      (quicfiles quit, once nothing is shared) and try again";
 
+/// Why the service did not understand a request: it is of another version than this client.
+const OTHER_VERSION: &str = "the sharing service running is of another version and did not understand \
+     this; quit it (quicfiles quit, once nothing is shared) and try again";
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -103,7 +107,13 @@ impl Client {
         let share: ShareInfo = checked(res).await?.json().await?;
         // A service from before network links ignores `network` and makes a Cloudflare link instead.
         if req.network && share.curl.is_none() {
-            let _ = self.stop(&share.id).await;
+            if let Err(e) = self.stop(&share.id).await {
+                bail!(
+                    "{OLDER_SERVICE}. The Cloudflare link it made instead could not be stopped ({e:#}); \
+                     stop {} yourself",
+                    share.id
+                );
+            }
             bail!(OLDER_SERVICE);
         }
         Ok(share)
@@ -261,6 +271,9 @@ async fn checked(res: Response) -> Result<Response> {
     let status = res.status();
     match res.json::<ApiError>().await {
         Ok(e) => bail!("{}", e.error),
+        // The service's own refusals carry a message; a request it could not read at all comes from a
+        // client of another version than the service running.
+        Err(_) if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY => bail!(OTHER_VERSION),
         Err(_) => bail!("the daemon answered {status}"),
     }
 }

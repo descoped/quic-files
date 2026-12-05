@@ -59,6 +59,12 @@ nonisolated struct DaemonClient: Sendable {
             if let data, let body = try? APICoding.decoder().decode(APIErrorBody.self, from: data) {
                 throw DaemonError.message(Self.sentence(body.error))
             }
+            // The service's own refusals carry a message; a request it could not read at all comes from an
+            // app of another version than the service running (one kept while it was busy).
+            if http.statusCode == 422 {
+                throw DaemonError.message("The sharing service running is of another version and did not "
+                    + "understand this. Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+            }
             throw DaemonError.message("The daemon answered \(http.statusCode).")
         }
     }

@@ -108,7 +108,7 @@ For a device on the same network that has nothing but a shell and curl (a router
 address, and puts on the clipboard a command to paste into the device's terminal:
 
 ```
-curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin.quicfiles-4f2a' 'https://192.168.1.20:52814/<token>/download' && mv -f 'firmware.bin.quicfiles-4f2a' 'firmware.bin'
+curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin.quicfiles-4f2a' 'https://192.168.1.20:52814/<token>/download' && mv -f -- 'firmware.bin.quicfiles-4f2a' 'firmware.bin'
 ```
 
 - **Nothing in between.** No Cloudflare, no relay: the device connects straight to this machine. No port is
