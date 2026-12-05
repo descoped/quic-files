@@ -59,10 +59,10 @@ app-test: app-gen
     rm -rf /tmp/quicfiles-live-test
     TEST_RUNNER_QUICFILES_HOME=/tmp/quicfiles-live-test {{xcb}} test
 
-# Draw the menu window and the new-share form to PNGs in DIR, to check the layout
+# Draw the windows to PNGs in DIR from sample data, in English (the site's pictures, site/README.md)
 app-snapshots dir="/tmp/quicfiles-snapshots": app-gen
     mkdir -p {{dir}}
-    TEST_RUNNER_SNAPSHOT_DIR={{dir}} {{xcb}} test -only-testing:QuicFilesTests/RenderTests
+    TEST_RUNNER_SNAPSHOT_DIR={{dir}} {{xcb}} test -only-testing:QuicFilesTests/RenderTests -testLanguage en -testRegion US
     @echo "Snapshots in {{dir}}"
 
 # Build and open the app

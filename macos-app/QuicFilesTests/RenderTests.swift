@@ -3,8 +3,8 @@ import SwiftUI
 import Testing
 @testable import QuicFiles
 
-/// Draws the menu window and the new-share form with sample data to PNGs, to look at the layout without
-/// clicking the menu bar. Runs only when `SNAPSHOT_DIR` is set (`TEST_RUNNER_SNAPSHOT_DIR=… xcodebuild test`).
+/// Draws the windows (the menu, the main window, the new-share form, direct transfers and contacts) with sample data
+/// to PNGs, to look at the layout without clicking the menu bar, and for the site's pictures. Runs only when `SNAPSHOT_DIR` is set (`TEST_RUNNER_SNAPSHOT_DIR=… xcodebuild test`).
 struct RenderTests {
     nonisolated private static let dir = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"]
 
@@ -145,6 +145,15 @@ struct RenderTests {
         window.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(400))
         host.layoutSubtreeIfNeeded()
+        // The sidebar's selection is a material drawn only on screen; offscreen it comes out black. The plain
+        // selection style is a solid accent-coloured row, which draws here as it does on screen.
+        func plainSelection(_ view: NSView) {
+            if let table = view as? NSTableView { table.selectionHighlightStyle = .regular }
+            view.subviews.forEach(plainSelection)
+        }
+        plainSelection(host)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
         window.orderOut(nil)
