@@ -942,16 +942,13 @@ async fn follow_sending(
 
 async fn follow_receiving(mut rx: mpsc::UnboundedReceiver<ReceiveEvent>, t: Arc<Transfer>) {
     let mut meter = Meter::new();
-    let contact = t.info().contact;
     while let Some(event) = rx.recv().await {
         match event {
-            // A contact knows this machine by its key and asks no code.
+            // Only when the sender asks its owner to confirm the code: always from a stranger, and from a
+            // contact too unless the files were sent to this very contact. Without one, the offer follows.
             ReceiveEvent::Code { code } => t.update(|i| {
                 i.code = Some(code);
-                match &contact {
-                    Some(name) => i.message = Some(format!("Connected to {name}, a contact.")),
-                    None => i.state = TransferState::ShowCode,
-                }
+                i.state = TransferState::ShowCode;
             }),
             ReceiveEvent::Progress { index, offset } => meter.set(&t, index, offset),
             ReceiveEvent::Verified { index } => {
