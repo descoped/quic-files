@@ -71,6 +71,14 @@ struct ShareRow: View {
                 .help(share.curl == nil ? "Copy the link" : "Copy the curl command to paste into the other device's terminal")
                 if share.curl == nil {
                     qrButton
+                } else if share.curlWindows != nil {
+                    Button {
+                        store.copyForWindows(share)
+                    } label: {
+                        Label(store.copiedWindowsShareID == share.id ? "Copied" : "Windows",
+                              systemImage: store.copiedWindowsShareID == share.id ? "checkmark" : "doc.on.doc")
+                    }
+                    .help("Copy the curl command for Windows PowerShell or the Command Prompt")
                 }
                 Button(role: .destructive) {
                     store.stop(share)
