@@ -10,16 +10,16 @@ quicfiles send ~/Pictures/Trip --allow friend@example.com --passphrase --qr --ex
 
 Or use the QuicFiles app: drop a file or folder on its window and choose **To a Friend's QuicFiles**
 (private: direct and end-to-end encrypted, you get a ticket to give your friend) or **As a Download Link**
-(through Cloudflare, for files that are not confidential: choose how long the link works and who may open
-it, and the link is on your clipboard). **Receive from a Friend** (⌥⌘N) takes a friend's ticket, and
+(through Cloudflare, end-to-end encrypted so Cloudflare cannot read the file: choose how long the link works
+and who may open it, and the link is on your clipboard). **Receive from a Friend** (⌥⌘N) takes a friend's ticket, and
 **Contacts** pairs with a friend once, after which files go between you without tickets or codes. The
 window lists every share and transfer with its link or ticket, QR code,
 progress, checksum and activity, and keeps a history of the ended ones. The app also has a menu bar icon
 (it can be turned off in Settings), and in the Finder you can right-click a file and choose **Share with
 Link**, or drop it on the app's icon.
 
-Your friend opens the link in any browser and downloads. Nothing to install on their side, no account,
-no port opened on your router.
+Your friend opens the link in any current browser and downloads. Nothing to install on their side, no
+account, no port opened on your router, and your IP address never reaches them.
 
 ## How it works
 
@@ -66,13 +66,37 @@ megabyte when it passes 5 MB, each time the daemon starts.
 | | Download link (`send`) | Straight to a friend (`secure send`) |
 |---|---|---|
 | Your friend needs | a browser | QuicFiles (Mac, Windows or Linux) |
-| Goes through | Cloudflare, which could see the files | nobody: the two machines connect directly |
-| Encryption | HTTPS to Cloudflare, and Cloudflare to you | end to end (QUIC with TLS 1.3), keys only on the two machines |
-| Who gets in | whoever has the link (and the passphrase or email) | a contact; or whoever has the ticket **and** reads you the right code |
-| For | files that are not confidential | confidential files |
+| Goes through | Cloudflare, which carries sealed pieces it cannot open | nobody: the two machines connect directly |
+| Encryption | end to end (AES-256-GCM, the key only in the link), inside HTTPS | end to end (QUIC with TLS 1.3), keys only on the two machines |
+| Who learns your IP address | Cloudflare, not your friend | your friend, and nobody else |
+| Who gets in | whoever has the whole link (and the passphrase or email) | a contact; or whoever has the ticket **and** reads you the right code |
 
-The link is the easy way, and the less private one: Cloudflare carries every byte in the clear on its
-servers. For anything confidential, use **secure send**:
+### The sealed link
+
+```
+https://….trycloudflare.com/<256-bit token>#<256-bit key>
+```
+
+- **Sealed end to end.** Each link gets its own AES-256 key, and it travels only in the link after `#`:
+  browsers never send that part to any server, so neither Cloudflare nor your machine's web side sees it.
+  The file goes out in sealed 1 MB pieces, and the page in your friend's browser opens them. The name, size
+  and checksum are sealed too: Cloudflare sees only that some bytes went from you to them, and when.
+- **Nothing changed gets through.** Each piece is sealed with its place in the file and whether it is the
+  last, under a fresh random nonce each time it is sent. A piece changed, moved, swapped, left out or cut
+  short does not open, and the download stops without keeping it.
+- **Resumes where it broke.** The browser keeps the opened pieces in its own storage for the site (OPFS) and
+  fetches the next one; a dropped connection is tried again from the same piece, and even a page or
+  computer restart goes on from there. When all are in, the file is saved to Downloads. Needs a current
+  Chrome, Edge, Firefox or Safari (not a private window), and room for the file twice while it downloads;
+  Firefox gives a site about a tenth of the disk.
+- **What it cannot hide.** Cloudflare sees your IP address, your friend's, the time and the amount. The
+  page that opens the file comes through the same tunnel, so a Cloudflare bent on it could serve a page
+  that steals the key; the page allows only its own scripts and talks only to the link
+  (Content-Security-Policy), which keeps anything else out. Your friend never sees your IP address.
+- **A plain link** (`send --open`) skips the sealing for a recipient without a current browser, such as
+  `curl`; Cloudflare can then read the file.
+
+For files that should touch no one else's servers at all, use **secure send**:
 
 ```
 quicfiles secure send ~/Documents/Contract          # prints a ticket, qf1-…; give it to your friend
@@ -112,8 +136,8 @@ quicfiles secure receive qf1-… --to ~/Downloads     # your friend runs this
 Only what you chose, and only with its secret:
 
 - **A link** reaches one small web server for that share, on `127.0.0.1`, through the tunnel. It answers
-  only the share's 256-bit token, and with the one file (or zip) made when you shared; every other path is
-  "not found". There is no file browsing and no path in any request.
+  only the share's 256-bit token, and with the one file (or zip) made when you shared, in sealed pieces
+  numbered from 0; every other path is "not found". There is no file browsing and no path in any request.
 - **The direct port** (UDP, opened in the router while QuicFiles runs) answers three kinds of
   connection. With a ticket's 128-bit secret, the files go only after you confirmed the code, unless it is
   the contact you sent them to. With an invite's secret, pairing happens only after you confirmed the code.
@@ -126,8 +150,8 @@ Only what you chose, and only with its secret:
   refused, not sent. Symbolic links inside a shared folder are never followed.
 
 What it cannot protect: a program running as you on your own Mac can do whatever you can, here as
-anywhere; whoever has a link (and its passphrase) can download it; and a link's file passes through
-Cloudflare, which can read it (the reason links are marked less private).
+anywhere; whoever has the whole link (and its passphrase) can download it; and Cloudflare sees who
+downloads a link's file, and when, though it cannot read it.
 
 ## The download goes at the recipient's pace
 

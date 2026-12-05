@@ -134,6 +134,10 @@ struct SendArgs {
     /// Serve on localhost only, with no public tunnel (for testing).
     #[arg(long)]
     local: bool,
+    /// A plain link that Cloudflare can read, for a recipient without a current browser (curl, say).
+    /// Without it, the file is end-to-end encrypted and the link carries the key after `#`.
+    #[arg(long)]
+    open: bool,
 }
 
 #[tokio::main]
@@ -189,6 +193,7 @@ async fn send(args: SendArgs) -> Result<()> {
         passphrase,
         local: args.local,
         include: Vec::new(),
+        open: args.open,
     };
     quicfiles_core::engine::validate(&req)?;
 

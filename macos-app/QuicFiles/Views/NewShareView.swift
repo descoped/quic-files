@@ -207,8 +207,8 @@ private struct ShareOptionsForm: View {
             .fixedSize(horizontal: false, vertical: true)
         } else {
             Label {
-                Text("Not for confidential files: the link goes through Cloudflare, which could see what you share. "
-                    + "Anyone with a browser can open it.")
+                Text("End-to-end encrypted: Cloudflare carries the file but cannot read it. It does see your IP "
+                    + "address and the recipient's. Anyone with the whole link can open it in a browser.")
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }

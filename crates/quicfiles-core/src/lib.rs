@@ -7,6 +7,7 @@ pub mod control;
 pub mod engine;
 pub mod pinned;
 pub mod progress;
+pub mod sealed;
 pub mod server;
 pub mod source;
 pub mod tunnel;

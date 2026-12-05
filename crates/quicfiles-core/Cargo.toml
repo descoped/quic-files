@@ -6,8 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+data-encoding.workspace = true
 futures-core.workspace = true
 getrandom.workspace = true
 serde.workspace = true

@@ -29,6 +29,10 @@ pub struct CreateShare {
     /// in it). Empty shares the whole folder.
     #[serde(default)]
     pub include: Vec<PathBuf>,
+    /// A plain link, which Cloudflare can read: only for a recipient without a current browser (curl, say).
+    /// Off, the default, the file is sealed end to end and the link carries the key after `#`.
+    #[serde(default)]
+    pub open: bool,
 }
 
 /// The body of `PATCH /v1/shares/{id}`: more downloads or more time for a share that is running.
@@ -251,6 +255,9 @@ pub struct ShareInfo {
     pub passphrase: bool,
     /// Downloads running now.
     pub active_downloads: u32,
+    /// Sealed end to end: Cloudflare carries the file but cannot read it.
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// Events on `GET /v1/events`, sent as Server-Sent Events with this JSON as data.

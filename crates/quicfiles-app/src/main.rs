@@ -606,6 +606,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                         passphrase,
                         local: false,
                         include: Vec::new(),
+                        open: false,
                     })
                     .await;
                 done(made.is_ok().then_some(PAGE_LINKS));

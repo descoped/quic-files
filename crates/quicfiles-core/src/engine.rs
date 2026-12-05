@@ -15,10 +15,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{ChangeShare, CreateShare, EndReason, Event, ShareInfo},
-    server::{self, Share},
+    sealed::Seal,
+    server::{self, Sealed, Share},
     source::{self, Source},
     tunnel,
-    util::random_hex,
+    util::{now_secs, random_hex},
 };
 
 /// The longest a link may live.
@@ -103,12 +104,6 @@ impl RunningShare {
 /// The most downloads one share allows.
 pub const MAX_DOWNLOADS: u32 = 1000;
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 pub fn validate(req: &CreateShare) -> Result<()> {
     if !req.path.is_absolute() {
         bail!("the path must be absolute: {}", req.path.display());
@@ -174,7 +169,15 @@ pub async fn start(
     };
 
     let token = random_hex(32)?;
-    let link = format!("{base}/{token}");
+    // Sealed unless asked otherwise: the key goes in the link after `#`, which no server ever sees.
+    let seal = if req.open { None } else { Some(Seal::new()?) };
+    let link = match &seal {
+        Some(seal) => format!("{base}/{token}#{}", seal.key_text()),
+        None => format!("{base}/{token}"),
+    };
+    let sealed = seal
+        .map(|seal| Sealed::new(seal, &source, &sha256))
+        .transpose()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let info = ShareInfo {
         id: id.clone(),
@@ -191,6 +194,7 @@ pub async fn start(
         allow: req.allow.clone(),
         passphrase: req.passphrase.is_some(),
         active_downloads: 0,
+        sealed: sealed.is_some(),
     };
     let share = Arc::new(Share::new(
         id,
@@ -203,6 +207,7 @@ pub async fn start(
         random_hex(32)?,
         !req.local,
         events,
+        sealed,
     ));
     let cancel = parent.child_token();
     // Quitting the daemon cancels `parent`, which takes down even a tunnel that lingers.

@@ -1,7 +1,11 @@
 //! The web side of one share: the page the link opens, the passphrase check and the download itself.
 //!
 //! A download counts when its last byte has been sent, not when it starts, so a download that drops can be
-//! resumed (an HTTP Range request) or tried again without using up the limit.
+//! resumed (an HTTP Range request, or the next sealed piece) or tried again without using up the limit.
+//!
+//! A sealed share (the default; see [`crate::sealed`]) never sends the file, its name or its size in the
+//! clear: the page holds nothing about the file, and the recipient's browser opens the sealed description
+//! and pieces with the key from the link. Its plain download is not there at all.
 
 use std::{
     pin::Pin,
@@ -31,9 +35,45 @@ use tokio_util::io::ReaderStream;
 use crate::{
     api::{EndReason, Event},
     progress::Progress,
+    sealed::{self, Meta, Seal},
     source::Source,
     util::{content_disposition, html_escape, human_size, secret_matches},
 };
+
+/// The recipient's page for a sealed share, and its worker that fetches, opens and keeps the pieces.
+const SEALED_JS: &str = include_str!("web/sealed.js");
+const SEALED_WORKER_JS: &str = include_str!("web/sealed-worker.js");
+/// The sealed page runs only its own scripts and talks only to this link.
+const SEALED_CSP: &str = "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; \
+style-src 'unsafe-inline'; img-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+/// A piece asked for after this long without one starts a new download, for the owner's events.
+const NEW_DOWNLOAD_AFTER_SECS: u64 = 60;
+
+/// What a sealed share holds: its key and its description, sealed once.
+pub struct Sealed {
+    seal: Seal,
+    meta: Bytes,
+    /// Unix seconds of the latest piece asked for.
+    last_piece_at: AtomicU64,
+}
+
+impl Sealed {
+    pub fn new(seal: Seal, source: &Source, sha256: &str) -> anyhow::Result<Sealed> {
+        let meta = seal.seal_meta(&Meta {
+            name: source.name.clone(),
+            size: source.len,
+            chunk_size: sealed::CHUNK,
+            chunks: sealed::chunks(source.len),
+            sha256: sha256.to_owned(),
+            zipped_files: source.zipped_files,
+        })?;
+        Ok(Sealed {
+            seal,
+            meta: meta.into(),
+            last_piece_at: AtomicU64::new(0),
+        })
+    }
+}
 
 pub const MAX_WRONG_PASSPHRASES: u32 = 5;
 const COOKIE: &str = "quicfiles_session";
@@ -62,6 +102,8 @@ pub struct Share {
     pub done: Notify,
     /// Set when sharing is stopped by hand: downloads under way are cut off.
     pub stopped: AtomicBool,
+    /// Set for a sealed share: the file goes out only in sealed pieces.
+    pub sealed: Option<Sealed>,
     end_reason: Mutex<Option<EndReason>>,
 }
 
@@ -78,6 +120,7 @@ impl Share {
         session: String,
         https: bool,
         events: broadcast::Sender<Event>,
+        sealed: Option<Sealed>,
     ) -> Share {
         let progress = Progress::new(source.len);
         Share {
@@ -97,6 +140,7 @@ impl Share {
             events,
             done: Notify::new(),
             stopped: AtomicBool::new(false),
+            sealed,
             end_reason: Mutex::new(None),
         }
     }
@@ -160,6 +204,10 @@ pub fn router(share: Arc<Share>) -> Router {
         .route("/{token}", get(landing))
         .route("/{token}/unlock", post(unlock))
         .route("/{token}/download", get(download))
+        .route("/{token}/sealed.js", get(sealed_script))
+        .route("/{token}/sealed-worker.js", get(sealed_worker))
+        .route("/{token}/meta", get(sealed_meta))
+        .route("/{token}/chunk/{index}", get(sealed_chunk))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(share)
 }
@@ -234,6 +282,9 @@ async fn landing(
     }
     if !share.unlocked(&headers) {
         return passphrase_page(&share, &token, None, StatusCode::OK);
+    }
+    if share.sealed.is_some() {
+        return sealed_page(&token);
     }
     let name = html_escape(&share.source.name);
     let what = match share.source.zipped_files {
@@ -311,7 +362,8 @@ async fn download(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    if !secret_matches(&token, &share.token) {
+    // A sealed share never sends the file in the clear.
+    if !secret_matches(&token, &share.token) || share.sealed.is_some() {
         return StatusCode::NOT_FOUND.into_response();
     }
     if !share.unlocked(&headers) {
@@ -393,36 +445,270 @@ async fn download(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
-    let from = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("this Mac")
-        .to_owned();
     share.emit(Event::DownloadStarted {
         id: share.id.clone(),
-        from,
+        from: downloader(&headers),
         resumed_at_percent: (start > 0).then(|| share.progress.percent(start)),
     });
 
-    share.progress.begin();
-    let stream = Tracked {
-        inner: ReaderStream::with_capacity(file.take(end - start), 64 * 1024),
-        share: share.clone(),
-        offset: start,
-        end,
-        finished: false,
-    };
+    let stream = Tracked::new(
+        share.clone(),
+        Box::pin(ReaderStream::with_capacity(
+            file.take(end - start),
+            64 * 1024,
+        )),
+        start,
+        end - start,
+        end - start,
+        end == len,
+    );
     (status, res_headers, Body::from_stream(stream)).into_response()
 }
 
-/// Streams part of the file and keeps count: progress as bytes go out, and a completed download when the
-/// last byte of the file has been sent.
+/// Who downloads, as Cloudflare reports it.
+fn downloader(headers: &HeaderMap) -> String {
+    headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("this Mac")
+        .to_owned()
+}
+
+/// The recipient's page of a sealed share. It names nothing: the file's name and size are sealed, and the
+/// page's script opens them with the key from the link.
+fn sealed_page(token: &str) -> Response {
+    with_csp(page(
+        StatusCode::OK,
+        "A shared file",
+        &format!(
+            r#"<h1 id="name">A shared file</h1><p id="what">Opening the link…</p>
+<p><button class="btn" id="go" type="button" hidden>Download</button></p>
+<p id="bar" hidden><progress id="progress" max="1000" value="0"></progress><br><span id="count"></span></p>
+<p id="status" role="status"></p>
+<p id="after" hidden><button class="btn" id="save" type="button">Save again</button>
+<button class="btn2" id="forget" type="button">Remove the browser's copy</button></p>
+<p class="sum" id="sum" hidden>SHA-256 to check the file arrived intact:<br><code id="sha"></code></p>
+<p class="note">End-to-end encrypted. The key is the part of the link after #, which your browser never sends
+anywhere: the file passes through Cloudflare, but only this browser can open it.</p>
+<noscript><p class="err">This page needs JavaScript: the file is encrypted, and your browser opens it.</p></noscript>
+<script src="/{token}/sealed.js"></script>"#
+        ),
+    ))
+}
+
+fn with_csp(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SEALED_CSP),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+async fn sealed_script(State(share): State<Arc<Share>>, Path(token): Path<String>) -> Response {
+    script(&share, &token, SEALED_JS)
+}
+
+async fn sealed_worker(State(share): State<Arc<Share>>, Path(token): Path<String>) -> Response {
+    script(&share, &token, SEALED_WORKER_JS)
+}
+
+fn script(share: &Share, token: &str, js: &'static str) -> Response {
+    if !secret_matches(token, &share.token) || share.sealed.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        js,
+    )
+        .into_response()
+}
+
+/// Checks a request for the sealed parts: this link, sealed, unlocked and still open.
+fn sealed_gate<'a>(
+    share: &'a Share,
+    token: &str,
+    headers: &HeaderMap,
+) -> Result<&'a Sealed, Response> {
+    let sealed = share
+        .sealed
+        .as_ref()
+        .filter(|_| secret_matches(token, &share.token))
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if !share.unlocked(headers) {
+        return Err(StatusCode::UNAUTHORIZED.into_response());
+    }
+    if share.closed() {
+        return Err(gone());
+    }
+    Ok(sealed)
+}
+
+async fn sealed_meta(
+    State(share): State<Arc<Share>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match sealed_gate(&share, &token, &headers) {
+        Ok(sealed) => sealed_body(sealed.meta.clone()),
+        Err(res) => res,
+    }
+}
+
+/// Piece `index` of the file, sealed as it goes out. The download counts when the last piece has been sent.
+async fn sealed_chunk(
+    State(share): State<Arc<Share>>,
+    Path((token, index)): Path<(String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    let sealed = match sealed_gate(&share, &token, &headers) {
+        Ok(sealed) => sealed,
+        Err(res) => return res,
+    };
+    let size = share.source.len;
+    let chunks = sealed::chunks(size);
+    let Some((start, len)) = sealed::chunk_span(index, size) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Only the very file that was shared: if something else is at its path now, nothing is sent.
+    let Ok(mut file) = share.source.file.reopen_async().await else {
+        return changed();
+    };
+    let mut plain = vec![0u8; len as usize];
+    if file.seek(std::io::SeekFrom::Start(start)).await.is_err()
+        || file.read_exact(&mut plain).await.is_err()
+    {
+        return changed();
+    }
+    let Ok(body) = sealed.seal.seal_chunk(index, chunks, &plain) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+
+    // Pieces asked for one after another are one download; the first, or one after a long pause, starts one.
+    let now = crate::util::now_secs();
+    let before = sealed.last_piece_at.swap(now, Ordering::SeqCst);
+    if index == 0 || now.saturating_sub(before) > NEW_DOWNLOAD_AFTER_SECS {
+        share.emit(Event::DownloadStarted {
+            id: share.id.clone(),
+            from: downloader(&headers),
+            resumed_at_percent: (index > 0).then(|| share.progress.percent(start)),
+        });
+    }
+
+    let body_len = body.len() as u64;
+    let stream = Tracked::new(
+        share.clone(),
+        Box::pin(Pieces {
+            data: body.into(),
+            at: 0,
+        }),
+        start,
+        len,
+        body_len,
+        index + 1 == chunks,
+    );
+    sealed_response(body_len, Body::from_stream(stream))
+}
+
+fn sealed_body(bytes: Bytes) -> Response {
+    sealed_response(bytes.len() as u64, Body::from(bytes))
+}
+
+fn sealed_response(len: u64, body: Body) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// A sealed piece, handed out a little at a time so its progress shows as it goes.
+struct Pieces {
+    data: Bytes,
+    at: usize,
+}
+
+impl Stream for Pieces {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.at == self.data.len() {
+            return Poll::Ready(None);
+        }
+        let end = (self.at + (64 << 10)).min(self.data.len());
+        let piece = self.data.slice(self.at..end);
+        self.at = end;
+        Poll::Ready(Some(Ok(piece)))
+    }
+}
+
+type ByteStream = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>;
+
+/// Streams one response and keeps count: progress as bytes go out, and a completed download when the end of
+/// the file has been sent.
 struct Tracked {
-    inner: ReaderStream<tokio::io::Take<tokio::fs::File>>,
+    inner: ByteStream,
     share: Arc<Share>,
-    offset: u64,
-    end: u64,
+    /// Where in the file this response starts.
+    base: u64,
+    /// How much of the file it carries.
+    plain_len: u64,
+    /// The response's own length: more than `plain_len` when sealed.
+    body_len: u64,
+    sent: u64,
+    /// Sending all of it completes a download: it carries the end of the file.
+    completes: bool,
     finished: bool,
+}
+
+impl Tracked {
+    fn new(
+        share: Arc<Share>,
+        inner: ByteStream,
+        base: u64,
+        plain_len: u64,
+        body_len: u64,
+        completes: bool,
+    ) -> Tracked {
+        share.progress.begin();
+        Tracked {
+            inner,
+            share,
+            base,
+            plain_len,
+            body_len,
+            sent: 0,
+            completes,
+            finished: false,
+        }
+    }
+
+    /// How far into the file the recipient has got.
+    fn offset(&self) -> u64 {
+        self.base + self.sent.min(self.plain_len)
+    }
+
+    fn finish(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            if self.sent == self.body_len && self.completes {
+                completed(&self.share);
+            }
+        }
+    }
 }
 
 impl Stream for Tracked {
@@ -432,13 +718,14 @@ impl Stream for Tracked {
         if self.share.stopped.load(Ordering::SeqCst) {
             return Poll::Ready(Some(Err(std::io::Error::other("sharing was stopped"))));
         }
-        let polled = Pin::new(&mut self.inner).poll_next(cx);
+        let polled = self.inner.as_mut().poll_next(cx);
         match &polled {
             Poll::Ready(Some(Ok(chunk))) => {
-                self.offset += chunk.len() as u64;
-                self.share.progress.sent(self.offset, chunk.len() as u64);
+                self.sent += chunk.len() as u64;
+                let offset = self.offset();
+                self.share.progress.sent(offset, chunk.len() as u64);
                 // The server may stop polling once Content-Length bytes are out, so finish on the last byte.
-                if self.offset == self.end {
+                if self.sent == self.body_len {
                     self.finish();
                 }
             }
@@ -449,24 +736,13 @@ impl Stream for Tracked {
     }
 }
 
-impl Tracked {
-    fn finish(&mut self) {
-        if !self.finished {
-            self.finished = true;
-            if self.offset == self.end && self.end == self.share.source.len {
-                completed(&self.share);
-            }
-        }
-    }
-}
-
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.share.progress.end();
         if !self.finished {
             self.share.emit(Event::DownloadInterrupted {
                 id: self.share.id.clone(),
-                percent: self.share.progress.percent(self.offset),
+                percent: self.share.progress.percent(self.offset()),
             });
         }
     }
@@ -522,17 +798,30 @@ fn passphrase_page(
     let error = error
         .map(|e| format!(r#"<p class="err" role="alert">{e}</p>"#))
         .unwrap_or_default();
-    page(
+    // Sealed, the page names nothing, and its script keeps the key (after #) across the form's round trip.
+    let (name, script) = match share.sealed {
+        Some(_) => (
+            "A shared file".to_owned(),
+            format!(r#"<script src="/{token}/sealed.js"></script>"#),
+        ),
+        None => (share.source.name.clone(), String::new()),
+    };
+    let res = page(
         status,
-        &share.source.name,
+        &name,
         &format!(
-            r#"<h1>{name}</h1><p>Type the passphrase you were given.</p>{error}
+            r#"<h1>{escaped}</h1><p>Type the passphrase you were given.</p>{error}
 <form method="post" action="/{token}/unlock"><label for="p">Passphrase</label>
 <input id="p" name="passphrase" type="password" autocomplete="off" autofocus required>
-<button class="btn" type="submit">Open</button></form>"#,
-            name = html_escape(&share.source.name)
+<button class="btn" type="submit">Open</button></form>{script}"#,
+            escaped = html_escape(&name)
         ),
-    )
+    );
+    if share.sealed.is_some() {
+        with_csp(res)
+    } else {
+        res
+    }
 }
 
 fn changed() -> Response {
@@ -560,7 +849,9 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
 h1{{font-size:1.6rem;margin:0 0 .3rem;overflow-wrap:anywhere}}p{{color:#444}}
 .btn{{display:inline-block;padding:.7rem 1.3rem;border:0;border-radius:.5rem;background:#2563eb;color:#fff;font:600 1rem system-ui;text-decoration:none;cursor:pointer}}
 input{{display:block;width:100%;box-sizing:border-box;font-size:1rem;padding:.6rem;margin:.3rem 0 .8rem;border:1.5px solid #999;border-radius:.4rem}}
-.sum{{font-size:.85rem;margin-top:2rem}}code{{overflow-wrap:anywhere}}.err{{color:#b00020;font-weight:600}}</style>
+.sum{{font-size:.85rem;margin-top:2rem}}code{{overflow-wrap:anywhere}}.err{{color:#b00020;font-weight:600}}
+.btn2{{padding:.7rem 1.3rem;border:0;border-radius:.5rem;background:#e5e7eb;color:#111;font:600 1rem system-ui;cursor:pointer}}
+progress{{width:100%;height:1rem}}.note{{font-size:.85rem;color:#555;margin-top:2rem}}</style>
 </head><body>{body}</body></html>"#,
         title = html_escape(title)
     );
@@ -576,7 +867,7 @@ mod tests {
     use super::*;
     use crate::source::Source;
     use std::{future::IntoFuture, time::Duration};
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// The download goes at the pace of whoever downloads: the file is read only as fast as the connection
     /// takes it, so a slow recipient never makes this side read ahead or hold the file in memory. A server
@@ -600,6 +891,7 @@ mod tests {
             "s".into(),
             false,
             events,
+            None,
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -625,6 +917,115 @@ mod tests {
             "read {read_ahead} bytes ahead of a recipient that had {received}"
         );
         assert_eq!(share.completed.load(Ordering::SeqCst), 0);
+    }
+
+    /// A GET over a fresh connection: the status, the headers as text, and the body.
+    async fn get(addr: std::net::SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        conn.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut raw = Vec::new();
+        conn.read_to_end(&mut raw).await.unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let status = head[9..12].parse().unwrap();
+        (status, head, raw[split + 4..].to_vec())
+    }
+
+    /// What the recipient's browser does with a sealed piece.
+    fn open(key: &[u8], aad: &[u8], sealed: &[u8]) -> Vec<u8> {
+        use aes_gcm::{
+            Aes256Gcm, Nonce,
+            aead::{Aead, KeyInit, Payload},
+        };
+        let (nonce, msg) = sealed.split_at(sealed::NONCE_LEN);
+        Aes256Gcm::new_from_slice(key)
+            .unwrap()
+            .decrypt(Nonce::from_slice(nonce), Payload { msg, aad })
+            .expect("opens with the link's key")
+    }
+
+    /// A sealed share sends nothing in the clear: not the file, its name nor its size. The recipient opens
+    /// the description and every piece with the key from the link, and the download counts once the last
+    /// piece is out.
+    #[tokio::test]
+    async fn a_sealed_share_sends_only_sealed_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Secret plans.pdf");
+        let content: Vec<u8> = (0..2 * sealed::CHUNK as usize + 5)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        std::fs::write(&path, &content).unwrap();
+        let source = Source::prepare(&path, dir.path(), &[]).unwrap();
+        let seal = Seal::new().unwrap();
+        let key = data_encoding::BASE64URL_NOPAD
+            .decode(seal.key_text().as_bytes())
+            .unwrap();
+        let sealed_share = Sealed::new(seal, &source, &"ab".repeat(32)).unwrap();
+        let (events, _) = broadcast::channel(64);
+        let share = Arc::new(Share::new(
+            "t".into(),
+            source,
+            "ab".repeat(32),
+            "tok".into(),
+            1,
+            u64::MAX,
+            None,
+            "s".into(),
+            false,
+            events,
+            Some(sealed_share),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, router(share.clone())).into_future());
+
+        let (status, head, page) = get(addr, "/tok").await;
+        assert_eq!(status, 200);
+        assert!(!String::from_utf8_lossy(&page).contains("Secret"));
+        assert!(
+            head.to_lowercase()
+                .contains("content-security-policy: default-src 'none'")
+        );
+        assert_eq!(get(addr, "/tok/download").await.0, 404);
+        assert_eq!(get(addr, "/tok/sealed-worker.js").await.0, 200);
+
+        let (status, _, meta) = get(addr, "/tok/meta").await;
+        assert_eq!(status, 200);
+        assert!(!String::from_utf8_lossy(&meta).contains("Secret"));
+        let meta: Meta = serde_json::from_slice(&open(&key, sealed::AAD_META, &meta)).unwrap();
+        assert_eq!(
+            (meta.name.as_str(), meta.size, meta.chunks),
+            ("Secret plans.pdf", content.len() as u64, 3)
+        );
+
+        let mut got = Vec::new();
+        for i in 0..meta.chunks {
+            let (status, _, piece) = get(addr, &format!("/tok/chunk/{i}")).await;
+            assert_eq!(status, 200);
+            assert_eq!(
+                piece.len(),
+                sealed::NONCE_LEN
+                    + sealed::TAG_LEN
+                    + sealed::chunk_span(i, meta.size).unwrap().1 as usize
+            );
+            got.extend(open(
+                &key,
+                &sealed::chunk_aad(i, i + 1 == meta.chunks),
+                &piece,
+            ));
+            assert_eq!(
+                share.completed.load(Ordering::SeqCst),
+                u32::from(i + 1 == meta.chunks)
+            );
+        }
+        assert_eq!(got, content);
+        // One download allowed, and it is done: the link is closed.
+        assert_eq!(get(addr, "/tok/chunk/0").await.0, 410);
+        assert_eq!(get(addr, "/tok/chunk/9").await.0, 410);
     }
 
     #[test]

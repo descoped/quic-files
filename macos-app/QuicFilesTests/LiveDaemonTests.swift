@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import QuicFiles
@@ -8,6 +9,12 @@ import Testing
 @Suite(.serialized)
 struct LiveDaemonTests {
     nonisolated private static let home = ProcessInfo.processInfo.environment["QUICFILES_HOME"]
+
+    nonisolated private static func base64url(_ text: String) -> Data? {
+        var b64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        b64 += String(repeating: "=", count: (4 - b64.count % 4) % 4)
+        return Data(base64Encoded: b64)
+    }
 
     @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
     func sharesAndDownloadsThroughTheDaemon() async throws {
@@ -23,9 +30,23 @@ struct LiveDaemonTests {
         #expect(share.len == 300_000)
         #expect(try await client.shares().contains { $0.id == share.id })
 
-        let link = try #require(URL(string: share.link + "/download"))
-        let (data, _) = try await URLSession.shared.data(from: link)
-        #expect(data.count == 300_000)
+        // Sealed: the key is after `#`, and the pieces open with it as the recipient's browser opens them.
+        let parts = share.link.split(separator: "#", maxSplits: 1).map(String.init)
+        try #require(parts.count == 2)
+        let base = try #require(URL(string: parts[0]))
+        let key = SymmetricKey(data: try #require(Self.base64url(parts[1])))
+        let (sealedMeta, _) = try await URLSession.shared.data(from: base.appending(path: "meta"))
+        let meta = try JSONSerialization.jsonObject(
+            with: try AES.GCM.open(AES.GCM.SealedBox(combined: sealedMeta), using: key,
+                                   authenticating: Data("quicfiles sealed 1 meta".utf8))
+        ) as? [String: Any]
+        #expect(meta?["name"] as? String == "live test.txt")
+        #expect(meta?["chunks"] as? Int == 1)
+        let (piece, _) = try await URLSession.shared.data(from: base.appending(path: "chunk/0"))
+        // Piece 0, and the last: its place (8 bytes, big-endian) and 1.
+        let aad = Data("quicfiles sealed 1 chunk".utf8) + Data([0, 0, 0, 0, 0, 0, 0, 0, 1])
+        let data = try AES.GCM.open(AES.GCM.SealedBox(combined: piece), using: key, authenticating: aad)
+        #expect(data == Data(repeating: 65, count: 300_000))
 
         var seen: [String] = []
         for try await event in events {
