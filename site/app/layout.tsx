@@ -3,8 +3,9 @@ import Link from 'next/link'
 import { Analytics } from '../components/analytics'
 import { GitHubLink, Logo } from '../components/brand'
 import { MenuButton } from '../components/menu-button'
+import { NavLink } from '../components/nav-link'
 import { ThemeSwitch, themeScript } from '../components/theme-switch'
-import { site } from '../lib/krantho'
+import { docLinks, site } from '../lib/krantho'
 import './globals.css'
 
 const { name, description, baseUrl } = site.config.site
@@ -33,7 +34,8 @@ export const viewport: Viewport = {
   ],
 }
 
-export default function RootLayout({ children }: { children: React.ReactNode }): React.ReactElement {
+export default async function RootLayout({ children }: { children: React.ReactNode }): Promise<React.ReactElement> {
+  const links = await docLinks()
   return (
     // The theme script sets data-theme before React hydrates, so the attribute differs from the server's HTML
     <html lang="en" suppressHydrationWarning>
@@ -60,6 +62,28 @@ export default function RootLayout({ children }: { children: React.ReactNode }):
             </div>
           </div>
         </header>
+        {/* The menu of a phone, the same on every page: the downloads, every page of the documentation and GitHub,
+            over the page and under the header (the menu button opens it; globals.css, "The menu of a phone") */}
+        <nav id="mobile-menu" className="mobile-menu" aria-label="Menu">
+          <ul>
+            <li>
+              <NavLink href="/docs/install/">Download</NavLink>
+            </li>
+          </ul>
+          <h2>Documentation</h2>
+          <ul>
+            {links.map((link) => (
+              <li key={link.href}>
+                <NavLink href={link.href}>{link.title}</NavLink>
+              </li>
+            ))}
+          </ul>
+          <ul>
+            <li>
+              <a href="https://github.com/descoped/quic-files">QuicFiles on GitHub</a>
+            </li>
+          </ul>
+        </nav>
         <div id="content" tabIndex={-1}>
           {children}
         </div>
