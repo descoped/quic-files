@@ -51,7 +51,8 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
   anyone's own files.
 - **The app's pictures** (`docs/images/app-*.png`) are drawn by the Mac app's own tests from their sample data
   (Trip photos, `/Users/me`, `name@example.com`), offscreen, in English: `just app-snapshots` (with
-  `-testLanguage en -testRegion US`), then cropped with sharp. Nothing is taken from a screen, so nothing of anyone's
+  `-testLanguage en -testRegion US`), then cropped with sharp. The sidebar's selected row is drawn plain (a solid
+  row) in them; the app on screen draws it rounded and translucent, which only the screen can draw. Nothing is taken from a screen, so nothing of anyone's
   own can show. On the landing page, the section "In the app" is the picture beside the headline, and a picture in
   a section stands beside its text.
 
