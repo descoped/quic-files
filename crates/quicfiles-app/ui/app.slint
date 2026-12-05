@@ -56,6 +56,8 @@ export struct LinkRow {
     curl-windows: string,
     // Through Cloudflare, end to end encrypted; false for a plain link and a network link.
     sealed: bool,
+    // The file's SHA-256, for the recipient to check what arrived.
+    sha256: string,
     detail: string,
 }
 
@@ -538,6 +540,8 @@ export component AppWindow inherits Window {
     callback cancel-pairing(string);
     callback remove-contact(string);
     callback stop-link(string);
+    callback more-downloads(string);
+    callback more-time(string);
     callback choose-me-dir();
     callback save-me();
 
@@ -951,6 +955,32 @@ export component AppWindow inherits Window {
                         text: l.curl != "" ? l.curl : l.link;
                         font-family: "monospace";
                         overflow: elide;
+                    }
+                    Secondary {
+                        text: "SHA-256 " + l.sha256;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: "Allow One More Download";
+                            clicked => {
+                                root.more-downloads(l.id);
+                            }
+                        }
+                        Button {
+                            text: "One More Day";
+                            clicked => {
+                                root.more-time(l.id);
+                            }
+                        }
+                        Button {
+                            text: "Copy Checksum";
+                            clicked => {
+                                root.copy(l.sha256);
+                            }
+                        }
                     }
                 }
             }
