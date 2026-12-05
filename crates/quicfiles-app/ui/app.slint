@@ -50,6 +50,8 @@ export struct LinkRow {
     id: string,
     name: string,
     link: string,
+    // Served on this computer only, with no tunnel: a test link from the command line.
+    local: bool,
     // A network link's curl command; empty for a link through Cloudflare.
     curl: string,
     // The same for a Windows terminal: curl.exe.
@@ -122,6 +124,11 @@ component LinkBadge inherits Badge {
 component PlainLinkBadge inherits Badge {
     tint: Look.orange;
     text: "Plain link through Cloudflare, not encrypted end to end: Cloudflare can read the file. It sees your IP address and the recipient's, and anyone with the link can open it.";
+}
+
+component LocalBadge inherits Badge {
+    tint: Look.green;
+    text: "Only on this computer, for testing (quicfiles send --local): no tunnel, nothing leaves it.";
 }
 
 component NetworkBadge inherits Badge {
@@ -922,8 +929,9 @@ export component AppWindow inherits Window {
                 }
                 for l in root.links: Card {
                     if l.curl != "": NetworkBadge { }
-                    if l.curl == "" && l.sealed: LinkBadge { }
-                    if l.curl == "" && !l.sealed: PlainLinkBadge { }
+                    if l.local: LocalBadge { }
+                    if l.curl == "" && !l.local && l.sealed: LinkBadge { }
+                    if l.curl == "" && !l.local && !l.sealed: PlainLinkBadge { }
                     HorizontalLayout {
                         spacing: 8px;
                         VerticalLayout {

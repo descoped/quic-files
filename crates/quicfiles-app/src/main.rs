@@ -24,7 +24,7 @@ use quicfiles_core::api::{
     ChangeShare, ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole,
     PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
 
@@ -368,16 +368,26 @@ impl App {
         let links: Vec<LinkRow> = d.shares.values().map(link_row).collect();
         drop(d);
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
-            ui.set_transfers(ModelRc::new(VecModel::from(transfers)));
+            if let Some(m) = refresh(&ui.get_transfers(), transfers) {
+                ui.set_transfers(m);
+            }
             ui.set_transfers_asking(i32::try_from(asking).unwrap_or(i32::MAX));
-            ui.set_pairings(ModelRc::new(VecModel::from(pairings)));
+            if let Some(m) = refresh(&ui.get_pairings(), pairings) {
+                ui.set_pairings(m);
+            }
             ui.set_pairings_asking(i32::try_from(pairings_asking).unwrap_or(i32::MAX));
-            ui.set_contacts(ModelRc::new(VecModel::from(contacts)));
+            if let Some(m) = refresh(&ui.get_contacts(), contacts) {
+                ui.set_contacts(m);
+            }
             if ui.get_recipient_index() as usize >= recipients.len() {
                 ui.set_recipient_index(0);
             }
-            ui.set_recipients(ModelRc::new(VecModel::from(recipients)));
-            ui.set_links(ModelRc::new(VecModel::from(links)));
+            if let Some(m) = refresh(&ui.get_recipients(), recipients) {
+                ui.set_recipients(m);
+            }
+            if let Some(m) = refresh(&ui.get_links(), links) {
+                ui.set_links(m);
+            }
         });
     }
 
@@ -388,6 +398,31 @@ impl App {
             .and_then(|i| d.contacts.get(i))
             .map(|c| c.id.clone())
     }
+}
+
+/// Puts `rows` into the model on screen in place, telling it only of the rows that changed. A new model
+/// would make Slint build every card again, twice a second while a file moves, and a click whose press
+/// and release fell on either side of that was lost (Cancel, Codes Match). Gives a new model only when
+/// there is none yet.
+fn refresh<T: Clone + PartialEq + 'static>(
+    current: &ModelRc<T>,
+    rows: Vec<T>,
+) -> Option<ModelRc<T>> {
+    let Some(model) = current.as_any().downcast_ref::<VecModel<T>>() else {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    };
+    let count = rows.len();
+    for (i, row) in rows.into_iter().enumerate() {
+        if i >= model.row_count() {
+            model.push(row);
+        } else if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
+    }
+    while model.row_count() > count {
+        model.remove(model.row_count() - 1);
+    }
+    None
 }
 
 fn state_name(state: TransferState) -> &'static str {
@@ -500,6 +535,22 @@ fn pairing_row(p: &PairingInfo) -> PairingRow {
     }
 }
 
+/// A link served on this computer only (`quicfiles send --local`): its host is a loopback address.
+fn is_loopback_link(link: &str) -> bool {
+    let host = link
+        .split_once("://")
+        .map_or(link, |(_, rest)| rest)
+        .split(['/', '#'])
+        .next()
+        .unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn link_row(s: &ShareInfo) -> LinkRow {
     let mut detail = format!(
         "{} · {} of {} download{} · ends {}",
@@ -519,6 +570,7 @@ fn link_row(s: &ShareInfo) -> LinkRow {
         id: s.id.clone().into(),
         name: s.name.clone().into(),
         link: s.link.clone().into(),
+        local: s.curl.is_none() && is_loopback_link(&s.link),
         curl: s.curl.clone().unwrap_or_default().into(),
         curl_windows: s.curl_windows.clone().unwrap_or_default().into(),
         sealed: s.sealed,
@@ -797,4 +849,30 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     });
 
     ui.set_page(PAGE_SEND);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_test_link_is_told_apart() {
+        assert!(is_loopback_link("http://127.0.0.1:40371/abc#key"));
+        assert!(is_loopback_link("http://localhost:8080/abc"));
+        assert!(!is_loopback_link(
+            "https://word-word.trycloudflare.com/abc#key"
+        ));
+        assert!(!is_loopback_link("https://192.168.1.20:5000/abc"));
+    }
+
+    #[test]
+    fn a_refresh_changes_the_rows_in_place() {
+        let first = refresh(&ModelRc::default(), vec![1, 2, 3]).expect("a model the first time");
+        let model = first.as_any().downcast_ref::<VecModel<i32>>().unwrap();
+        // Same model after: fewer rows, more rows, changed rows.
+        assert!(refresh(&first, vec![1, 5]).is_none());
+        assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5]);
+        assert!(refresh(&first, vec![4, 5, 6, 7]).is_none());
+        assert_eq!(model.iter().collect::<Vec<_>>(), [4, 5, 6, 7]);
+    }
 }
