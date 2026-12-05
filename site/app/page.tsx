@@ -22,9 +22,16 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const idOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
 
-/** A section's HTML cut in two: its text, and its code blocks (as `highlightCode` makes them) */
+/** The section whose picture stands beside the hero, rather than in a row of its own */
+const heroPicture = 'In the app'
+
+/**
+ * A section's HTML cut in two: its text, and what stands beside it: its code blocks (as `highlightCode` makes them)
+ * and its pictures (as krantho makes them, a `<picture>` alone in a paragraph)
+ */
 function codeOf(html: string): { text: string; code: string } {
-  const blocks = html.match(/<div class="code-block[^"]*">[\s\S]*?<\/pre><\/div>/g) ?? []
+  const blocks =
+    html.match(/<div class="code-block[^"]*">[\s\S]*?<\/pre><\/div>|<p><picture>[\s\S]*?<\/picture><\/p>/g) ?? []
   let text = html
   for (const block of blocks) text = text.replace(block, '')
   return { text, code: blocks.join('') }
@@ -131,7 +138,7 @@ export default async function Home(): Promise<React.ReactElement> {
   return (
     <main className="landing">
       <SeoJsonLd collection="landing" slug="home" />
-      <section className="row hero">
+      <section className={sections[heroPicture] ? 'row hero hero-pictured' : 'row hero'}>
         <div className="row-part">
           <p className="eyebrow">{f.eyebrow}</p>
           {/* Each sentence kept whole: the headline wraps between sentences, never inside one */}
@@ -154,9 +161,12 @@ export default async function Home(): Promise<React.ReactElement> {
             </Link>
           </p>
         </div>
+        {sections[heroPicture] && (
+          <div className="hero-picture prose" dangerouslySetInnerHTML={{ __html: sections[heroPicture] }} />
+        )}
       </section>
       {(collections.landing.sections ?? [])
-        .filter((name) => sections[name] && !shownWithFirst.has(name))
+        .filter((name) => name !== heroPicture && sections[name] && !shownWithFirst.has(name))
         .map(row)}
       <CodeCopy />
       <SectionHash selector="main h2[id]" />

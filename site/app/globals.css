@@ -916,3 +916,45 @@ a {
   color: var(--color-text-muted);
   font-size: var(--text-sm);
 }
+
+/* The app's pictures on the landing page: a window, with the rounded corners and the shadow a Mac gives it */
+.landing picture img {
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px var(--color-border),
+    0 24px 48px -12px rgb(15 20 23 / 0.25);
+  display: block;
+  height: auto;
+  max-width: 100%;
+}
+
+.landing .row-side p:has(> picture) {
+  margin: 0;
+}
+
+/* Beside the headline on a wide screen, under it on a phone or a tablet held upright */
+.hero-picture {
+  margin-top: var(--space-6);
+}
+
+.hero-picture p {
+  margin: 0;
+}
+
+@media (min-width: 64rem) {
+  .hero-pictured {
+    align-items: center;
+    display: grid;
+    gap: var(--space-8);
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  }
+
+  .hero-picture {
+    margin-top: 0;
+  }
+}
+
+/* The menu is a narrow window: shown at its own size (the picture is at twice it), not across the column */
+.landing img[src*='app-menu'] {
+  max-width: min(100%, 25rem);
+}
