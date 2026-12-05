@@ -97,7 +97,15 @@ impl Inviting {
                 addrs,
                 mut stream,
             } = joiner;
-            let code = verification_code(&self.invite.token, &self.node.id(), &peer);
+            let challenge = crate::challenge()?;
+            wire::write(
+                &mut stream.tx,
+                &Pair::Challenge {
+                    challenge: data_encoding::HEXLOWER.encode(&challenge),
+                },
+            )
+            .await?;
+            let code = verification_code(&self.invite.token, &self.node.id(), &peer, &challenge);
             if !confirm(code, name.clone()).await {
                 wire::write(
                     &mut stream.tx,
@@ -169,10 +177,16 @@ pub async fn join(
         },
     )
     .await?;
+    let challenge = match wire::read(&mut rx).await? {
+        Pair::Challenge { challenge } => challenge,
+        Pair::Refused { reason } => bail!("the other side refused: {reason}"),
+        _ => bail!("the other machine answered out of turn"),
+    };
     on_code(verification_code(
         &invite.token,
         &invite.inviter,
         &node.id(),
+        &crate::wire::challenge(&challenge)?,
     ));
     match wire::read(&mut rx).await? {
         Pair::Welcome { name, addrs } => {

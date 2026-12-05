@@ -70,13 +70,25 @@ pub async fn receive<F: Future<Output = bool>>(
         },
     )
     .await?;
-    let _ = events.send(ReceiveEvent::Code {
-        code: verification_code(&transfer_key.token, &transfer_key.sender, &ep.id()),
-    });
 
-    let manifest = match wire::read(&mut rx).await? {
+    // A sender that does not know this machine asks its owner to confirm the code, and sends the challenge
+    // it is made with; one that trusts it (a contact of the sender's) offers at once.
+    let mut answer = wire::read(&mut rx).await?;
+    if let Response::Challenge { challenge } = &answer {
+        let _ = events.send(ReceiveEvent::Code {
+            code: verification_code(
+                &transfer_key.token,
+                &transfer_key.sender,
+                &ep.id(),
+                &crate::wire::challenge(challenge)?,
+            ),
+        });
+        answer = wire::read(&mut rx).await?;
+    }
+    let manifest = match answer {
         Response::Offer { manifest } => manifest,
         Response::Refused { reason } => bail!("the sender refused: {reason}"),
+        Response::Challenge { .. } => bail!("the sender asked twice"),
         Response::Data { .. } => bail!("the sender sent data before an offer"),
     };
     manifest.check()?;

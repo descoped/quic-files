@@ -142,8 +142,9 @@ quicfiles secure receive qf1-… --to ~/Downloads     # the recipient runs this
   (Keychain, Windows Credential Manager, Secret Service), so contacts know it; the command line uses new
   keys for each transfer, so two of its transfers cannot be linked.
 - **A code you read to each other.** When someone connects with the transfer key, both sides show a six-digit
-  code made from the secret and both machines' keys. You send only if the recipient reads you the same code,
-  so a transfer key that leaked is no use to whoever has it.
+  code made from the secret, both machines' keys and a challenge the sender draws once the other side has
+  connected. You send only if the recipient reads you the same code, so a transfer key that leaked is no use
+  to whoever has it: a stranger shows a different code, and cannot work out a matching one in advance.
 - **Contacts: pair once, then no transfer keys.** One side makes an invite (`qf1p-…`), the other joins with it,
   and both compare a code, once. After that each knows the other's key: files go to a contact without a
   transfer key or a code (it is offered, and its owner takes it or not), the contact the files are for is let in

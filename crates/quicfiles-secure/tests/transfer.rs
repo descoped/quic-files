@@ -144,6 +144,45 @@ async fn refuses_a_wrong_transfer_key_and_an_unconfirmed_recipient() {
     sending.abort();
 }
 
+/// Someone holding a leaked transfer key cannot pick, in advance, a key of its own that shows the sender the
+/// code the real recipient shows: the same key against the same transfer key gets a different code each time,
+/// so nothing worked out before connecting holds.
+#[tokio::test]
+async fn the_code_cannot_be_worked_out_before_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+    let transfer_key = sender.transfer_key().clone();
+    let (stx, _srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_code| async { false }, stx));
+
+    let mut codes = Vec::new();
+    for _ in 0..2 {
+        let (rtx, mut rrx) = unbounded_channel();
+        let _ = receive(
+            receiving_node.endpoint(),
+            &transfer_key,
+            &dest,
+            |_| async { true },
+            rtx,
+        )
+        .await;
+        while let Ok(e) = rrx.try_recv() {
+            if let ReceiveEvent::Code { code } = e {
+                codes.push(code);
+            }
+        }
+    }
+    assert_eq!(codes.len(), 2, "each connection was shown a code");
+    assert_ne!(codes[0], codes[1]);
+    sending.abort();
+}
+
 type Side = (Arc<Node>, UnboundedReceiver<IncomingPush>, Paired);
 
 /// Pairs two nodes; returns each with what it learned of the other.
@@ -152,10 +191,15 @@ async fn paired() -> (Side, Side) {
     let (kari, kari_inbox) = node().await;
     let inviting = Inviting::new(&alex, "Alex's Mac").unwrap();
     let invite = inviting.invite().to_string().parse().unwrap();
-    let (code_tx, mut code_rx) = unbounded_channel();
+    let (code_tx, code_rx) = unbounded_channel();
+    // The owner compares the code the other side reads out, once it shows one.
+    let code_rx = Arc::new(tokio::sync::Mutex::new(code_rx));
     let waiting = tokio::spawn(inviting.run(move |code, name| {
-        let shown = code_rx.try_recv().ok();
-        async move { name == "Kari's PC" && shown == Some(code) }
+        let code_rx = code_rx.clone();
+        async move {
+            let shown = code_rx.lock().await.recv().await;
+            name == "Kari's PC" && shown == Some(code)
+        }
     }));
     let joined = join(&kari, &invite, "Kari's PC", move |code| {
         code_tx.send(code).unwrap();

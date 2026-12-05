@@ -42,6 +42,8 @@ pub struct Push {
 #[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Pair {
+    /// From the inviter, after the joiner's hello: the challenge the code is made with.
+    Challenge { challenge: String },
     /// From the one who joins: the invite's secret, its owner's name and where it can be reached.
     Hello {
         token: String,
@@ -63,6 +65,9 @@ pub enum Pair {
 #[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    /// The sender asks its owner to confirm the code, made with this challenge; the recipient shows it.
+    /// Only for someone the sender does not trust yet: a contact or a confirmed recipient goes straight on.
+    Challenge { challenge: String },
     /// The sender has confirmed the code; here is what it offers.
     Offer {
         manifest: Manifest,
@@ -74,6 +79,15 @@ pub enum Response {
     Refused {
         reason: String,
     },
+}
+
+/// A challenge as it came over the wire: 16 bytes in hex.
+pub fn challenge(hex: &str) -> Result<[u8; 16]> {
+    data_encoding::HEXLOWER
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+        .context("the other side sent a malformed challenge")
 }
 
 pub async fn write<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), msg: &T) -> Result<()> {

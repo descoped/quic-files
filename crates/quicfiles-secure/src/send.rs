@@ -239,7 +239,20 @@ impl Sender {
         // even with the right secret, has to be confirmed by the owner.
         let code_checked = !self.trusted.contains(&peer);
         if code_checked && *confirmed != Some(peer) {
-            let code = verification_code(&self.transfer_key.token, &self.node.id(), &peer);
+            let challenge = crate::challenge()?;
+            wire::write(
+                &mut stream.tx,
+                &Response::Challenge {
+                    challenge: data_encoding::HEXLOWER.encode(&challenge),
+                },
+            )
+            .await?;
+            let code = verification_code(
+                &self.transfer_key.token,
+                &self.node.id(),
+                &peer,
+                &challenge,
+            );
             let _ = events.send(SendEvent::Confirm { code: code.clone() });
             if !confirm(code).await {
                 wire::write(
