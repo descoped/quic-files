@@ -141,7 +141,7 @@ struct SendArgs {
     /// A network link: served over HTTPS on this computer's own address, for a device on the same network
     /// with only curl (a router, a NAS). Prints, and copies, the curl command to paste on it. No Cloudflare,
     /// and no port opened in the router.
-    #[arg(long, conflicts_with_all = ["local", "open", "allow", "passphrase"])]
+    #[arg(long, conflicts_with_all = ["local", "open", "allow", "passphrase", "qr"])]
     network: bool,
 }
 
@@ -410,4 +410,17 @@ fn ask_passphrase() -> Result<String> {
         bail!("the passphrases do not match");
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A browser cannot check a network link's key, so a QR code for a phone is refused with it.
+    #[test]
+    fn a_network_link_has_no_qr_code() {
+        assert!(Cli::try_parse_from(["quicfiles", "send", "f", "--network", "--qr"]).is_err());
+        assert!(Cli::try_parse_from(["quicfiles", "send", "f", "--network"]).is_ok());
+        assert!(Cli::try_parse_from(["quicfiles", "send", "f", "--qr"]).is_ok());
+    }
 }

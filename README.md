@@ -232,12 +232,12 @@ The daemon writes `control.json` (mode 600) with its port and access key into it
 |---|---|
 | `GET /v1/health` | `{version, pid}` |
 | `GET /v1/shares` | `[ShareInfo]` |
-| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; with `network`, its `curl` holds the command |
+| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; with `network`, its `curl` and `curl_windows` hold the commands |
 | `GET /v1/shares/{id}` | `ShareInfo` |
 | `PATCH /v1/shares/{id}` with `ChangeShare` (`add_downloads`, `extend_secs`) | `ShareInfo`; `409` once the share has ended |
 | `DELETE /v1/shares/{id}` | `204`; stops the share at once |
 | `GET /v1/transfers` | `[TransferInfo]`, the direct transfers under way |
-| `POST /v1/transfers/send` with `SendDirect` (`path`, `include`, `to`) | `201 TransferInfo` with the `transfer_key`, once checksummed; with `to` (a contact's id) it is pushed to the contact, and the transfer key shown only if the contact cannot be reached (`show_transfer key`) |
+| `POST /v1/transfers/send` with `SendDirect` (`path`, `include`, `to`) | `201 TransferInfo` with the `transfer_key`, once checksummed; with `to` (a contact's id) it is pushed to the contact, and the transfer key shown only if the contact cannot be reached (`show_transfer_key`) |
 | `POST /v1/transfers/receive` with `ReceiveDirect` (`transfer_key`, `dest`) | `201 TransferInfo`; it connects in the background |
 | `POST /v1/transfers/{id}/answer` with `{accept}` | `204`; the code matches (sending), or take the files (receiving); `409` when nothing is asked |
 | `DELETE /v1/transfers/{id}` | `204`; cancels it |
