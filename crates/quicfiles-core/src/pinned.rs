@@ -4,13 +4,16 @@
 //! can write in the folder, or someone else's change that a synced folder brings in. Following the path then
 //! would send that file instead.
 //!
-//! So a file is pinned when it is chosen: not only its path, but which file on disk it is and how long it
-//! is. Opening it again checks that it is still that very file, with that length, and refuses anything else.
+//! So a file is pinned when it is chosen: not only its path, but which file on disk it is, how long it is
+//! and when it was last written. Opening it again checks that it is still that very file, with that length,
+//! unwritten since, and refuses anything else. A file written in place while it is sent (a disk image, a
+//! database, tags rewritten) would otherwise reach the recipient as old pieces and new spliced together.
 
 use std::{
     fs::{File, Metadata},
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub struct Pinned {
     pub path: PathBuf,
     pub len: u64,
     id: FileId,
+    /// When it was last written; None where the file system keeps no such time.
+    modified: Option<SystemTime>,
 }
 
 impl Pinned {
@@ -36,6 +41,7 @@ impl Pinned {
             path: path.to_owned(),
             len: meta.len(),
             id: FileId::of(&file, &meta)?,
+            modified: meta.modified().ok(),
         };
         Ok((pinned, file))
     }
@@ -45,7 +51,11 @@ impl Pinned {
     pub fn reopen(&self) -> io::Result<File> {
         let file = File::open(&self.path)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || FileId::of(&file, &meta)? != self.id || meta.len() != self.len {
+        if !meta.is_file()
+            || FileId::of(&file, &meta)? != self.id
+            || meta.len() != self.len
+            || meta.modified().ok() != self.modified
+        {
             return Err(io::Error::other(format!(
                 "{} changed since it was chosen, so it is not sent",
                 self.path.display()
@@ -101,13 +111,15 @@ impl FileId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn opens_only_the_file_that_was_chosen() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let photo = dir.path().join("photo.jpg");
         std::fs::write(&photo, "photo")?;
-        let (pinned, _) = Pinned::open(&photo)?;
+        // Kept open, so the file system cannot give its number to the files below.
+        let (pinned, _kept) = Pinned::open(&photo)?;
         assert_eq!(pinned.len, 5);
         pinned.reopen()?;
 
@@ -133,6 +145,24 @@ mod tests {
 
         // A folder is not a file to share.
         assert!(Pinned::open(dir.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_written_in_place_is_refused() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let disk = dir.path().join("disk.img");
+        std::fs::write(&disk, "aaaa")?;
+        let (pinned, _) = Pinned::open(&disk)?;
+        // Some file systems keep the time in steps of a few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The same file and the same length, written over in place.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&disk)?
+            .write_all(b"bbbb")?;
+        assert_eq!(std::fs::metadata(&disk)?.len(), 4);
+        assert!(pinned.reopen().is_err(), "a file written since was sent");
         Ok(())
     }
 
