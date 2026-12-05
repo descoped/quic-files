@@ -1,0 +1,97 @@
+name: CodeQL
+
+# Security scan of the code, each language only when its own files change:
+#
+# - rust: crates/, Cargo.toml, Cargo.lock
+# - javascript-typescript: any .js, .mjs, .cjs, .ts or .tsx file (the page that opens a sealed link,
+#   crates/quicfiles-core/src/web/, and the site's code, site/)
+# - actions: the workflows
+#
+# A pull request or a push to main that changes none of them (the documentation, the Mac app's Swift, the README)
+# starts no scan. Every language is scanned once a week, on a published release, and when started by hand. A change
+# to this file scans every language. It replaces GitHub's default setup, which scanned all three on every change.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer push to the same pull request or branch replaces a scan still running
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Which languages the change touches, as a JSON list for the matrix below
+  languages:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          all='["rust","javascript-typescript","actions"]'
+          case "$EVENT" in
+            pull_request)
+              files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') ;;
+            push)
+              # A new branch has no commit before it: scan everything
+              if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+                echo "list=$all" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename') ;;
+            *)
+              echo "list=$all" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          if printf '%s\n' "$files" | grep -qx '\.github/workflows/codeql\.yml'; then
+            echo "list=$all" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          list=()
+          printf '%s\n' "$files" | grep -qE '^(crates/|Cargo\.(toml|lock)$)' && list+=('"rust"')
+          printf '%s\n' "$files" | grep -qE '\.(js|mjs|cjs|ts|tsx)$' && list+=('"javascript-typescript"')
+          printf '%s\n' "$files" | grep -qE '^\.github/(workflows|actions)/' && list+=('"actions"')
+          echo "list=[$(IFS=,; echo "${list[*]}")]" >> "$GITHUB_OUTPUT"
+          echo "languages to scan: [${list[*]}]"
+
+  analyze:
+    needs: languages
+    if: needs.languages.outputs.list != '[]'
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.languages.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066  # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066  # v4.39.3
+        with:
+          # The category the default setup used, so its alerts carry on
+          category: /language:${{ matrix.language }}
