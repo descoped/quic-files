@@ -13,6 +13,10 @@ secondary-label: "How it works"
 secondary-href: "/docs/"
 ---
 
+## In the app
+
+![The QuicFiles window: a link to Trip photos.zip with its QR code, a download at 62%, and who may open it](/images/app-link.png)
+
 ## Download
 
 ### Mac
@@ -57,3 +61,16 @@ Send a link to anyone. They open it in their browser, with nothing to install, a
 ### To your own devices
 
 A home server, a NAS or a router can fetch a file too, with one command you paste in.
+
+## Check it is really them
+
+When someone connects, you both see the same six digits. Read them to each other: if they match, it is them, and
+the files go. If not, nothing is sent.
+
+![The code to compare, 479 723, with the buttons Codes Match, Send and Not the Same](/images/app-code.png)
+
+## Always at hand
+
+QuicFiles lives in your menu bar. Drop a file on it, copy the link, and see each download as it happens.
+
+![The QuicFiles menu in the menu bar: a drop area and two shared links with their progress](/images/app-menu.png)
