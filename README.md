@@ -259,6 +259,12 @@ The daemon writes `control.json` (mode 600) with its port and access key into it
 Errors come as `{"error": "…"}`. `QUICFILES_HOME` moves the daemon's folder and `QUICFILES_PORT` fixes
 its port.
 
+## Acceptable use
+
+QuicFiles is for sending files to people you know. Using it for anything illegal, above all material that shows the
+sexual abuse of children, is against the law and against everything Descoped and QuicFiles stand for. QuicFiles is
+private, not anonymous. See [Acceptable use](docs/acceptable-use.md).
+
 ## Build
 
 Needs Rust, Xcode, XcodeGen and `cloudflared` (`brew install xcodegen cloudflared`), and Docker for the
