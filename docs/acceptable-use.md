@@ -22,12 +22,13 @@ You are responsible for what you send. Send only files you have the right to sha
 QuicFiles keeps your files private, but it does not hide who you are. A sealed link goes through Cloudflare, which
 sees the sender's IP address and the recipient's, and when and how much was sent
 ([what Cloudflare still sees](sealed-link.md#what-cloudflare-still-sees)). Cloudflare's own terms forbid illegal
-content on its network.
+content on its network. A file sent directly, or to a device on your network, goes to someone on the same network,
+who sees your computer's address there.
 
 ## If you receive something illegal
 
 Do not pass it on. Report it to the police: in Norway to Kripos, elsewhere to your national police. Cloudflare also
-takes reports of abuse on its network.
+takes [reports of abuse](https://abuse.cloudflare.com/) on its network.
 
 ## No warranty
 
