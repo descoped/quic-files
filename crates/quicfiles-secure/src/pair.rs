@@ -97,26 +97,47 @@ impl Inviting {
                 addrs,
                 mut stream,
             } = joiner;
-            let code = verification_code(&self.invite.token, &self.node.id(), &peer);
+            let challenge = crate::challenge()?;
+            // A joiner gone before it heard the challenge leaves the invite waiting for the next one.
+            if wire::write(
+                &mut stream.tx,
+                &Pair::Challenge {
+                    challenge: data_encoding::HEXLOWER.encode(&challenge),
+                },
+            )
+            .await
+            .is_err()
+            {
+                continue;
+            }
+            let code = verification_code(&self.invite.token, &self.node.id(), &peer, &challenge);
             if !confirm(code, name.clone()).await {
-                wire::write(
+                if wire::write(
                     &mut stream.tx,
                     &Pair::Refused {
                         reason: "the other side did not confirm the code".into(),
                     },
                 )
-                .await?;
-                deliver(&mut stream.tx).await;
+                .await
+                .is_ok()
+                {
+                    deliver(&mut stream.tx).await;
+                }
                 continue;
             }
-            wire::write(
+            // A joiner gone before the welcome reached it leaves the invite for the next one too.
+            if wire::write(
                 &mut stream.tx,
                 &Pair::Welcome {
                     name: self.invite.name.clone(),
                     addrs: self.node.addrs(),
                 },
             )
-            .await?;
+            .await
+            .is_err()
+            {
+                continue;
+            }
             match tokio::time::timeout(Duration::from_secs(30), wire::read(&mut stream.rx)).await {
                 Ok(Ok(Pair::Done)) => {}
                 _ => bail!("the other machine did not finish pairing"),
@@ -169,10 +190,16 @@ pub async fn join(
         },
     )
     .await?;
+    let challenge = match wire::read(&mut rx).await? {
+        Pair::Challenge { challenge } => challenge,
+        Pair::Refused { reason } => bail!("the other side refused: {reason}"),
+        _ => bail!("the other machine answered out of turn"),
+    };
     on_code(verification_code(
         &invite.token,
         &invite.inviter,
         &node.id(),
+        &crate::wire::challenge(&challenge)?,
     ));
     match wire::read(&mut rx).await? {
         Pair::Welcome { name, addrs } => {

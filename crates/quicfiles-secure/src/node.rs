@@ -32,12 +32,15 @@ use crate::{
     wire::{self, Pair, Push, Request, Response},
 };
 
-/// Where a node listens. The defaults suit a router that opens ports when asked; otherwise forward a UDP
-/// port in the router to this machine, and give that port and the router's public address.
+/// Where a node listens. The defaults reach this network only: any free port, nothing opened in the router.
+/// For machines elsewhere, forward a UDP port in the router to this machine by hand, and give that port and
+/// the router's public address.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listen {
     pub port: Option<u16>,
     pub public: Option<SocketAddr>,
+    /// On this machine's loopback address only, out of the network's reach: for tests.
+    pub loopback: bool,
 }
 
 /// One side of a connection, past its first message.
@@ -84,7 +87,11 @@ struct Shared {
 
 pub struct Node {
     ep: Endpoint,
+    /// As found when the node opened: its scope holds for the node's life, its addresses until the next
+    /// look.
     reach: net::Reach,
+    /// The address the owner forwarded by hand, if any.
+    public: Option<SocketAddr>,
     shared: Arc<Shared>,
     accepting: JoinHandle<()>,
 }
@@ -102,7 +109,7 @@ impl Node {
         secret: SecretKey,
         listen: &Listen,
     ) -> Result<(Arc<Node>, UnboundedReceiver<IncomingPush>)> {
-        let ep = net::endpoint(secret, listen.port).await?;
+        let ep = net::endpoint(secret, listen.port, listen.loopback).await?;
         let reach = net::reach(&ep, listen.public)?;
         let (pushes, inbox) = unbounded_channel();
         let shared = Arc::new(Shared {
@@ -116,6 +123,7 @@ impl Node {
             Arc::new(Node {
                 ep,
                 reach,
+                public: listen.public,
                 shared,
                 accepting,
             }),
@@ -138,9 +146,13 @@ impl Node {
         &self.ep
     }
 
-    /// Where this node can be reached, best first.
+    /// Where this node can be reached now, best first. Looked up again each time: the machine may have
+    /// moved to another network since the node opened, and a transfer key or invite with the old address
+    /// would lead nowhere. Should none be found, the addresses found when it opened.
     pub fn addrs(&self) -> Vec<SocketAddr> {
-        self.reach.addrs.clone()
+        net::reach(&self.ep, self.public)
+            .map(|now| now.addrs)
+            .unwrap_or_else(|_| self.reach.addrs.clone())
     }
 
     /// Whether someone on another network can reach this node: only when the owner forwarded a port by

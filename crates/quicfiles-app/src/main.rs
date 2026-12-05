@@ -21,8 +21,8 @@ use std::{
 use anyhow::{Context, Result};
 use quicfiles_client::Client;
 use quicfiles_core::api::{
-    ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole, PairingState,
-    ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
+    ChangeShare, ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole,
+    PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -66,12 +66,14 @@ fn main() -> Result<()> {
     wire(&ui, &app);
     rt.spawn(follow(app.clone()));
     ui.run()?;
-    // Closing the window stops the service too, unless links are running or files are on their way: those
-    // go on, and the window finds them again when it opens.
+    // Closing the window stops the service too, unless links are running, files are on their way or an
+    // invite waits: those go on, and the window finds them again when it opens.
     if let Some(client) = app.client() {
         let busy = {
             let d = app.data.lock().expect("data lock");
-            !d.shares.is_empty() || d.transfers.values().any(|t| !t.state.is_finished())
+            !d.shares.is_empty()
+                || d.transfers.values().any(|t| !t.state.is_finished())
+                || d.pairings.values().any(|p| !p.state.is_finished())
         };
         if !busy {
             let _ = rt.block_on(async {
@@ -520,7 +522,17 @@ fn link_row(s: &ShareInfo) -> LinkRow {
         curl: s.curl.clone().unwrap_or_default().into(),
         curl_windows: s.curl_windows.clone().unwrap_or_default().into(),
         sealed: s.sealed,
+        sha256: s.sha256.clone().into(),
         detail: detail.into(),
+    }
+}
+
+/// The Send page's busy state, cleared when this is dropped.
+struct Busy(slint::Weak<AppWindow>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let _ = self.0.upgrade_in_event_loop(|ui| ui.set_busy(false));
     }
 }
 
@@ -572,10 +584,12 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         let Some(ui) = weak.upgrade() else { return };
         let path = PathBuf::from(ui.get_send_path().as_str());
         ui.set_busy(true);
+        // Clears busy however the work ends, and when it never runs (no service yet).
+        let busy = Busy(weak.clone());
         let weak = weak.clone();
         let done = move |page: Option<i32>| {
+            drop(busy);
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                ui.set_busy(false);
                 if let Some(page) = page {
                     ui.set_send_path(SharedString::new());
                     ui.set_link_passphrase(SharedString::new());
@@ -726,6 +740,24 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_stop_link(move |id| {
         let id = id.to_string();
         this.act(move |c| async move { c.stop(&id).await });
+    });
+    let this = app.clone();
+    ui.on_more_downloads(move |id| {
+        let id = id.to_string();
+        let more = ChangeShare {
+            add_downloads: 1,
+            extend_secs: 0,
+        };
+        this.act(move |c| async move { c.change(&id, &more).await.map(drop) });
+    });
+    let this = app.clone();
+    ui.on_more_time(move |id| {
+        let id = id.to_string();
+        let more = ChangeShare {
+            add_downloads: 0,
+            extend_secs: 86_400,
+        };
+        this.act(move |c| async move { c.change(&id, &more).await.map(drop) });
     });
 
     let (weak, this) = (ui.as_weak(), app.clone());

@@ -70,13 +70,25 @@ pub async fn receive<F: Future<Output = bool>>(
         },
     )
     .await?;
-    let _ = events.send(ReceiveEvent::Code {
-        code: verification_code(&transfer_key.token, &transfer_key.sender, &ep.id()),
-    });
 
-    let manifest = match wire::read(&mut rx).await? {
+    // A sender that does not know this machine asks its owner to confirm the code, and sends the challenge
+    // it is made with; one that trusts it (a contact of the sender's) offers at once.
+    let mut answer = wire::read(&mut rx).await?;
+    if let Response::Challenge { challenge } = &answer {
+        let _ = events.send(ReceiveEvent::Code {
+            code: verification_code(
+                &transfer_key.token,
+                &transfer_key.sender,
+                &ep.id(),
+                &crate::wire::challenge(challenge)?,
+            ),
+        });
+        answer = wire::read(&mut rx).await?;
+    }
+    let manifest = match answer {
         Response::Offer { manifest } => manifest,
         Response::Refused { reason } => bail!("the sender refused: {reason}"),
+        Response::Challenge { .. } => bail!("the sender asked twice"),
         Response::Data { .. } => bail!("the sender sent data before an offer"),
     };
     manifest.check()?;
@@ -164,6 +176,8 @@ async fn fetch(
         dest.to_owned()
     };
     check_space(manifest, &root, dest)?;
+    // Where the first file ended up: its own name, or "name (2)" beside another file of that name.
+    let mut first: Option<PathBuf> = None;
     for (index, entry) in manifest.files.iter().enumerate() {
         let target = entry
             .path
@@ -174,6 +188,7 @@ async fn fetch(
         }
         // Already here and whole, from an earlier try: nothing to fetch.
         if target.exists() && hash_of(&target).await? == entry.hash {
+            first.get_or_insert(target);
             let _ = events.send(ReceiveEvent::Verified { index });
             continue;
         }
@@ -227,16 +242,16 @@ async fn fetch(
         }
         let place = free_name(&target);
         tokio::fs::rename(&part, &place).await?;
+        first.get_or_insert(place);
         let _ = events.send(ReceiveEvent::Verified { index });
     }
     wire::write(tx, &Request::Done).await?;
     let _ = tx.finish();
     let _ = tokio::time::timeout(Duration::from_secs(5), rx.read_to_end(1024)).await;
     stream.conn.close(0u32.into(), b"done");
-    Ok(if manifest.folder {
-        root
-    } else {
-        root.join(&manifest.files[0].path)
+    Ok(match first {
+        Some(file) if !manifest.folder => file,
+        _ => root,
     })
 }
 

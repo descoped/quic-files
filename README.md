@@ -43,9 +43,11 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   bar icon; notifications when a download starts and finishes. Quitting while files are shared asks
   whether to keep sharing: shares run on in the daemon, and the app shows them again when it opens.
 - **QuicFiles for Windows and Linux** (`crates/quicfiles-app`, Rust and Slint) is the same app for the
-  other two systems: send (directly or as a link), receive, transfers, contacts, links and settings. It
-  starts `quicfilesd` from beside itself, and stops it when its window closes unless links are running or
-  files are on their way.
+  other two systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the
+  checksum, one more download and one more day) and settings. It starts `quicfilesd` from beside itself,
+  and stops it when its window closes unless links are running, files are on their way or an invite waits.
+  Not there yet: email access for a link, choosing some files of a folder (a folder goes whole), and
+  renaming a contact; the command line has the first (`--allow`).
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
@@ -142,8 +144,9 @@ quicfiles secure receive qf1-… --to ~/Downloads     # the recipient runs this
   (Keychain, Windows Credential Manager, Secret Service), so contacts know it; the command line uses new
   keys for each transfer, so two of its transfers cannot be linked.
 - **A code you read to each other.** When someone connects with the transfer key, both sides show a six-digit
-  code made from the secret and both machines' keys. You send only if the recipient reads you the same code,
-  so a transfer key that leaked is no use to whoever has it.
+  code made from the secret, both machines' keys and a challenge the sender draws once the other side has
+  connected. You send only if the recipient reads you the same code, so a transfer key that leaked is no use
+  to whoever has it: a stranger shows a different code, and cannot work out a matching one in advance.
 - **Contacts: pair once, then no transfer keys.** One side makes an invite (`qf1p-…`), the other joins with it,
   and both compare a code, once. After that each knows the other's key: files go to a contact without a
   transfer key or a code (it is offered, and its owner takes it or not), the contact the files are for is let in

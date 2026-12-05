@@ -34,25 +34,58 @@ pub use send::{PushTo, SendEvent, Sender};
 pub use transfer_key::TransferKey;
 
 /// Identifies the protocol of a transfer with a transfer key; a different version is refused.
-pub const ALPN: &[u8] = b"quicfiles/secure/1";
+pub const ALPN: &[u8] = b"quicfiles/secure/2";
 /// Pairing two machines as contacts.
-pub const ALPN_PAIR: &[u8] = b"quicfiles/pair/1";
+pub const ALPN_PAIR: &[u8] = b"quicfiles/pair/2";
 /// A contact pushing files.
 pub const ALPN_PUSH: &[u8] = b"quicfiles/push/1";
 
 /// The six-digit code both sides show, to be read to each other over the phone or in person. It depends on
-/// the transfer key's secret and on both machines' keys, so a stranger who got hold of the transfer key and connected
-/// first would show the sender a different code.
+/// the transfer key's secret, on both machines' keys, and on a challenge the sender draws once the other
+/// side has connected. So a stranger who got hold of the transfer key and connected first shows the sender
+/// a different code, and cannot pick a key in advance that would show the same one: its key is fixed by
+/// the connection before the challenge exists.
 pub fn verification_code(
     token: &[u8; 16],
     sender: &iroh::EndpointId,
     receiver: &iroh::EndpointId,
+    challenge: &[u8; 16],
 ) -> String {
-    let mut hasher = blake3::Hasher::new_derive_key("quicfiles secure 1 verification code");
+    let mut hasher = blake3::Hasher::new_derive_key("quicfiles secure 2 verification code");
     hasher.update(token);
     hasher.update(sender.as_bytes());
     hasher.update(receiver.as_bytes());
+    hasher.update(challenge);
     let bytes = hasher.finalize();
     let n = u32::from_le_bytes(bytes.as_bytes()[..4].try_into().expect("4 bytes")) % 1_000_000;
     format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
+/// A fresh challenge for [`verification_code`], drawn by the side that confirms the code.
+pub(crate) fn challenge() -> anyhow::Result<[u8; 16]> {
+    let mut challenge = [0u8; 16];
+    getrandom::fill(&mut challenge).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
+    Ok(challenge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_code_depends_on_the_challenge() {
+        let (a, b) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let token = [7u8; 16];
+        assert_eq!(
+            verification_code(&token, &a, &b, &[1; 16]),
+            verification_code(&token, &a, &b, &[1; 16])
+        );
+        assert_ne!(
+            verification_code(&token, &a, &b, &[1; 16]),
+            verification_code(&token, &a, &b, &[2; 16])
+        );
+    }
 }

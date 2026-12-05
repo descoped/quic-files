@@ -39,14 +39,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let ask = UserDefaults.standard.object(forKey: AppSettings.askOnQuit) as? Bool ?? true
-        guard !Self.quitDecided, !isTesting, ask, !store.shares.isEmpty else {
+        let question = QuitQuestion(
+            links: store.shares.count,
+            transfers: store.direct.active.count,
+            pairings: store.direct.pairings.filter { !$0.state.isFinished }.count
+        )
+        guard !Self.quitDecided, !isTesting, ask, let question else {
             return .terminateNow
         }
-        let count = store.shares.count
         let alert = NSAlert()
-        alert.messageText = count == 1 ? "Keep sharing after you quit?" : "Keep sharing \(count) items after you quit?"
-        alert.informativeText = "The links keep working while QuicFiles is closed, and the app shows them again "
-            + "when you open it. Stopping makes every link stop working at once."
+        alert.messageText = question.title
+        alert.informativeText = question.text
         alert.addButton(withTitle: "Keep Sharing")
         alert.addButton(withTitle: "Stop Sharing").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
@@ -120,5 +123,35 @@ nonisolated enum OldSettings {
         merged[adoptedKey] = true
         defaults.setPersistentDomain(merged, forName: domain)
         defaults.removePersistentDomain(forName: oldDomain)
+    }
+}
+
+/// What quitting asks when something runs through the service: links, direct transfers, invites. Stop
+/// Sharing stops the service, which ends all of them, so the question names each.
+nonisolated struct QuitQuestion: Equatable {
+    let title: String
+    let text: String
+
+    init?(links: Int, transfers: Int, pairings: Int) {
+        guard links + transfers + pairings > 0 else {
+            return nil
+        }
+        title = links + transfers + pairings == 1
+            ? "Keep sharing after you quit?"
+            : "Keep sharing \(links + transfers + pairings) items after you quit?"
+        var ends: [String] = []
+        if links > 0 {
+            ends.append(links == 1 ? "the link stops working" : "every link stops working")
+        }
+        if transfers > 0 {
+            ends.append(transfers == 1 ? "the direct transfer under way ends" : "the \(transfers) direct transfers under way end")
+        }
+        if pairings > 0 {
+            ends.append(pairings == 1 ? "the invite waiting stops working" : "the \(pairings) invites waiting stop working")
+        }
+        let last = ends.removeLast()
+        let list = ends.isEmpty ? last : ends.joined(separator: ", ") + " and " + last
+        text = "They go on while QuicFiles is closed, and the app shows them again when you open it. "
+            + "If you stop sharing, \(list) at once."
     }
 }
