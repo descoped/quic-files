@@ -222,6 +222,15 @@ pub enum PairingState {
     Cancelled,
 }
 
+impl PairingState {
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            PairingState::Done | PairingState::Failed | PairingState::Cancelled
+        )
+    }
+}
+
 /// Two machines becoming contacts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairingInfo {
