@@ -1021,14 +1021,18 @@ fn downloads() -> PathBuf {
     dir
 }
 
-/// `XDG_DOWNLOAD_DIR` from the desktop's `user-dirs.dirs`: `"$HOME/…"` or an absolute path.
+/// `XDG_DOWNLOAD_DIR` from the desktop's `user-dirs.dirs`: `"$HOME/…"` (or `"${HOME}/…"`) or an absolute
+/// path.
 fn xdg_download_dir(dirs: &str, home: &std::path::Path) -> Option<PathBuf> {
     let value = dirs
         .lines()
         .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?
         .trim()
         .trim_matches('"');
-    let dir = match value.strip_prefix("$HOME") {
+    let dir = match value
+        .strip_prefix("$HOME")
+        .or_else(|| value.strip_prefix("${HOME}"))
+    {
         Some(rest) => home.join(rest.trim_start_matches('/')),
         None if value.starts_with('/') => PathBuf::from(value),
         None => return None,
@@ -1075,6 +1079,10 @@ mod tests {
         assert_eq!(
             xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/in\"", home),
             Some(PathBuf::from("/data/in"))
+        );
+        assert_eq!(
+            xdg_download_dir("XDG_DOWNLOAD_DIR=\"${HOME}/In\"", home),
+            Some(home.join("In"))
         );
         assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
         assert_eq!(

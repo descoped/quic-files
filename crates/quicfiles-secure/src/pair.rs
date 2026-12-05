@@ -98,23 +98,31 @@ impl Inviting {
                 mut stream,
             } = joiner;
             let challenge = crate::challenge()?;
-            wire::write(
+            // A joiner gone before it heard the challenge leaves the invite waiting for the next one.
+            if wire::write(
                 &mut stream.tx,
                 &Pair::Challenge {
                     challenge: data_encoding::HEXLOWER.encode(&challenge),
                 },
             )
-            .await?;
+            .await
+            .is_err()
+            {
+                continue;
+            }
             let code = verification_code(&self.invite.token, &self.node.id(), &peer, &challenge);
             if !confirm(code, name.clone()).await {
-                wire::write(
+                if wire::write(
                     &mut stream.tx,
                     &Pair::Refused {
                         reason: "the other side did not confirm the code".into(),
                     },
                 )
-                .await?;
-                deliver(&mut stream.tx).await;
+                .await
+                .is_ok()
+                {
+                    deliver(&mut stream.tx).await;
+                }
                 continue;
             }
             wire::write(
