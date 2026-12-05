@@ -16,7 +16,12 @@ name: Release
 # Run by hand (Actions > Release > Run workflow) it is a dry run: it builds and signs, sends to Apple
 # only when asked, and publishes nothing; what it built is kept as the run's artifacts.
 #
-# The secrets it needs, and how to make them once, are in the README ("Releasing").
+# Repository secrets it needs:
+#   DEVELOPER_ID_P12_BASE64    the "Developer ID Application" certificate with its private key, a .p12 in base64
+#   DEVELOPER_ID_P12_PASSWORD  that .p12's password
+#   ASC_KEY_ID, ASC_ISSUER_ID  the App Store Connect API key that notarises: its id and its issuer
+#   ASC_PRIVATE_KEY            that key's .p8 file, whole
+#   SPARKLE_PRIVATE_KEY        the update key's private half, as Sparkle's `generate_keys -x` writes it
 on:
   push:
     tags: ['v*']

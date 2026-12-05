@@ -304,8 +304,8 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   shared, sent, received or paired. The workflow runs `macos-app/scripts/release.sh`, the same script as
   `just app-release`.
 - **Windows and Linux** get archives with the app, the service and the command line: Windows x64 (built on
-  Windows with MSVC, the C runtime linked in; it also runs on Windows on Arm), Linux x86_64 and Linux arm64. No installer and no update check yet; links also need
-  `cloudflared` on the PATH.
+  Windows with MSVC, the C runtime linked in; it also runs on Windows on Arm), Linux x86_64 and Linux arm64.
+  No installer and no update check yet; links also need `cloudflared` on the PATH.
 
 Each release:
 
@@ -321,32 +321,4 @@ Each release:
 The feed and the downloads are read from GitHub without signing in, so the repository must be public before
 the first release.
 
-The workflow needs these repository secrets, set once (`gh secret set <name> --repo descoped/quic-files`
-reads the value from standard input, so it never lands in the shell's history):
-
-| Secret | What |
-|---|---|
-| `DEVELOPER_ID_P12_BASE64` | The "Developer ID Application" certificate with its private key, as a .p12, in base64 |
-| `DEVELOPER_ID_P12_PASSWORD` | The .p12's password |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID` | The team's App Store Connect API key for notarisation: its id and its issuer |
-| `ASC_PRIVATE_KEY` | That key's .p8 file, whole |
-| `SPARKLE_PRIVATE_KEY` | The update key's private half |
-
-```sh
-# Developer ID: in Keychain Access, My Certificates, export "Developer ID Application: …" (the certificate
-# with its key, nothing else) as DeveloperID.p12 with a password. Then:
-base64 -i DeveloperID.p12 | gh secret set DEVELOPER_ID_P12_BASE64 --repo descoped/quic-files
-gh secret set DEVELOPER_ID_P12_PASSWORD --repo descoped/quic-files    # type the password
-# Notarisation: the .p8 from App Store Connect (Users and Access > Integrations), a Developer key or higher.
-gh secret set ASC_PRIVATE_KEY --repo descoped/quic-files < AuthKey_<id>.p8
-gh secret set ASC_KEY_ID --repo descoped/quic-files                   # type the key id
-gh secret set ASC_ISSUER_ID --repo descoped/quic-files                # type the issuer id
-# The update key, from the keychain (macOS asks to allow it). Then remove the exported copy.
-macos-app/build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys -x sparkle.key
-gh secret set SPARKLE_PRIVATE_KEY --repo descoped/quic-files < sparkle.key && rm -P sparkle.key
-rm -P DeveloperID.p12
-```
-
-The release can still be made on a Mac instead: `just app-release`, then `just app-publish`. It needs the
-"Developer ID Application" certificate, the team's notary credential in the keychain (`dedupd-notary`, or the
-name in `QUICFILES_NOTARY_PROFILE`), the update key's private half in the keychain, and `gh` signed in.
+The release can still be made on a Mac instead: `just app-release`, then `just app-publish`.
