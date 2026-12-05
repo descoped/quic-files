@@ -92,8 +92,9 @@ jobs:
         with:
           path: site/out
 
+  # Only main is published, even when the workflow is started by hand on another branch
   deploy:
-    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    if: github.event_name != 'pull_request' && github.event_name != 'release' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:

@@ -7,8 +7,8 @@ eyebrow: "QuicFiles · macOS, Windows and Linux · MIT License"
 headline: "Send files with nobody reading along"
 subline: >-
   Straight to another QuicFiles on your network, end to end encrypted with nobody in between. Or to anyone, anywhere,
-  through a sealed link that stops working after the download. No account, and QuicFiles never opens a port in your
-  router.
+  through a sealed link that stops working after its last allowed download or at its expiry. No account, and
+  QuicFiles never opens a port in your router.
 primary-label: "Download"
 primary-href: "/docs/install/"
 secondary-label: "How it works"
@@ -129,7 +129,8 @@ on your yes.
 
 ## What it is not
 
-- Not cloud storage: nothing is kept anywhere but on your machine, and a link ends after its download.
+- Not cloud storage: nothing is kept anywhere but on your machine, and a link ends after its last allowed download
+  or at its expiry.
 - Not a way into your network: it opens no port, and nothing outside your network can reach the direct port.
 - Not hidden from your network's operator: on a managed computer, its own software can still see what you send.
 
