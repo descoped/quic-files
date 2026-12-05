@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { Fragment } from 'react'
 import { notFound } from 'next/navigation'
 import { getCMSContent, resolveSeoContent, SeoJsonLd } from '@krantho/ui-react/server'
 import { collections } from '../krantho.collections'
@@ -133,7 +134,16 @@ export default async function Home(): Promise<React.ReactElement> {
       <section className="row hero">
         <div className="row-part">
           <p className="eyebrow">{f.eyebrow}</p>
-          <h1>{f.headline}</h1>
+          {/* Each sentence kept whole: the headline wraps between sentences, never inside one */}
+          <h1>
+            {(f.headline ?? '').split(/(?<=\.)\s+/).map((sentence, i) => (
+              // The space goes between the sentences: inside one, at the start of a line, it would be dropped
+              <Fragment key={sentence}>
+                {i > 0 && ' '}
+                <span className="sentence">{sentence}</span>
+              </Fragment>
+            ))}
+          </h1>
           <p className="subline">{f.subline}</p>
           <p className="actions">
             <Link className="button primary" href={f['primary-href']}>

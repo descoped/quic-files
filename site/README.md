@@ -20,7 +20,7 @@ is published, so the download buttons lead to the new files.
 
 | Address | From |
 |---|---|
-| `/` | `content/landing/home.md`: the hero is its front matter, and each `##` section of the body is a row of the page, in the order the collection's section contract gives (`krantho.collections.ts`). A section's text stands beside its code blocks; the `###` headings of a section are its columns; "What it is for" and "What it is not" share a row |
+| `/` | `content/landing/home.md`: the hero is its front matter, and each `##` section of the body is a row of the page, in the order the collection's section contract gives (`krantho.collections.ts`). The `###` headings of a section are its columns. The page says what QuicFiles is for and leaves the rest to the documentation |
 | `/docs/` | `../docs/README.md` |
 | `/docs/<name>/` | `../docs/<name>.md` |
 

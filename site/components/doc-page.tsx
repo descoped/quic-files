@@ -13,7 +13,7 @@ const linkImage = {
   url: '/opengraph-image.png',
   width: 1200,
   height: 630,
-  alt: 'The QuicFiles app icon, a paper plane with a link, beside the name QuicFiles and the words "Send files with nobody reading along"',
+  alt: 'The QuicFiles app icon, a paper plane with a link, beside the name QuicFiles and the words "Share files. No accounts. No tracking."',
 }
 
 /** A docs page's title, description and canonical address */

@@ -70,6 +70,8 @@ the private ranges is dropped unanswered, before the handshake, so the port does
 - 100.64/10, as used by company VPNs and Tailscale;
 - IPv6 unique-local and link-local.
 
+On a Mac, QuicFiles needs the local network allowed ([Install](install.md#allow-the-local-network)).
+
 It works at home, in an office, and across a company VPN. For someone elsewhere, use [the sealed link](sealed-link.md):
 without a server in between, two machines on different networks can only meet through an open port, and QuicFiles
 opens none.

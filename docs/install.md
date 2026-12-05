@@ -19,6 +19,14 @@ by Apple, so it opens without a warning. It carries everything it needs inside i
 The app updates itself: once a day it looks for a new release, and asks before installing one. Turn the check off,
 or check now, in Settings ▸ General.
 
+### Allow the local network
+
+The first time QuicFiles reaches another machine on your network, macOS asks whether it may find and connect to
+devices on your local network. Choose **Allow**: direct transfers and curl on your network need it. Links do not.
+
+If you chose otherwise, or a direct transfer never reaches the other machine, turn it on in **System Settings ▸
+Privacy & Security ▸ Local Network**, where QuicFiles has a switch of its own, and quit and reopen QuicFiles.
+
 ## Windows and Linux
 
 <p class="download"><a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#windows-x64">Windows x64</a> <a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">Linux x86_64</a> <a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">Linux arm64</a><br><span class="download-note">The Windows build also runs on Windows on Arm</span></p>

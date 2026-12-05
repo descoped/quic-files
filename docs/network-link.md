@@ -26,6 +26,9 @@ curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin.quicfiles-4f2a' 'htt
   there, so after a break, run the same command again: `-C -` goes on from where it stopped, and never onto an older
   file that has the same name. `-f` keeps an error page from being saved as the file.
 
+On a Mac, the device can reach this machine only with the local network allowed for QuicFiles
+([Install](install.md#allow-the-local-network)).
+
 ## On Windows
 
 Copy the Windows form (**Copy for Windows**). It runs `curl.exe`, as `curl` in Windows PowerShell is its own
