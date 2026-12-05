@@ -162,13 +162,28 @@ fn zip_folder(dir: &Path, top: &str, chosen: &Chosen, out: &File) -> Result<usiz
         if kind.is_dir() {
             zip.add_directory(name, SimpleFileOptions::default())?;
         } else if kind.is_file() && entry.file_name() != ".DS_Store" {
-            let size = entry.metadata()?.len();
+            // The entry itself, not what a link points at: the walk does not follow links.
+            let seen = entry.metadata()?;
+            let size = seen.len();
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .large_file(size >= u32::MAX as u64);
-            zip.start_file(name, options)?;
             let mut file = File::open(entry.path())
                 .with_context(|| format!("cannot read {}", entry.path().display()))?;
+            // A file swapped for a link after the walk saw it would be opened through the link, and a
+            // file from outside the folder would go into the zip: only the file the walk saw is read.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let opened = file.metadata()?;
+                if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+                    anyhow::bail!(
+                        "{} changed while the folder was zipped, so nothing is shared",
+                        entry.path().display()
+                    );
+                }
+            }
+            zip.start_file(name, options)?;
             std::io::copy(&mut file, &mut zip)?;
             files += 1;
         }
