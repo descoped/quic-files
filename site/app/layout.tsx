@@ -92,7 +92,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <div className="site-footer-inner">
             <span>
               A <a href="https://descoped.io/">Descoped</a> product · © 2026 ·{' '}
-              <a href="https://github.com/descoped/quic-files/blob/main/LICENSE">MIT License</a>
+              <a href="https://github.com/descoped/quic-files/blob/main/LICENSE">MIT License</a> ·{' '}
+              <Link href="/docs/acceptable-use/">Acceptable use</Link>
             </span>
             <span>
               Built with <a href="https://krantho.com">Krantho</a>
