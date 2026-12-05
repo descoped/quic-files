@@ -31,6 +31,16 @@
 #   - gh, signed in, to ask GitHub for the latest release;
 #   - Rust, XcodeGen and `brew install cloudflared`.
 #
+# On a build machine without those keychain items (the release workflow, .github/workflows/release.yml),
+# these take their place:
+#   QUICFILES_NOTARY_KEY, QUICFILES_NOTARY_KEY_ID, QUICFILES_NOTARY_ISSUER
+#                   the App Store Connect API key (.p8 file), its id and its issuer, for notarytool;
+#   SPARKLE_KEY_FILE
+#                   a file holding the update key's private half, as `generate_keys -x` writes it;
+#   QUICFILES_RELEASE_TAG
+#                   the tag the release is made for (v<version>), pushed already: it must name this commit,
+#                   where a local release refuses a tag that exists.
+#
 # Usage: release.sh [--skip-notary | --check]
 #   --skip-notary   stop short of Apple: the image is signed but not notarised, and is named so that nobody
 #                   ships it. The version check only warns, and no feed is written.
@@ -43,6 +53,9 @@ set -eu
 app_dir=$(cd "$(dirname "$0")/.." && pwd)
 identity="Developer ID Application"
 profile=${QUICFILES_NOTARY_PROFILE:-dedupd-notary}
+notary_key=${QUICFILES_NOTARY_KEY:-}
+sparkle_key=${SPARKLE_KEY_FILE:-}
+release_tag=${QUICFILES_RELEASE_TAG:-}
 notarise=yes
 check_only=no
 case "${1:-}" in
@@ -67,6 +80,26 @@ fail() {
 
 step() {
   printf '\n== %s\n' "$*"
+}
+
+# notarytool with the team's credential: the API key when one is given, else the keychain profile.
+notarytool() {
+  if [ -n "$notary_key" ]; then
+    xcrun notarytool "$@" --key "$notary_key" --key-id "${QUICFILES_NOTARY_KEY_ID:?}" \
+      --issuer "${QUICFILES_NOTARY_ISSUER:?}"
+  else
+    xcrun notarytool "$@" --keychain-profile "$profile"
+  fi
+}
+
+# The public half of the update key that signs this release: from the key file when one is given, else
+# from the keychain.
+sparkle_public_key() {
+  if [ -n "$sparkle_key" ]; then
+    swift "$app_dir/scripts/sparkle-public-key.swift" "$sparkle_key"
+  else
+    "$sparkle/generate_keys" -p
+  fi
 }
 
 # A refusal of a real release; for a package that is only checked, a warning. With --check every refusal
@@ -110,7 +143,12 @@ else
   latest=""
   refuse "GitHub did not say which release is the latest (is gh signed in?)."
 fi
-if git rev-parse -q --verify "refs/tags/v$version" >/dev/null ||
+if [ -n "$release_tag" ]; then
+  # The workflow builds a tag that was pushed: it must be this version's, and name this commit.
+  [ "$release_tag" = "v$version" ] || refuse "the tag $release_tag is not v$version, the version in Cargo.toml."
+  [ "$(git rev-parse "$release_tag^{commit}" 2>/dev/null)" = "$(git rev-parse HEAD)" ] ||
+    refuse "the tag $release_tag does not name the commit being built."
+elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null ||
   git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
   refuse "the tag v$version exists already."
 fi
@@ -135,11 +173,11 @@ feed=yes
 if [ -z "$public_key" ]; then
   refuse "SPARKLE_PUBLIC_KEY is empty in Developer.xcconfig: a release without it could never be updated. Make the key with $sparkle/generate_keys and put the public key printed there."
   feed=no
-elif [ "$("$sparkle/generate_keys" -p 2>/dev/null)" != "$public_key" ]; then
-  refuse "the update key in the keychain is not the one the app carries (SPARKLE_PUBLIC_KEY)."
+elif [ "$(sparkle_public_key 2>/dev/null)" != "$public_key" ]; then
+  refuse "the update key ${sparkle_key:+in SPARKLE_KEY_FILE }${sparkle_key:-in the keychain} is not the one the app carries (SPARKLE_PUBLIC_KEY)."
   feed=no
 else
-  echo "The app carries the update key, and its private half is in the keychain."
+  echo "The app carries the update key, and its private half is ${sparkle_key:+in SPARKLE_KEY_FILE}${sparkle_key:-in the keychain}."
 fi
 if [ "$check_only" = yes ]; then
   [ "$refused" = no ] || fail "the last version check refused $version for the reasons above."
@@ -153,8 +191,11 @@ fi
 # Everything this needs is checked before the long build starts.
 security find-identity -v -p codesigning | grep -q "\"$identity:" ||
   fail "no \"$identity\" certificate with a private key in the keychain."
-if [ "$notarise" = yes ]; then
-  xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1 ||
+if [ "$notarise" = yes ] && [ -n "$notary_key" ]; then
+  notarytool history >/dev/null 2>&1 ||
+    fail "Apple did not take the API key in QUICFILES_NOTARY_KEY (with its key id and issuer)."
+elif [ "$notarise" = yes ]; then
+  notarytool history >/dev/null 2>&1 ||
     fail "no usable notary credential named \"$profile\" in the keychain. Store one with
        xcrun notarytool store-credentials $profile --key <AuthKey.p8> --key-id <key id> --issuer <issuer id>
        or run this with --skip-notary to stop short of Apple."
@@ -178,11 +219,11 @@ check_signature() {
 # Send a file to Apple, wait for the answer, and stop with Apple's own log when it is not "Accepted".
 notarise() {
   log="$out/notary-$(basename "$1").log"
-  xcrun notarytool submit "$1" --keychain-profile "$profile" --wait 2>&1 | tee "$log"
+  notarytool submit "$1" --wait 2>&1 | tee "$log"
   if ! grep -q "status: Accepted" "$log"; then
     id=$(sed -n 's/^ *id: //p' "$log" | head -1)
     if [ -n "$id" ]; then
-      xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || true
+      notarytool log "$id" >&2 || true
     fi
     fail "Apple did not accept $(basename "$1")."
   fi
@@ -286,9 +327,14 @@ if [ "$feed" = yes ]; then
   fi
   cp "$dmg" "$feed_dir/"
   [ -s "$notes" ] && cp "$notes" "$feed_dir/$(basename "$dmg" .dmg).md"
-  "$sparkle/generate_appcast" --download-url-prefix "https://github.com/$repo/releases/download/v$version/" \
+  if [ -n "$sparkle_key" ]; then
+    set -- --ed-key-file "$sparkle_key"
+  else
+    set --
+  fi
+  "$sparkle/generate_appcast" "$@" --download-url-prefix "https://github.com/$repo/releases/download/v$version/" \
     --maximum-deltas 0 --embed-release-notes "$feed_dir"
-  "$sparkle/sign_update" --verify "$feed_dir/appcast.xml"
+  "$sparkle/sign_update" "$@" --verify "$feed_dir/appcast.xml"
   grep -q "<sparkle:version>$version</sparkle:version>" "$feed_dir/appcast.xml" ||
     fail "the feed has no entry for $version."
   grep -q "url=\"https://github.com/$repo/releases/download/v$version/$dmg_name\"" "$feed_dir/appcast.xml" ||

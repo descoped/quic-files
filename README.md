@@ -275,13 +275,15 @@ just app-package  # a release signed with Developer ID, in a disk image, not sen
 just app-release-check  # is the version ready to be released? Builds nothing
 just app-release  # the signed, notarised disk image and the signed update feed, in macos-app/build/release
 just app-publish  # tag v<version> and make the GitHub release with the image and the feed
+just release-tag  # the last version check, then tag v<version> and push it: the release workflow builds it
 just desktop-build  # the Windows and Linux app, with the daemon and command line, in dist/ (Docker)
 just desktop-run    # the Windows and Linux app, run here against a daemon of its own
 ```
 
-The Windows build is cross-compiled with mingw-w64 and has not been run on Windows yet; the Linux build was
-run under a virtual display in Docker, paired with a second daemon and sent to and from it. Neither is packaged as an installer: put the three programs in one
-folder, with `cloudflared` on the PATH for links.
+`just desktop-build` cross-compiles the Windows build with mingw-w64; the release workflow builds it on Windows
+itself. Neither has been run on Windows yet; the Linux build was run under a virtual display in Docker, paired
+with a second daemon and sent to and from it. Neither is packaged as an installer: put the three programs in
+one folder, with `cloudflared` on the PATH for links.
 
 A new link can take up to a minute before it opens: DNS servers learn the name of a new tunnel slowly, and
 one asked too early remembers "no such site" for a minute.
@@ -289,25 +291,34 @@ one asked too early remembers "no such site" for a minute.
 The app's Xcode project is generated from `macos-app/project.yml`; change that file, not the project. The
 icon is drawn by `macos-app/scripts/make-icon.swift`.
 
-### Releasing the Mac app
+### Releasing
 
-The app ships outside the App Store, as a disk image signed with the team's Developer ID and notarised by
-Apple, so that it opens on any Mac without a warning. Installed copies update themselves with
-[Sparkle](https://sparkle-project.org): once a day they read `appcast.xml` from the latest GitHub release,
-offer a new version, and install it on the owner's yes. The feed and every update are signed with the team's
-update key (its public half is `SPARKLE_PUBLIC_KEY` in `macos-app/Developer.xcconfig`). After an update the
-sharing service still running is the old one; the app replaces it with its own when nothing is shared, sent,
-received or paired.
+A release is built on GitHub's machines by `.github/workflows/release.yml`, from a pushed tag `v<version>`:
+
+- **The Mac app** ships outside the App Store, as a disk image signed with the team's Developer ID and
+  notarised by Apple, so that it opens on any Mac without a warning. Installed copies update themselves with
+  [Sparkle](https://sparkle-project.org): once a day they read `appcast.xml` from the latest published GitHub
+  release, offer a new version, and install it on the owner's yes. The feed and every update are signed with
+  the team's update key (its public half is `SPARKLE_PUBLIC_KEY` in `macos-app/Developer.xcconfig`). After an
+  update the sharing service still running is the old one; the app replaces it with its own when nothing is
+  shared, sent, received or paired. The workflow runs `macos-app/scripts/release.sh`, the same script as
+  `just app-release`.
+- **Windows and Linux** get archives with the app, the service and the command line: Windows x64 (built on
+  Windows with MSVC, the C runtime linked in; it also runs on Windows on Arm), Linux x86_64 and Linux arm64.
+  No installer and no update check yet; links also need `cloudflared` on the PATH.
 
 Each release:
 
-1. Raise `version` in `Cargo.toml`.
-2. Write `macos-app/release-notes/<version>.md`: the update offer and the GitHub release show it.
-3. Commit and merge to `main`, then run `just app-release-check`.
-4. Run `just app-release`: it signs, has Apple notarise the app and the image, and writes the signed feed.
-5. Look at the disk image, then run `just app-publish`.
+1. Raise `version` in `Cargo.toml` and write `macos-app/release-notes/<version>.md` (the update offer and the
+   GitHub release show it). Merge both to `main`.
+2. Optionally, a dry run: Actions > Release > Run workflow builds and signs everything without publishing
+   (tick "notarise" to send it to Apple too); what it built is kept as the run's artifacts.
+3. On `main`, run `just release-tag`: the last version check, then it tags `v<version>` and pushes the tag.
+4. The workflow makes a **draft** release with the disk image, the feed, the archives and their SHA-256 sums.
+   Installed copies see nothing yet. Try the downloads, then press Publish on GitHub. (If a run fails after
+   the draft was made, delete the draft before running it again: a tag has one release.)
 
-The release needs, on the Mac that makes it, the "Developer ID Application" certificate, the team's notary
-credential in the keychain (`dedupd-notary`, or the name in `QUICFILES_NOTARY_PROFILE`), the update key's
-private half in the keychain, and `gh` signed in. The feed is read from GitHub without signing in, so the
-repository must be public before the first release.
+The feed and the downloads are read from GitHub without signing in, so the repository must be public before
+the first release.
+
+The release can still be made on a Mac instead: `just app-release`, then `just app-publish`.

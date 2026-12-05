@@ -85,6 +85,11 @@ app-release-check:
 app-publish:
     sh macos-app/scripts/publish.sh
 
+# Release on GitHub's machines: the last version check, then tag v<version> here and push it (the workflow makes a draft release)
+release-tag:
+    sh macos-app/scripts/release.sh --check
+    v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1) && git tag "v$v" && git push origin "v$v"
+
 # Build the release and put it in /Applications, replacing the one there (signed, not notarised)
 app-install:
     sh macos-app/scripts/release.sh --skip-notary
