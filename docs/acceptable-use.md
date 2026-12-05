@@ -19,9 +19,9 @@ You are solely responsible for the files you send, and for having the right to s
 
 ## Private, not anonymous
 
-QuicFiles keeps your files private, but it does not hide who you are. A link goes through Cloudflare, which
+QuicFiles keeps your files private, but it does not hide who you are. A download link goes through Cloudflare, which
 sees the sender's IP address and the recipient's, and when and how much was sent
-([what Cloudflare still sees](sealed-link.md#what-cloudflare-still-sees)). Cloudflare's own terms forbid illegal
+([what Cloudflare still sees](sealed-link.md#what-cloudflare-still-sees)). Cloudflare's own terms forbid unlawful
 content on its network. A file sent directly, or to a device on your network, goes to someone on the same network,
 who sees your computer's address there.
 
