@@ -84,7 +84,11 @@ struct Shared {
 
 pub struct Node {
     ep: Endpoint,
+    /// As found when the node opened: its scope holds for the node's life, its addresses until the next
+    /// look.
     reach: net::Reach,
+    /// The address the owner forwarded by hand, if any.
+    public: Option<SocketAddr>,
     shared: Arc<Shared>,
     accepting: JoinHandle<()>,
 }
@@ -116,6 +120,7 @@ impl Node {
             Arc::new(Node {
                 ep,
                 reach,
+                public: listen.public,
                 shared,
                 accepting,
             }),
@@ -138,9 +143,13 @@ impl Node {
         &self.ep
     }
 
-    /// Where this node can be reached, best first.
+    /// Where this node can be reached now, best first. Looked up again each time: the machine may have
+    /// moved to another network since the node opened, and a transfer key or invite with the old address
+    /// would lead nowhere. Should none be found, the addresses found when it opened.
     pub fn addrs(&self) -> Vec<SocketAddr> {
-        self.reach.addrs.clone()
+        net::reach(&self.ep, self.public)
+            .map(|now| now.addrs)
+            .unwrap_or_else(|_| self.reach.addrs.clone())
     }
 
     /// Whether someone on another network can reach this node: only when the owner forwarded a port by
