@@ -62,18 +62,20 @@ pub fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// A size as people read it, in steps of 1000 (as the apps, the sealed page and Finder show it): one file
+/// shows one size everywhere.
 pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
     let mut unit = 0;
-    while size >= 1024.0 && unit < UNITS.len() - 1 {
-        size /= 1024.0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
         unit += 1;
     }
     if unit == 0 {
-        format!("{bytes} B")
+        format!("{bytes} bytes")
     } else {
-        format!("{size:.1} {}", UNITS[unit])
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -114,7 +116,8 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(human_size(512), "512 B");
-        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(human_size(512), "512 bytes");
+        assert_eq!(human_size(3_000_000), "3.0 MB");
+        assert_eq!(human_size(1_500_000_000), "1.5 GB");
     }
 }

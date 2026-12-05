@@ -70,9 +70,9 @@ impl Source {
             if free < needed.saturating_add(margin) {
                 anyhow::bail!(
                     "not enough free space for the zip: it needs about {} and {} has {} free",
-                    human(needed + margin),
+                    crate::util::human_size(needed + margin),
                     scratch.display(),
-                    human(free)
+                    crate::util::human_size(free)
                 );
             }
         }
@@ -140,21 +140,6 @@ fn walk<'a>(
                     }
             })
         })
-}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} bytes")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
 
 /// Writes the regular files under `dir` (all, or those in `include`) into a zip, inside a top folder named

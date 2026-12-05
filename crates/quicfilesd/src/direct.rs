@@ -1007,8 +1007,8 @@ fn downloads() -> PathBuf {
         return std::env::temp_dir();
     };
     if cfg!(target_os = "linux") {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map_or_else(|| home.join(".config"), PathBuf::from);
+        let config =
+            std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
         if let Ok(dirs) = std::fs::read_to_string(config.join("user-dirs.dirs"))
             && let Some(dir) = xdg_download_dir(&dirs, &home)
             && dir.is_dir()
@@ -1077,7 +1077,10 @@ mod tests {
             Some(PathBuf::from("/data/in"))
         );
         assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
-        assert_eq!(xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", home), None);
+        assert_eq!(
+            xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", home),
+            None
+        );
     }
 
     /// The port and public address apply only when the node opens again, so they are refused while
