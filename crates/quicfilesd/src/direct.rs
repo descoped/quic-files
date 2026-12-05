@@ -993,13 +993,48 @@ fn default_name() -> String {
         .unwrap_or_else(|| "QuicFiles".into())
 }
 
-/// The user's Downloads folder.
+/// The user's Downloads folder: on Linux the one the desktop names (`~/Téléchargements`, `~/Nedlastinger`, …),
+/// elsewhere `Downloads` in the home folder, made if it is missing. Never the temporary folder, which other
+/// users can read on Linux and which is emptied now and then; only a service with no home folder at all ends
+/// up there.
 fn downloads() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join("Downloads"))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(std::env::temp_dir)
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    };
+    let Some(home) = home.map(PathBuf::from) else {
+        return std::env::temp_dir();
+    };
+    if cfg!(target_os = "linux") {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map_or_else(|| home.join(".config"), PathBuf::from);
+        if let Ok(dirs) = std::fs::read_to_string(config.join("user-dirs.dirs"))
+            && let Some(dir) = xdg_download_dir(&dirs, &home)
+            && dir.is_dir()
+        {
+            return dir;
+        }
+    }
+    let dir = home.join("Downloads");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// `XDG_DOWNLOAD_DIR` from the desktop's `user-dirs.dirs`: `"$HOME/…"` or an absolute path.
+fn xdg_download_dir(dirs: &str, home: &std::path::Path) -> Option<PathBuf> {
+    let value = dirs
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?
+        .trim()
+        .trim_matches('"');
+    let dir = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None if value.starts_with('/') => PathBuf::from(value),
+        None => return None,
+    };
+    // `$HOME/` alone means no Downloads folder of its own.
+    (dir != home).then_some(dir)
 }
 
 fn now_secs() -> u64 {
@@ -1027,6 +1062,23 @@ fn sentence(text: &str) -> String {
 mod tests {
     use super::*;
     use quicfiles_core::api::{PairingRole, PairingState};
+
+    #[test]
+    fn finds_the_download_folder_the_desktop_names() {
+        let home = std::path::Path::new("/home/kari");
+        let dirs = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Bureau\"\n\
+                    XDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n";
+        assert_eq!(
+            xdg_download_dir(dirs, home),
+            Some(home.join("Téléchargements"))
+        );
+        assert_eq!(
+            xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/in\"", home),
+            Some(PathBuf::from("/data/in"))
+        );
+        assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
+        assert_eq!(xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", home), None);
+    }
 
     /// The port and public address apply only when the node opens again, so they are refused while
     /// anything runs through it, rather than saved and not applied.
