@@ -3,7 +3,9 @@
 import { init } from '@plausible-analytics/tracker'
 import { useEffect } from 'react'
 
-// The address the site is published at; nowhere else is a visit counted
+// Where a visit is counted, and nowhere else. Still the old address on purpose: the site is at quicfiles.app now, and
+// one relay serves one registrable domain, so quicfiles.app counts nothing until it has a relay of its own (Ove's
+// approval, from aws-platform). Then set DOMAIN to 'quicfiles.app' and ENDPOINT to that relay.
 const DOMAIN = 'quicfiles.descoped.io'
 
 // Events go to Descoped's own relay
