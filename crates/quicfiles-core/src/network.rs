@@ -153,11 +153,7 @@ impl Drop for TlsListener {
     }
 }
 
-async fn accept(
-    tcp: TcpListener,
-    acceptor: TlsAcceptor,
-    tx: mpsc::Sender<(Conn, SocketAddr)>,
-) {
+async fn accept(tcp: TcpListener, acceptor: TlsAcceptor, tx: mpsc::Sender<(Conn, SocketAddr)>) {
     let handshakes = Arc::new(Semaphore::new(HANDSHAKES));
     let connections = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
@@ -372,7 +368,10 @@ mod tests {
         // PowerShell ends a double-quoted string at a typographic quote too, which would let a name run
         // a command; a backslash, slash or colon would let curl write outside the folder.
         assert_eq!(windows_quote("a\u{201D};calc;#.zip"), "\"a_;calc;#.zip\"");
-        assert_eq!(windows_quote("\u{201C}Report\u{201E}.pdf"), "\"_Report_.pdf\"");
+        assert_eq!(
+            windows_quote("\u{201C}Report\u{201E}.pdf"),
+            "\"_Report_.pdf\""
+        );
         assert_eq!(
             windows_quote(r"..\..\Startup\x.bat"),
             "\".._.._Startup_x.bat\""
