@@ -27,7 +27,7 @@ and you read a six-digit code to each other before anything is sent. [Direct tra
 ### As a download link
 
 For anyone, anywhere, with a browser. Sealed end to end, so Cloudflare carries it but cannot read it, and it stops
-after the download, at its expiry, or when you stop it. [The sealed link](/docs/sealed-link/)
+after its last allowed download, at its expiry, or when you stop it. [The sealed link](/docs/sealed-link/)
 
 ### With curl
 

@@ -54,5 +54,32 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
 
 The tokens of colour, type and space are in `app/globals.css`, once for light and once for dark; the accent is the
 blue of the app's icon. The theme follows the system until the reader picks light or dark with the button in the
-header. The mark in the header is Descoped's, `|>o|`, drawn as shapes in `components/brand.tsx`; the tab icon
-(`app/icon.png`, `app/apple-icon.png`) is the app's.
+header.
+
+## Icons
+
+Every icon is the app's own, made from the Mac app's 1024 px icon by `scripts/app-icons.swift` (cropped to the
+rounded square, without the clear margin a macOS icon has):
+
+```sh
+swift scripts/app-icons.swift ../macos-app/QuicFiles/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png .
+```
+
+| File | For |
+|---|---|
+| `app/favicon.ico` | 16, 32 and 48 px, for browsers that ask for `/favicon.ico` |
+| `app/icon.png` | 512 px, the tab icon, and the large icon of the manifest |
+| `app/apple-icon.png` | 180 px with the corners filled, the home screen of an iPhone or iPad |
+| `public/icon-192.png` | the small icon of `app/manifest.ts`, the home screen of an Android phone |
+| `public/logo.png` | 96 px, the icon in the header, shown at 32 px |
+| `app/opengraph-image.png` | 1200 × 630, the picture a chat shows with a link to the site (`.alt.txt` beside it) |
+
+Run it again when the app icon changes.
+
+## Phones, tablets and desktops
+
+The pages lay out at the screen's width, upright or on its side: one column with the menu button on a phone, the
+sidebar beside the text from a tablet up, and the contents of the page beside it on a wide screen. The page reaches
+under a phone's notch and rounded corners (`viewport-fit=cover`), and the gutter keeps the content clear of them
+(`env(safe-area-inset-*)`). Every link in the header is a 44 px target. Code blocks and tables scroll on their own,
+so no page is wider than the screen.

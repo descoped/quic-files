@@ -14,12 +14,19 @@ export const metadata: Metadata = {
   metadataBase: new URL(`${baseUrl.replace(/\/$/, '')}/`),
   title: { default: name, template: `%s — ${name}` },
   description,
+  // The name under the icon on an iPhone's or iPad's home screen (the icon is app/apple-icon.png)
+  appleWebApp: { title: name },
+  // A link to the site shows app/opengraph-image.png large
+  twitter: { card: 'summary_large_image' },
 }
 
-// A phone lays the page out at its own width; its browser bars take the page's background, light or dark
+// A phone or tablet lays the page out at its own width, upright or on its side; its browser bars take the page's
+// background, light or dark. viewport-fit=cover lets the page reach under a phone's rounded corners and notch on its
+// side, and the header, the content and the footer keep clear of them (env(safe-area-inset-*), app/globals.css).
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
+  viewportFit: 'cover',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#fafbf9' },
     { media: '(prefers-color-scheme: dark)', color: '#0f1417' },

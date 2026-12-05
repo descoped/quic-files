@@ -30,8 +30,10 @@ for (const page of pages) {
       if (!existsSync(join('..', file))) broken.push(`${page}: ${href}`)
       continue
     }
-    if (/^([a-z][a-z0-9+.-]*:)/i.test(href) || href.startsWith('/_next/') || href.startsWith('/icon.png') || href.startsWith('/apple-icon.png')) continue
-    const [path, anchor] = href.split('#')
+    if (/^([a-z][a-z0-9+.-]*:)/i.test(href) || href.startsWith('/_next/')) continue
+    // A query (the icons' ?<hash>, which only busts the cache) is not part of the file
+    const [withQuery, anchor] = href.split('#')
+    const path = withQuery.split('?')[0]
     // An absolute path is under out/; a relative one is resolved against the page's own folder
     const base = path.startsWith('/') ? OUT : dirname(page)
     const target = path === '' ? page : join(base, path, path.endsWith('/') ? 'index.html' : '')

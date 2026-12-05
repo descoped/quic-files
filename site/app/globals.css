@@ -20,7 +20,9 @@
   --radius-md: 10px;
   --width-content: 90rem;
   --width-prose: 46rem;
-  --gutter: clamp(1rem, 0.5rem + 2vw, 2rem);
+  /* On a phone on its side the page reaches under the notch and the rounded corners (viewport-fit=cover,
+     app/layout.tsx): the gutter keeps the content clear of them, the same on both sides */
+  --gutter: max(clamp(1rem, 0.5rem + 2vw, 2rem), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   --header-height: 4rem;
   --duration-fast: 150ms;
 
@@ -146,9 +148,11 @@ a {
 }
 
 .logo-mark {
+  border-radius: 22%;
   display: block;
-  height: 1.6rem;
-  width: auto;
+  flex: none;
+  height: 2rem;
+  width: 2rem;
 }
 
 .logo-name {
@@ -163,15 +167,20 @@ a {
   gap: var(--space-4);
 }
 
+/* Each link is a 44 px target, as tall as a finger on a phone or tablet held either way */
 .header-nav a {
+  align-items: center;
   color: var(--color-text-muted);
+  display: inline-flex;
   font-size: var(--text-sm);
+  min-height: 2.75rem;
   text-decoration: none;
 }
 
 .header-nav a:hover {
   color: var(--color-text);
 }
+
 
 .header-actions {
   align-items: center;
@@ -736,7 +745,8 @@ a {
   justify-content: space-between;
   margin: 0 auto;
   max-width: var(--width-content);
-  padding: var(--space-6) var(--gutter);
+  /* Clear of the home indicator at the bottom of a phone */
+  padding: var(--space-6) var(--gutter) calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
 }
 
 .site-footer a {

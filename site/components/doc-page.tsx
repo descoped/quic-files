@@ -8,6 +8,14 @@ import { prepareHtml } from '../lib/html'
 import { CodeCopy } from './code-copy'
 import { SectionHash } from './section-hash'
 
+/** The picture a chat shows with a link to a page (app/opengraph-image.png and its .alt.txt) */
+const linkImage = {
+  url: '/opengraph-image.png',
+  width: 1200,
+  height: 630,
+  alt: 'The QuicFiles app icon, a paper plane with a link, beside the name QuicFiles and the words "Send files with nobody reading along"',
+}
+
 /** A docs page's title, description and canonical address */
 export async function docMetadata(collection: DocCollection, slug: string): Promise<Metadata> {
   const seo = await resolveSeoContent(collection, slug)
@@ -16,7 +24,16 @@ export async function docMetadata(collection: DocCollection, slug: string): Prom
     title: seo.title,
     description: seo.description,
     alternates: { canonical: href },
-    openGraph: { title: seo.title, description: seo.description, url: href },
+    // A page's own openGraph replaces the root's, so it names app/opengraph-image.png again
+    openGraph: {
+      title: seo.title,
+      description: seo.description,
+      url: href,
+      siteName: 'QuicFiles',
+      type: 'article',
+      images: [linkImage],
+    },
+    twitter: { card: 'summary_large_image', images: [linkImage] },
   }
 }
 

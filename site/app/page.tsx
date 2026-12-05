@@ -11,7 +11,12 @@ import { site } from '../lib/krantho'
 
 export async function generateMetadata(): Promise<Metadata> {
   const seo = await resolveSeoContent('landing', 'home')
-  return { title: { absolute: seo.title }, description: seo.description, alternates: { canonical: '/' } }
+  return {
+    title: { absolute: seo.title },
+    description: seo.description,
+    alternates: { canonical: '/' },
+    openGraph: { title: seo.title, description: seo.description, url: '/', siteName: 'QuicFiles', type: 'website' },
+  }
 }
 
 const idOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-')

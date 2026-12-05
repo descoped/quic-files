@@ -1,27 +1,14 @@
-// The logo and the GitHub link of the site's header, drawn in the text colour so they follow the light and dark
-// theme. The mark is Descoped's, |>o|, drawn as shapes so it does not depend on a font; the name of the product
-// follows it.
+// The logo and the GitHub link of the site's header. The logo is the app's own icon (public/logo.png, made by
+// scripts/app-icons.swift) and the product's name; the GitHub mark is drawn in the text colour, so it follows the
+// light and dark theme.
 
-/** Descoped's mark, |>o|, in the text colour */
-export function Mark({ className }: { className?: string }): React.ReactElement {
-  return (
-    <svg className={className} viewBox="120 282 877 483" fill="currentColor" aria-hidden="true">
-      <rect x="140" y="302" width="37" height="443" />
-      <path d="M302 394L530 484V520L302 610V571L486 502L302 433Z" />
-      <path
-        fillRule="evenodd"
-        d="M579 520a104 127 0 1 0 208 0a104 127 0 1 0-208 0ZM622 520a61 93 0 1 0 122 0a61 93 0 1 0-122 0Z"
-      />
-      <rect x="940" y="302" width="37" height="443" />
-    </svg>
-  )
-}
-
-/** The mark and the product's name side by side */
+/** The app's icon and the product's name side by side; the link around it names the site, so the icon is decoration */
 export function Logo(): React.ReactElement {
   return (
     <span className="logo">
-      <Mark className="logo-mark" />
+      {/* A 96 px picture shown at 32 px: sharp on a screen of three pixels to the point */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- a static export has no image server */}
+      <img className="logo-mark" src="/logo.png" width={32} height={32} alt="" />
       <span className="logo-name">QuicFiles</span>
     </span>
   )
