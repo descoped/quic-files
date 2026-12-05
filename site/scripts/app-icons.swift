@@ -115,8 +115,8 @@ func draw(_ string: String, size: CGFloat, weight: NSFont.Weight, colour: NSColo
     ]).draw(at: NSPoint(x: 96 + CGFloat(iconSide) + 72, y: y))
 }
 draw("QuicFiles", size: 92, weight: .bold, colour: text, at: 330)
-draw("Send files with", size: 46, weight: .medium, colour: text, at: 262)
-draw("nobody reading along", size: 46, weight: .medium, colour: text, at: 206)
+draw("Share files.", size: 46, weight: .medium, colour: text, at: 262)
+draw("No accounts. No tracking.", size: 46, weight: .medium, colour: text, at: 206)
 draw("quicfiles.descoped.io", size: 30, weight: .regular, colour: muted, at: 150)
 NSGraphicsContext.restoreGraphicsState()
 try encode(og.cgImage!).write(to: app.appendingPathComponent("opengraph-image.png"))

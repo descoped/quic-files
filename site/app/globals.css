@@ -334,6 +334,10 @@ a {
   margin: 0 0 var(--space-4);
 }
 
+.hero h1 .sentence {
+  display: inline-block;
+}
+
 .subline {
   color: var(--color-text-muted);
   font-size: var(--text-lg);
