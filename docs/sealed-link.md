@@ -1,6 +1,6 @@
 ---
 title: "The sealed link"
-description: "A download link for anyone with a browser, sealed end to end with AES-256-GCM: Cloudflare carries it but cannot read the file, and the recipient never sees your IP address."
+description: "A download link for anyone with a browser, encrypted end to end with AES-256-GCM: Cloudflare carries the file but cannot see inside it, and the recipient never sees your IP address."
 order: 3
 ---
 
@@ -15,7 +15,7 @@ https://….trycloudflare.com/<256-bit token>#<256-bit key>
 
 The link goes through a Cloudflare quick tunnel that your machine dials out to, so nothing connects in to you.
 
-## Sealed end to end
+## Encrypted from your machine to their browser
 
 - **The key never reaches a server.** Each link gets its own AES-256 key, and it travels only in the link after
   `#`: browsers never send that part to any server, so neither Cloudflare nor your machine's web side sees it.
@@ -25,7 +25,7 @@ The link goes through a Cloudflare quick tunnel that your machine dials out to, 
   under a fresh random nonce each time it is sent. A piece changed, moved, swapped, left out or cut short does not
   open, and the download stops without keeping it.
 
-## Resumes where it broke
+## A broken download resumes
 
 The browser keeps the opened pieces in its own storage for the site (OPFS) and fetches the next one; a dropped
 connection is tried again from the same piece, and even a page or computer restart goes on from there. When all are
@@ -43,7 +43,7 @@ downloads; Firefox gives a site about a tenth of the disk.
   five wrong passphrases end the share.
 - **You:** stop it at any time. Allow one more download, or more time, while it runs.
 
-## What it cannot hide
+## What Cloudflare still sees
 
 Cloudflare sees your IP address, the recipient's, the time and the amount. The page that opens the file comes
 through the same tunnel, so a Cloudflare bent on it could serve a page that steals the key; the page allows only its
@@ -53,7 +53,7 @@ sees your IP address.
 For files that should touch no one else's servers at all, and a recipient on the same network, send
 [directly](direct.md).
 
-## A plain link
+## A link without encryption
 
 `quicfiles send --open` skips the sealing for a recipient without a current browser; Cloudflare can then read the
 file. For a device on the same network, use [a network link](network-link.md) instead.

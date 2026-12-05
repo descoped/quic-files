@@ -31,7 +31,7 @@ const landing = defineCollection({
   directory: join(process.cwd(), 'content', 'landing'),
   path: '/',
   // Few on purpose: the page says what QuicFiles is for and lets the documentation explain the rest
-  sections: ['Only the key opens it', 'Download'],
+  sections: ['Download', 'Your files stay yours', 'Near or far'],
   archetype: defineDocumentArchetype({
     id: 'site/landing',
     label: 'Landing',

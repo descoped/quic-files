@@ -26,13 +26,13 @@ Only what you chose, and only with its secret.
   (a link to a private file, by another program, another user or a synced folder), it is refused, not sent.
   Symbolic links inside a shared folder are never followed.
 
-## What it cannot protect
+## What QuicFiles cannot protect against
 
 - A program running as you on your own computer can do whatever you can, here as anywhere.
 - Whoever has the whole link (and its passphrase) can download it.
-- Cloudflare sees who downloads a link's file, and when, though it cannot read it.
+- Cloudflare sees who downloads a link's file, and when, though it cannot see inside it.
 
-## Who learns what
+## Who sees what
 
 | | Sealed link | Directly | curl on your network |
 |---|---|---|---|
