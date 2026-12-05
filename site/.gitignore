@@ -14,3 +14,6 @@ public/_krantho/
 
 # The latest release's downloads, found by `pnpm run download` before each build
 /generated/
+
+# tsc --noEmit writes its cache here
+*.tsbuildinfo
