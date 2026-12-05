@@ -125,14 +125,19 @@ impl Inviting {
                 }
                 continue;
             }
-            wire::write(
+            // A joiner gone before the welcome reached it leaves the invite for the next one too.
+            if wire::write(
                 &mut stream.tx,
                 &Pair::Welcome {
                     name: self.invite.name.clone(),
                     addrs: self.node.addrs(),
                 },
             )
-            .await?;
+            .await
+            .is_err()
+            {
+                continue;
+            }
             match tokio::time::timeout(Duration::from_secs(30), wire::read(&mut stream.rx)).await {
                 Ok(Ok(Pair::Done)) => {}
                 _ => bail!("the other machine did not finish pairing"),
