@@ -1,7 +1,7 @@
 ---
 title: "Acceptable use"
 description: "QuicFiles is for sending files to people you know. Using it for anything illegal is against the law and against everything Descoped and QuicFiles stand for."
-order: 11
+order: 7
 ---
 
 # Acceptable use

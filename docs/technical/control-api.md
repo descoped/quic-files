@@ -14,7 +14,7 @@ The sharing service writes `control.json` (mode 600) with its port and access ke
 
 Every request needs `Authorization: Bearer <token>`; requests carrying an `Origin` header (web pages) are refused.
 The JSON types are in
-[`crates/quicfiles-core/src/api.rs`](../crates/quicfiles-core/src/api.rs).
+[`crates/quicfiles-core/src/api.rs`](../../crates/quicfiles-core/src/api.rs).
 
 | Request | Answer |
 |---|---|

@@ -1,47 +1,35 @@
 ---
 title: "Introduction"
-description: "QuicFiles shares files with no accounts and no tracking, for Mac, Windows and Linux: directly to another QuicFiles on your network, or to anyone through an encrypted link. Only the key you give the recipient opens what you send."
+description: "QuicFiles sends files to people you know, with no accounts and no tracking: a private link for anyone with a browser, or straight to another computer on your network."
 order: 0
 ---
 
 # QuicFiles
 
-Share files with no accounts and no tracking. You give the recipient a key, only that key opens what you send, and
-nothing is kept on the way. For Mac, Windows and Linux; QuicFiles never opens a port in your router.
+QuicFiles sends files to people you know. No account, no tracking, and nothing kept in a cloud: every file you send
+has its own key, and only the person you give it to can open it.
 
 ## Three ways to send
 
-Drop a file or folder on the QuicFiles window, and pick the way that fits the recipient.
+Drop a file or a folder on QuicFiles, and choose how it goes.
 
-- **To someone nearby**, on the same network (home, office or company VPN), who has QuicFiles. You get a transfer
-  key and give it to them; you both see a six-digit code and read it to each other; if it is the same, the files go
-  straight from your machine to theirs, with no server in between. Pair with a contact once, and after that you send
-  to them without a key or a code. [Direct transfers and contacts](direct.md)
-- **To anyone, anywhere**, who has a browser. You get a link and send it to them. The key is the part after the `#`,
-  which browsers never send on, so the file travels encrypted: Cloudflare carries it and sees nothing inside. You
-  choose how long the link works and who may open it. [The sealed link](sealed-link.md)
-- **To a device** on your network that has only a terminal, such as a router, a NAS or a server. You get a curl
-  command, paste it into the device, and it fetches the file after checking that it is talking to your machine.
-  [curl on your network](network-link.md)
+- **A link, to anyone.** QuicFiles makes a private link. Send it in a message, and the recipient opens it in their
+  browser, wherever they are, with nothing to install. [Send a link](sealed-link.md)
+- **Directly, to someone nearby.** On the same network, at home or at work, the files go straight from your computer
+  to theirs. You both need QuicFiles. [Send directly](direct.md)
+- **To a device of your own.** A home server, a NAS or a router on your network fetches the file with one command you
+  paste in. [To a device on your network](network-link.md)
 
-The recipient of a link needs nothing but a current browser: nothing to install, no account, and your IP address
-never reaches them.
+Not sure which? Send a link: it works for anyone, anywhere.
 
-| | Sealed link | Directly |
-|---|---|---|
-| The recipient needs | a browser, anywhere | QuicFiles (Mac, Windows or Linux), on the same network |
-| Goes through | Cloudflare, which carries encrypted pieces it cannot open | nobody: the two machines connect directly |
-| Encryption | end to end (AES-256-GCM, the key only in the link), inside HTTPS | end to end (QUIC with TLS 1.3), keys only on the two machines |
-| Who learns your IP address | Cloudflare, not the recipient | the recipient (a local address), and nobody else |
-| Who gets in | whoever has the whole link (and the passphrase or email) | a contact; or whoever has the transfer key **and** reads you the right code |
+## Why it is safe
 
-## Get it
+The key that opens a file goes only to the person you give it to. Whatever carries the file on the way sees nothing
+inside it, and when you send directly, nothing carries it at all. [How your files stay safe](security.md)
 
-QuicFiles is an app for macOS, and an app for Windows and Linux, each with the sharing service and the command line
-inside. [Install](install.md) has the downloads.
+## Get started
 
-From the command line, one line shares a folder with one person, behind a passphrase, for a day:
+[Install QuicFiles](install.md), then read how [the app](apps.md) works.
 
-```console
-quicfiles send ~/Documents/Report --allow name@example.com --passphrase --qr --expires 1d
-```
+The details for developers, from the command line to how each part works, are in the
+[technical documentation](https://github.com/descoped/quic-files/tree/main/docs/technical) on GitHub.

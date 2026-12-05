@@ -62,16 +62,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
           </div>
         </header>
-        {/* The menu of a phone, the same on every page: the downloads, every page of the documentation and GitHub,
+        {/* The menu of a phone, the same on every page: every page of the documentation, then GitHub,
             over the page and under the header (the menu button opens it; globals.css, "The menu of a phone") */}
         <nav id="mobile-menu" className="mobile-menu" aria-label="Menu">
-          <ul>
-            <li>
-              {/* A plain link, as in the header: the install page is marked as the current page in the list below */}
-              <Link href="/docs/install/">Download</Link>
-            </li>
-          </ul>
-          <h2>Documentation</h2>
           <ul>
             {links.map((link) => (
               <li key={link.href}>

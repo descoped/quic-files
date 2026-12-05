@@ -18,7 +18,7 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
 - **quicfiles**, the command line, asks the service to start, list and stop shares, and starts the service when it
   is not running. See [the command line](command-line.md).
 - **The apps**: QuicFiles for macOS (SwiftUI), which carries the service and `cloudflared` inside it, and QuicFiles
-  for Windows and Linux (Rust and Slint). See [the apps](apps.md).
+  for Windows and Linux (Rust and Slint). See [the apps](../apps.md).
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.

@@ -1,38 +1,29 @@
 ---
-title: "curl on your network"
-description: "A network link serves a file over HTTPS on your machine's own network address for a router, NAS or server that has only curl, with the server's key pinned in the command."
+title: "To a device on your network"
+description: "Send a file to a home server, a NAS or a router on your network: QuicFiles gives you one command to paste into the device."
 order: 5
 ---
 
-# curl on your network
+# To a device on your network
 
-For a device on the same network that has nothing but a shell and curl: a router, a NAS, a server.
-`quicfiles send --network` (**With curl** in the app) serves the file over HTTPS on this machine's own network address,
-and puts on the clipboard a command to paste into the device's terminal:
+For a device on your network that has only a command line: a home server, a NAS, a router.
 
-```console
-curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin.quicfiles-4f2a' 'https://192.168.1.20:52814/<token>/download' && mv -f -- 'firmware.bin.quicfiles-4f2a' 'firmware.bin'
-```
+## How to send
 
-- **Nothing in between.** No Cloudflare, no relay: the device connects straight to this machine. No port is opened
-  in the router, and a connection from outside the private address ranges is closed before the TLS handshake.
-- **Only to this machine.** Each link gets a new key, made for it and kept in memory only. No authority signs a
-  certificate for a private address, so `-k` skips that check, but `--pinnedpubkey` still applies: curl compares the
-  key the server shows with the one in the command and stops before a byte moves if they differ, so nothing else on
-  the network can pose as this machine.
-- **The same limits as a link:** the 256-bit token, the number of downloads, the expiry, and Stop. No passphrase or
-  email access: curl cannot type them, and the token is the secret.
-- **Resumes.** The file arrives under a name of this link's own and gets its real name only when all of it is
-  there, so after a break, run the same command again: `-C -` goes on from where it stopped, and never onto an older
-  file that has the same name. `-f` keeps an error page from being saved as the file.
+1. Drop a file on QuicFiles, and choose **With curl**. QuicFiles copies a command.
+2. Paste the command into the device's terminal. The file arrives under its own name.
 
-On a Mac, the device can reach this machine only with the local network allowed for QuicFiles
-([Install](install.md#allow-the-local-network)).
+If the download stops halfway, run the same command again: it carries on where it stopped.
 
-## On Windows
+For a Windows computer, choose **Copy for Windows**. That command works in PowerShell and in the Command Prompt, but
+starts over if it stops halfway.
 
-Copy the Windows form (**Copy for Windows**). It runs `curl.exe`, as `curl` in Windows PowerShell is its own
-`Invoke-WebRequest`, and it is quoted so it works in PowerShell and the Command Prompt alike: what either shell would
-act on in a file name, and anything that would point outside the folder, becomes `_`. Windows' curl checks the pinned
-key too. One command for both shells cannot rename on success, so it does not resume: run again, it fetches the whole
-file.
+## Why it is safe
+
+- **Nobody in between.** The device fetches the file straight from your computer, and only on your own network.
+- **Only from your computer.** The command knows your computer for this one file. If anything else answers, it stops
+  before a byte is sent.
+- **The same limits as a link.** It stops after its downloads, when its time is up, or when you stop it. Anyone on
+  your network who has the command can fetch the file, so paste it only into your device.
+
+On a Mac, QuicFiles needs the local network allowed ([Install](install.md#allow-the-local-network)).
