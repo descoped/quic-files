@@ -2,7 +2,7 @@ import { defineKranthoConfig } from '@krantho/config'
 
 const description =
   'A safe, privacy-first file exchange for Mac, Windows and Linux: directly to another QuicFiles on your network ' +
-  'with nobody in between, or to anyone through a sealed link that Cloudflare carries but cannot read.'
+  'with nobody in between, or to anyone through an encrypted link that Cloudflare carries but cannot see inside.'
 
 /**
  * The site of QuicFiles: a landing page and the documentation. The documentation pages are the markdown files in

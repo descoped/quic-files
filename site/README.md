@@ -30,7 +30,7 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
 
 ## What the site adds to the Markdown
 
-- A link to another file of `docs/` (`direct.md#contacts-pair-once-then-no-transfer-keys`) becomes that page's
+- A link to another file of `docs/` (`direct.md#contacts-pair-once-then-send-without-a-key`) becomes that page's
   address. krantho does this.
 - A link to a file outside `docs/` (source code, a workflow) leads to the file on GitHub, as it does when the page is
   read there (`lib/html.ts`).
