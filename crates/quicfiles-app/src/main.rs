@@ -519,6 +519,7 @@ fn link_row(s: &ShareInfo) -> LinkRow {
         link: s.link.clone().into(),
         curl: s.curl.clone().unwrap_or_default().into(),
         curl_windows: s.curl_windows.clone().unwrap_or_default().into(),
+        sealed: s.sealed,
         detail: detail.into(),
     }
 }

@@ -54,6 +54,8 @@ export struct LinkRow {
     curl: string,
     // The same for a Windows terminal: curl.exe.
     curl-windows: string,
+    // Through Cloudflare, end to end encrypted; false for a plain link and a network link.
+    sealed: bool,
     detail: string,
 }
 
@@ -113,6 +115,11 @@ component DirectBadge inherits Badge {
 component LinkBadge inherits Badge {
     tint: Look.orange;
     text: "Link through Cloudflare, end-to-end encrypted: Cloudflare carries the file but cannot read it. It sees your IP address and the recipient's, and anyone with the whole link can open it.";
+}
+
+component PlainLinkBadge inherits Badge {
+    tint: Look.orange;
+    text: "Plain link through Cloudflare, not encrypted end to end: Cloudflare can read the file. It sees your IP address and the recipient's, and anyone with the link can open it.";
 }
 
 component NetworkBadge inherits Badge {
@@ -724,7 +731,7 @@ export component AppWindow inherits Window {
                     alignment: start;
                     spacing: 10px;
                     Button {
-                        text: root.send-kind == SendKind.direct ? "Send Directly" : "Make Link";
+                        text: root.send-kind == SendKind.direct ? "Send Directly" : root.send-kind == SendKind.network ? "Make curl Command" : "Make Link";
                         primary: true;
                         enabled: root.send-path != "" && !root.busy;
                         clicked => {
@@ -901,11 +908,13 @@ export component AppWindow inherits Window {
                 Heading {
                     text: "Links";
                 }
-                LinkBadge { }
                 if root.links.length == 0: Secondary {
-                    text: "No links running. Make one in Send, with Link.";
+                    text: "No links running. Make one in Send, with Link or curl.";
                 }
                 for l in root.links: Card {
+                    if l.curl != "": NetworkBadge { }
+                    if l.curl == "" && l.sealed: LinkBadge { }
+                    if l.curl == "" && !l.sealed: PlainLinkBadge { }
                     HorizontalLayout {
                         spacing: 8px;
                         VerticalLayout {
@@ -1021,7 +1030,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     Secondary {
-                        text: "Most routers open the port when asked. If yours does not, forward this UDP port to this computer and enter the router's public address. The port stays the same, so contacts find you again.";
+                        text: "Direct transfers have nobody in between and open no port in your router, so they work within this network (home, office or company VPN); anything from outside it is refused. Only if you forward this UDP port in the router yourself and enter your public IP address can machines elsewhere connect. The port stays the same, so contacts find you again.";
                     }
                 }
                 HorizontalLayout {
