@@ -203,9 +203,9 @@ private struct PairingBox: View {
                     + "someone else has the invite."
             ) {
                 HStack {
+                    // No Return shortcut: a code is confirmed by comparing it, never by a stray key.
                     Button("Codes Match, Add") { direct.answer(pairing, accept: true) }
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
                     Button("Not the Same", role: .destructive) { direct.answer(pairing, accept: false) }
                 }
             }

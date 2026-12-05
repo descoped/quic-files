@@ -57,6 +57,9 @@ nonisolated struct DaemonClient: Sendable {
         }
         guard (200..<300).contains(http.statusCode) else {
             if let data, let body = try? APICoding.decoder().decode(APIErrorBody.self, from: data) {
+                if http.statusCode == 404 {
+                    throw DaemonError.notFound(Self.sentence(body.error))
+                }
                 throw DaemonError.message(Self.sentence(body.error))
             }
             // The service's own refusals carry a message; a request it could not read at all comes from an
@@ -228,10 +231,12 @@ nonisolated struct DaemonClient: Sendable {
 
 nonisolated enum DaemonError: LocalizedError {
     case message(String)
+    /// What was asked about is gone: a share or transfer that ended meanwhile, say.
+    case notFound(String)
 
     var errorDescription: String? {
         switch self {
-        case .message(let text): text
+        case .message(let text), .notFound(let text): text
         }
     }
 }

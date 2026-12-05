@@ -67,7 +67,10 @@ struct FormatTests {
     }
 
     @Test func emails() {
-        #expect(Format.emails(from: "a@x.no, b@y.com\n*@z.org") == ["a@x.no", "b@y.com", "*@z.org"])
+        #expect(
+            Format.emails(from: "a@example.com, b@example.org\n*@example.net")
+                == ["a@example.com", "b@example.org", "*@example.net"]
+        )
         #expect(Format.isEmailLike("*@example.com"))
         #expect(!Format.isEmailLike("example.com"))
         #expect(!Format.isEmailLike("a@b"))

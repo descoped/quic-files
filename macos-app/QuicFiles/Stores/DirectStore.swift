@@ -366,7 +366,7 @@ nonisolated struct DirectHistory {
         guard let data = defaults?.data(forKey: key) else {
             return []
         }
-        let ended = (try? JSONDecoder().decode([EndedTransfer].self, from: data)) ?? []
+        let ended = (try? JSONDecoder().decode([Lossy<EndedTransfer>].self, from: data))?.compactMap(\.value) ?? []
         return ended.reversed()
     }
 

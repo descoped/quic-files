@@ -313,6 +313,9 @@ extension ShareStore {
         Task {
             do {
                 try await currentClient().stop(share.id)
+            } catch DaemonError.notFound { // it ended meanwhile; its end comes as an event
+            } catch let error as DaemonError { // refused, so the service is still there
+                record(share.id, "exclamationmark.triangle", "Could not stop it: \(error.localizedDescription)")
             } catch {
                 connection = .failed(error.localizedDescription)
             }

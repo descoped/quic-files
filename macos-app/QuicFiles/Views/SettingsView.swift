@@ -212,7 +212,10 @@ private struct ServiceSettings: View {
                 Button("Stop All Shares", role: .destructive) { store.stopAll() }
                     .disabled(store.shares.isEmpty)
             }
-            Text("Links go through Cloudflare's free quick tunnels: no account, no port opened on your router.")
+            Text(
+                "Links go through Cloudflare's free quick tunnels, and network links (for curl) stay on this "
+                    + "network: no account, no port opened on your router."
+            )
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
