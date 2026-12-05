@@ -902,7 +902,7 @@ a {
     align-items: center;
     display: grid;
     gap: var(--space-8);
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .hero-picture {
@@ -982,5 +982,140 @@ a {
   .mobile-menu a[aria-current='page'] {
     color: var(--color-accent);
     font-weight: 600;
+  }
+}
+
+/* The landing page's look: a soft glow of the app's blue behind the hero, the columns of a row as cards, the three
+   steps numbered, and the downloads in a tinted panel */
+.landing {
+  background:
+    radial-gradient(60rem 28rem at 78% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent), transparent 70%);
+}
+
+.landing .row-thirds .row-column {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgb(15 20 23 / 0.04);
+  padding: var(--space-6) var(--space-6) var(--space-4);
+}
+
+.landing .row-thirds {
+  row-gap: var(--space-4);
+}
+
+.row-send-a-file-in-three-steps {
+  counter-reset: step;
+}
+
+.row-send-a-file-in-three-steps .row-column {
+  counter-increment: step;
+}
+
+.row-send-a-file-in-three-steps .row-column h3::before {
+  align-items: center;
+  background: var(--color-accent);
+  border-radius: 50%;
+  color: var(--color-accent-contrast);
+  content: counter(step);
+  display: flex;
+  font-size: 1.1rem;
+  font-weight: 700;
+  height: 2.25rem;
+  justify-content: center;
+  margin-bottom: var(--space-3);
+  width: 2.25rem;
+}
+
+.row-send-a-file-in-three-steps .row-column h3 {
+  font-size: 1.35rem;
+}
+
+/* On a phone the number stands beside its step's name, so the three cards stay short */
+@media (max-width: 56rem) {
+  .row-send-a-file-in-three-steps .row-column h3 {
+    align-items: center;
+    display: flex;
+    gap: var(--space-3);
+  }
+
+  .row-send-a-file-in-three-steps .row-column h3::before {
+    flex: none;
+    margin-bottom: 0;
+  }
+}
+
+.row-send-a-file-in-three-steps .row-part .prose p {
+  color: var(--color-text-muted);
+  font-size: var(--text-lg);
+}
+
+/* Download: one panel in the middle of the page, tinted with the app's blue, the three platforms side by side in it
+   (one under the other on a phone), each centred */
+.landing .row-download {
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-surface));
+  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, var(--color-border));
+  border-radius: 20px;
+  margin: clamp(1.5rem, 1rem + 2vw, 3rem) auto;
+  max-width: 66rem; /* room for Linux's two buttons on one line */
+  padding: clamp(1.5rem, 1rem + 2vw, 3rem);
+  text-align: center;
+}
+
+.landing .row-download .row-column {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+.landing .row-download .download {
+  margin: 0;
+}
+
+@media (min-width: 56rem) {
+  .landing .row-download {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* The landing page's proportions on a wide screen: not three columns everywhere, but halves, thirds and two thirds,
+   the wider side swapping from section to section so the eye goes left, right, left down the page. On a phone or a
+   tablet held upright every section is one column. */
+@media (min-width: 64rem) {
+  /* 1:2: the heading and its line on the left, the points stacked on the right */
+  .row-your-files-stay-yours,
+  .row-near-or-far {
+    align-items: start;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+
+  .row-your-files-stay-yours > .row-part,
+  .row-near-or-far > .row-part {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    position: sticky;
+    top: calc(var(--header-height) + var(--space-6));
+  }
+
+  .row-your-files-stay-yours > .row-column,
+  .row-near-or-far > .row-column {
+    grid-column: 2;
+  }
+
+  /* 2:1, mirrored: the picture on the left, the text on the right */
+  .row-check-it-is-really-them {
+    align-items: center;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+
+  .row-check-it-is-really-them > .row-side {
+    order: -1;
+  }
+
+  /* 2:1: the text on the left, the narrow menu on the right */
+  .row-always-at-hand {
+    align-items: center;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   }
 }

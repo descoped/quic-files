@@ -17,6 +17,22 @@ secondary-href: "/docs/"
 
 ![The QuicFiles window: a link to Trip photos.zip with its QR code, a download at 62%, and who may open it](/images/app-link.png)
 
+## Send a file in three steps
+
+No account, no tracking, and no logs on our side: QuicFiles has no server of its own.
+
+### Pick
+
+Choose a file, a few files or a whole folder.
+
+### Share
+
+QuicFiles makes a private link, with a key of its own inside.
+
+### Send
+
+Paste the link into a message to the recipient. They open it in their browser, and the file is theirs.
+
 ## Download
 
 ### Mac

@@ -98,7 +98,7 @@ export default async function Home(): Promise<React.ReactElement> {
     const second = pairOf[name]
     if (second && sections[second]) {
       return (
-        <section key={name} className="row row-halves">
+        <section key={name} className={`row row-halves row-${idOf(name)}`}>
           <Part name={name} html={html} />
           <Part name={second} html={sections[second] ?? ''} />
         </section>
@@ -107,7 +107,10 @@ export default async function Home(): Promise<React.ReactElement> {
     const { intro, columns } = columnsOf(html)
     if (columns.length > 0) {
       return (
-        <section key={name} className={columns.length === 4 ? 'row row-thirds row-quarters' : 'row row-thirds'}>
+        <section
+          key={name}
+          className={`row row-thirds row-${idOf(name)}${columns.length === 4 ? ' row-quarters' : ''}`}
+        >
           <Part name={name} html={intro} />
           {columns.map((column) => (
             <div key={column.title} className="row-column">
@@ -121,13 +124,13 @@ export default async function Home(): Promise<React.ReactElement> {
     const { text, code } = codeOf(html)
     if (!code) {
       return (
-        <section key={name} className="row">
+        <section key={name} className={`row row-${idOf(name)}`}>
           <Part name={name} html={text} />
         </section>
       )
     }
     return (
-      <section key={name} className="row row-wide">
+      <section key={name} className={`row row-wide row-${idOf(name)}`}>
         <Part name={name} html={text} />
         <div className="row-side">
           <div className="prose" dangerouslySetInnerHTML={{ __html: code }} />

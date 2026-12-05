@@ -32,7 +32,15 @@ const landing = defineCollection({
   path: '/',
   // Few on purpose: the page says what QuicFiles is for and lets the documentation explain the rest
   // 'In the app' is the picture beside the hero, not a row of its own (app/page.tsx)
-  sections: ['In the app', 'Download', 'Your files stay yours', 'Near or far', 'Check it is really them', 'Always at hand'],
+  sections: [
+    'In the app',
+    'Send a file in three steps',
+    'Download',
+    'Your files stay yours',
+    'Check it is really them',
+    'Near or far',
+    'Always at hand',
+  ],
   archetype: defineDocumentArchetype({
     id: 'site/landing',
     label: 'Landing',
