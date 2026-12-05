@@ -3,8 +3,9 @@
 // on a machine whose keychain does not hold the key, so a release is never signed with a key that
 // installed copies would refuse.
 //
-// Sparkle has written the private half as the 32-byte seed, and in older versions as the 64-byte secret
-// (seed, then public key) with or without the public key after it: the seed comes first in each.
+// Sparkle 2 writes the 32-byte seed, from which the public key is worked out. A key made by an older
+// Sparkle is 96 bytes: a 64-byte expanded secret (not the seed) and then the public key, which is read as
+// it is. Any other length is refused.
 //
 // Usage: swift sparkle-public-key.swift <private-key-file>
 import CryptoKit
@@ -14,10 +15,11 @@ let arguments = CommandLine.arguments
 guard arguments.count == 2,
       let text = try? String(contentsOfFile: arguments[1], encoding: .utf8),
       let key = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-      [32, 64, 96].contains(key.count),
-      let signing = try? Curve25519.Signing.PrivateKey(rawRepresentation: key.prefix(32))
+      let publicKey = key.count == 96
+        ? key.suffix(32)
+        : key.count == 32 ? try? Curve25519.Signing.PrivateKey(rawRepresentation: key).publicKey.rawRepresentation : nil
 else {
     FileHandle.standardError.write(Data("usage: sparkle-public-key.swift <private-key-file> (base64, as generate_keys -x writes it)\n".utf8))
     exit(1)
 }
-print(signing.publicKey.rawRepresentation.base64EncodedString())
+print(Data(publicKey).base64EncodedString())

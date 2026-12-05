@@ -62,7 +62,8 @@ jobs:
           set -euo pipefail
           brew install xcodegen cloudflared swiftlint
           rustup show active-toolchain
-          cloudflared --version
+          # The cloudflared that goes inside the app is Homebrew's of the day: say which, for the record.
+          echo "Bundled: $(cloudflared --version)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # A keychain of its own, made for this run and deleted after it, holds the Developer ID certificate.
       - name: Put the Developer ID certificate in a keychain for this run
@@ -147,10 +148,12 @@ jobs:
           - name: Linux arm64
             runner: ubuntu-22.04-arm
             archive: linux-arm64
-          # x64 runs on Windows on Arm too, under its emulation.
+          # x64 runs on Windows on Arm too, under its emulation. The C runtime is linked in, so the programs
+          # start on a Windows without the Visual C++ runtime installed.
           - name: Windows x64
             runner: windows-2025
             archive: windows-x64
+            rustflags: -C target-feature=+crt-static
     defaults:
       run:
         shell: bash
@@ -169,6 +172,8 @@ jobs:
             libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev
 
       - name: Build the app, the service and the command line
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           set -euo pipefail
           rustup show active-toolchain
