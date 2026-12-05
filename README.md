@@ -106,7 +106,7 @@ For a device on the same network that has nothing but a shell and curl (a router
 address, and puts on the clipboard a command to paste into the device's terminal:
 
 ```
-curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin' 'https://192.168.1.20:52814/<token>/download'
+curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin.quicfiles-4f2a' 'https://192.168.1.20:52814/<token>/download' && mv -f 'firmware.bin.quicfiles-4f2a' 'firmware.bin'
 ```
 
 - **Nothing in between.** No Cloudflare, no relay: the device connects straight to this machine. No port is
@@ -118,11 +118,14 @@ curl -fk --pinnedpubkey 'sha256//…' -C - -o 'firmware.bin' 'https://192.168.1.
   differ, so nothing else on the network can pose as this machine.
 - **The same limits as a link:** the 256-bit token, the number of downloads, the expiry, and Stop. No
   passphrase or email access: curl cannot type them, and the token is the secret.
-- **Resumes.** `-C -` goes on from what is already in the file, so after a break, run the same command
-  again. `-f` keeps an error page from being saved as the file.
+- **Resumes.** The file arrives under a name of this link's own and gets its real name only when all of
+  it is there, so after a break, run the same command again: `-C -` goes on from where it stopped, and
+  never onto an older file that has the same name. `-f` keeps an error page from being saved as the file.
 - **On Windows,** copy the Windows form (**Copy for Windows**): it runs `curl.exe`, as `curl` in Windows
   PowerShell is its own `Invoke-WebRequest`, and it is quoted so it works in PowerShell and the Command
-  Prompt alike. Windows' curl checks the pinned key too.
+  Prompt alike: what either shell would act on in a file name, and anything that would point outside the
+  folder, becomes `_`. Windows' curl checks the pinned key too. One command for both shells cannot rename
+  on success, so it does not resume: run again, it fetches the whole file.
 
 For files that should touch no one else's servers at all, and a recipient on the same network, use
 **secure send**:

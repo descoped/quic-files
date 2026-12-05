@@ -197,31 +197,44 @@ impl Connected<IncomingStream<'_, TlsListener>> for Peer {
 }
 
 /// The command to paste into the other machine's terminal: it fetches the file into the folder it runs
-/// in, checks this link's key, fails on an error page rather than saving it, and run again, goes on from
-/// where it stopped.
-pub fn curl_command(url: &str, pin: &str, name: &str) -> String {
+/// in, checks this link's key, and fails on an error page rather than saving it. It downloads into a name
+/// of this link's own (`<name>.quicfiles-<id>`) and gives the file its name only once all of it arrived: run
+/// again after a break, it goes on from where it stopped, and it never resumes onto an older file that
+/// happens to have the same name.
+pub fn curl_command(url: &str, pin: &str, name: &str, id: &str) -> String {
+    let part = shell_quote(&format!("{name}.quicfiles-{id}"));
     format!(
-        "curl -fk --pinnedpubkey '{pin}' -C - -o {} '{url}/download'",
+        "curl -fk --pinnedpubkey '{pin}' -C - -o {part} '{url}/download' && mv -f {part} {}",
         shell_quote(name)
     )
 }
 
 /// The same for Windows, in PowerShell or the Command Prompt: `curl.exe`, as `curl` in Windows PowerShell
-/// is its own Invoke-WebRequest. Windows' curl checks the pin too (Schannel, since curl 7.58.1).
+/// is its own Invoke-WebRequest. Windows' curl checks the pin too (Schannel, since curl 7.58.1). One
+/// command for both shells has no `&&` (Windows PowerShell 5.1 lacks it), so it cannot rename on success:
+/// it writes the whole file again each time rather than resume onto whatever has the same name.
 pub fn curl_command_windows(url: &str, pin: &str, name: &str) -> String {
     format!(
-        "curl.exe -fk --pinnedpubkey \"{pin}\" -C - -o {} \"{url}/download\"",
+        "curl.exe -fk --pinnedpubkey \"{pin}\" -o {} \"{url}/download\"",
         windows_quote(name)
     )
 }
 
 /// `s` in double quotes for both PowerShell and the Command Prompt: what either would act on inside them
-/// (`$` and `` ` `` in PowerShell, `%` in the Command Prompt, `"` in both, control characters) becomes `_`.
+/// becomes `_`. That is `$` and `` ` `` in PowerShell, which also ends a string at a typographic double
+/// quote (“ ” „), `%` in the Command Prompt, `"` in both, and control characters. So are `\`, `/` and `:`,
+/// which would make curl write elsewhere than the folder the command runs in (the name is a file name,
+/// never a path).
 fn windows_quote(s: &str) -> String {
     let clean: String = s
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '"' | '$' | '`' | '%') {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '"' | '\u{201C}' | '\u{201D}' | '\u{201E}' | '$' | '`' | '%' | '\\' | '/' | ':'
+                )
+            {
                 '_'
             } else {
                 c
@@ -249,10 +262,11 @@ mod tests {
         assert_eq!(shell_quote("Trip photos.zip"), "'Trip photos.zip'");
         assert_eq!(shell_quote("it's $(here).txt"), r"'it'\''s $(here).txt'");
         assert_eq!(shell_quote("a\nb"), "'a_b'");
-        let cmd = curl_command("https://192.168.1.20:5000/ab", "sha256//x=", "f");
+        let cmd = curl_command("https://192.168.1.20:5000/ab", "sha256//x=", "f", "c3");
         assert_eq!(
             cmd,
-            "curl -fk --pinnedpubkey 'sha256//x=' -C - -o 'f' 'https://192.168.1.20:5000/ab/download'"
+            "curl -fk --pinnedpubkey 'sha256//x=' -C - -o 'f.quicfiles-c3' \
+             'https://192.168.1.20:5000/ab/download' && mv -f 'f.quicfiles-c3' 'f'"
         );
         assert_eq!(
             curl_command_windows(
@@ -260,9 +274,18 @@ mod tests {
                 "sha256//x=",
                 "it's $5 %PATH%.zip"
             ),
-            "curl.exe -fk --pinnedpubkey \"sha256//x=\" -C - -o \"it's _5 _PATH_.zip\" \
+            "curl.exe -fk --pinnedpubkey \"sha256//x=\" -o \"it's _5 _PATH_.zip\" \
              \"https://192.168.1.20:5000/ab/download\""
         );
+        // PowerShell ends a double-quoted string at a typographic quote too, which would let a name run
+        // a command; a backslash, slash or colon would let curl write outside the folder.
+        assert_eq!(windows_quote("a\u{201D};calc;#.zip"), "\"a_;calc;#.zip\"");
+        assert_eq!(windows_quote("\u{201C}Report\u{201E}.pdf"), "\"_Report_.pdf\"");
+        assert_eq!(
+            windows_quote(r"..\..\Startup\x.bat"),
+            "\".._.._Startup_x.bat\""
+        );
+        assert_eq!(windows_quote("27: specs/v2.pdf"), "\"27_ specs_v2.pdf\"");
     }
 
     #[test]
@@ -337,7 +360,7 @@ mod tests {
         };
         // Another key, as a machine pretending to be this one would have: refused, nothing saved.
         let other = Tls::new(ip).unwrap();
-        let refused = run(curl_command(&url, other.pin(), "got.bin")).await;
+        let refused = run(curl_command(&url, other.pin(), "got.bin", "t1")).await;
         // 90: CURLE_SSL_PINNEDPUBKEYNOTMATCH.
         assert_eq!(
             refused.status.code(),
@@ -346,16 +369,20 @@ mod tests {
             String::from_utf8_lossy(&refused.stderr)
         );
         assert!(!out.path().join("got.bin").exists());
+        assert!(!out.path().join("got.bin.quicfiles-t1").exists());
 
-        // Broken off after 100 kB, then the same command again.
-        std::fs::write(out.path().join("got.bin"), &data[..100_000]).unwrap();
-        let got = run(curl_command(&url, tls.pin(), "got.bin")).await;
+        // An older file of the same name is in the folder, and this link's download broke off after
+        // 100 kB; the same command again goes on from there and replaces the older file whole.
+        std::fs::write(out.path().join("got.bin"), vec![9u8; 200_000]).unwrap();
+        std::fs::write(out.path().join("got.bin.quicfiles-t1"), &data[..100_000]).unwrap();
+        let got = run(curl_command(&url, tls.pin(), "got.bin", "t1")).await;
         assert!(
             got.status.success(),
             "{}",
             String::from_utf8_lossy(&got.stderr)
         );
         assert_eq!(std::fs::read(out.path().join("got.bin")).unwrap(), data);
+        assert!(!out.path().join("got.bin.quicfiles-t1").exists());
         assert_eq!(share.completed.load(Ordering::SeqCst), 1);
     }
 }

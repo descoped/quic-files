@@ -222,7 +222,7 @@ pub async fn start(
     let url = format!("{base}/{token}");
     let curl = pin
         .as_ref()
-        .map(|pin| network::curl_command(&url, pin, &source.name));
+        .map(|pin| network::curl_command(&url, pin, &source.name, &id));
     let curl_windows = pin
         .as_ref()
         .map(|pin| network::curl_command_windows(&url, pin, &source.name));
