@@ -86,7 +86,7 @@ struct LiveDaemonTests {
         #expect(curl.contains("--pinnedpubkey 'sha256//"))
         // Downloads under a name of the link's own, and renames it once all of it is there.
         #expect(curl.contains("-o 'router'\\''s firmware.bin.quicfiles-\(share.id)'"))
-        #expect(curl.hasSuffix("&& mv -f 'router'\\''s firmware.bin.quicfiles-\(share.id)' 'router'\\''s firmware.bin'"))
+        #expect(curl.hasSuffix("&& mv -f -- 'router'\\''s firmware.bin.quicfiles-\(share.id)' 'router'\\''s firmware.bin'"))
         let windows = try #require(share.curlWindows)
         #expect(windows.hasPrefix("curl.exe -fk --pinnedpubkey \"sha256//"))
         #expect(windows.contains("-o \"router's firmware.bin\""))

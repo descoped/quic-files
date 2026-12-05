@@ -292,7 +292,7 @@ impl Connected<IncomingStream<'_, TlsListener>> for Peer {
 pub fn curl_command(url: &str, pin: &str, name: &str, id: &str) -> String {
     let part = shell_quote(&format!("{name}.quicfiles-{id}"));
     format!(
-        "curl -fk --pinnedpubkey '{pin}' -C - -o {part} '{url}/download' && mv -f {part} {}",
+        "curl -fk --pinnedpubkey '{pin}' -C - -o {part} '{url}/download' && mv -f -- {part} {}",
         shell_quote(name)
     )
 }
@@ -354,7 +354,12 @@ mod tests {
         assert_eq!(
             cmd,
             "curl -fk --pinnedpubkey 'sha256//x=' -C - -o 'f.quicfiles-c3' \
-             'https://192.168.1.20:5000/ab/download' && mv -f 'f.quicfiles-c3' 'f'"
+             'https://192.168.1.20:5000/ab/download' && mv -f -- 'f.quicfiles-c3' 'f'"
+        );
+        // A name that starts with `-` is a name to mv, not an option.
+        assert!(
+            curl_command("https://192.168.1.20:5000/ab", "sha256//x=", "-x.bin", "c3")
+                .ends_with("&& mv -f -- '-x.bin.quicfiles-c3' '-x.bin'")
         );
         assert_eq!(
             curl_command_windows(
