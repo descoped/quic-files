@@ -651,29 +651,34 @@ export component AppWindow inherits Window {
                     opacity: root.send-path != "" ? 1 : 0.6;
                     wrap: word-wrap;
                 }
+                // `primary`, not `checkable`: a checkable button flips its own `checked` when clicked, which
+                // replaces the binding, so a button once clicked stayed lit after another was chosen.
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     Button {
                         text: "Direct";
-                        checkable: true;
-                        checked: root.send-kind == SendKind.direct;
+                        primary: root.send-kind == SendKind.direct;
+                        accessible-checkable: true;
+                        accessible-checked: root.send-kind == SendKind.direct;
                         clicked => {
                             root.send-kind = SendKind.direct;
                         }
                     }
                     Button {
                         text: "Link";
-                        checkable: true;
-                        checked: root.send-kind == SendKind.link;
+                        primary: root.send-kind == SendKind.link;
+                        accessible-checkable: true;
+                        accessible-checked: root.send-kind == SendKind.link;
                         clicked => {
                             root.send-kind = SendKind.link;
                         }
                     }
                     Button {
                         text: "Network (curl)";
-                        checkable: true;
-                        checked: root.send-kind == SendKind.network;
+                        primary: root.send-kind == SendKind.network;
+                        accessible-checkable: true;
+                        accessible-checked: root.send-kind == SendKind.network;
                         clicked => {
                             root.send-kind = SendKind.network;
                         }
