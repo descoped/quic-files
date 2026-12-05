@@ -3,7 +3,7 @@ name: Site
 # Builds the site (site/, a krantho static site: a landing page, and the markdown files in docs/ as the documentation)
 # and publishes it to GitHub Pages when either changes on main, and when a release is published, so the download
 # buttons lead to the new files. Nothing of the Rust or Swift build runs here. Pages is set to publish from GitHub
-# Actions, on the custom domain quicfiles.descoped.io.
+# Actions, on the custom domain quicfiles.app.
 #
 # On a pull request that changes the site's dependencies it builds the site and checks its links without publishing.
 # Other pull requests build nothing here.
@@ -77,13 +77,13 @@ jobs:
           path: site/public/_krantho
           key: krantho-images-${{ hashFiles('docs/images/**', 'site/pnpm-lock.yaml', 'site/krantho.config.ts') }}
           restore-keys: krantho-images-
-      # Where Pages serves the site (https://quicfiles.descoped.io, the custom domain), which every page's canonical
+      # Where Pages serves the site (https://quicfiles.app, the custom domain), which every page's canonical
       # link, the sitemap and robots.txt name; on the domain's root. Pages reports http:// until HTTPS is enforced; the
       # site is served over https either way. A pull request, which does not publish, builds for the same domain. The
       # token lets the build ask GitHub for the latest release's downloads.
       - run: KRANTHO_SITE_BASE_URL="https://${BASE_URL#*://}" pnpm run build
         env:
-          BASE_URL: ${{ steps.pages.outputs.base_url || 'https://quicfiles.descoped.io' }}
+          BASE_URL: ${{ steps.pages.outputs.base_url || 'https://quicfiles.app' }}
           GITHUB_TOKEN: ${{ github.token }}
       # A link to a page, a heading or a file of the repository that does not exist fails the deploy
       - run: pnpm run check-links
