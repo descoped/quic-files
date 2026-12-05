@@ -1,0 +1,51 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Release builds for Windows and Linux (`just desktop-build`)
+/dist
+
+# macOS
+.DS_Store
+._*
+
+# Xcode: builds, per-user state
+macos-app/build/
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.dSYM
+*.dSYM.zip
+*.ipa
+*.xcarchive
+
+# The Xcode project is generated from macos-app/project.yml (`just app-gen` runs XcodeGen)
+macos-app/*.xcodeproj/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Local developer overrides (copy macos-app/Local.xcconfig.example)
+macos-app/Local.xcconfig
+
+# Signing and secrets: never committed
+.env
+.env.*
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+AuthKey_*
+
+# Editors and tools
+.idea/
+.vscode/
+.claude/settings.local.json
+.claude/*.lock

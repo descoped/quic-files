@@ -1,0 +1,105 @@
+name: QuicFiles
+options:
+  bundleIdPrefix: io.descoped.quicfiles
+  # macOS 26 brought the current design, so nothing older needs a second code path.
+  deploymentTarget:
+    macOS: "26.0"
+  # The Xcode this project was last checked against. Do not let Xcode edit the generated project; change
+  # this file and run `xcodegen generate`.
+  xcodeVersion: "27.2"
+  defaultConfig: Debug
+packages:
+  # The updater: checks the release feed and installs a new version on the owner's yes. Pinned to one
+  # version, the same as dedupd's.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    # The daemon is built for this Mac's architecture only.
+    ARCHS: arm64
+    DEAD_CODE_STRIPPING: YES
+    # The build script runs cargo outside the project folder.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  QuicFiles:
+    type: application
+    platform: macOS
+    sources:
+      - QuicFiles
+      - path: ../LICENSE
+        type: file
+        buildPhase: resources
+    configFiles:
+      Debug: Developer.xcconfig
+      Release: Developer.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: QuicFiles
+        PRODUCT_BUNDLE_IDENTIFIER: io.descoped.quicfiles.app
+        INFOPLIST_FILE: QuicFiles/Info.plist
+        # The hardened runtime is on in every build: Apple notarises nothing without it, and a debug build
+        # should behave like the released one.
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: "Apple Development"
+          CODE_SIGN_STYLE: Automatic
+        # A release build is what people download, outside the App Store: Developer ID, with a signed time
+        # from Apple, as notarisation requires.
+        Release:
+          CODE_SIGN_IDENTITY: "Developer ID Application"
+          CODE_SIGN_STYLE: Manual
+          OTHER_CODE_SIGN_FLAGS: --timestamp
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+    preBuildScripts:
+      - script: |
+          CARGO_TOML="$SRCROOT/../Cargo.toml"
+          XCCONFIG="$SRCROOT/Version.xcconfig"
+          VERSION=$(grep '^version' "$CARGO_TOML" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          NEW=$(printf '// Synced from Cargo.toml\nMARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %s\n' "$VERSION" "$VERSION")
+          [ "$NEW" = "$(cat "$XCCONFIG" 2>/dev/null)" ] || printf '%s\n' "$NEW" > "$XCCONFIG"
+        name: Sync Version from Cargo.toml
+        basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - script: |
+          sh "$SRCROOT/scripts/bundle-daemon.sh"
+        name: Put quicfilesd and cloudflared inside the app
+        basedOnDependencyAnalysis: false
+      - script: |
+          PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          if command -v swiftlint >/dev/null 2>&1; then
+            swiftlint lint --quiet --config "$SRCROOT/.swiftlint.yml"
+          else
+            echo "warning: SwiftLint not installed; run 'brew install swiftlint'"
+          fi
+        name: SwiftLint
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - package: Sparkle
+    scheme:
+      testTargets:
+        - QuicFilesTests
+  QuicFilesTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - QuicFilesTests
+    configFiles:
+      Debug: Developer.xcconfig
+      Release: Developer.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.descoped.quicfiles.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/QuicFiles.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/QuicFiles"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: QuicFiles

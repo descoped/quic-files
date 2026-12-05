@@ -1,0 +1,1010 @@
+//! Direct transfers, contacts and pairing: files straight to or from a friend's QuicFiles, end to end
+//! encrypted, with nobody in between.
+//!
+//! The daemon keeps one node: an endpoint with this machine's own key (from the system's keystore) on a
+//! port that stays the same, so contacts find it again. It is opened the first time it is needed, and when
+//! the daemon starts if there are contacts, so they can push files here. Each transfer and pairing runs in
+//! the background; the app follows it through events and answers its questions (does the code match, take
+//! these files?) with `POST …/answer`.
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail};
+use quicfiles_core::{
+    api::{
+        ContactInfo, Direction, Event, JoinPairing, MeInfo, PairingInfo, PairingRole, PairingState,
+        ReceiveDirect, SendDirect, TransferFile, TransferInfo, TransferState,
+    },
+    util::random_hex,
+};
+use quicfiles_secure::{
+    Book, Contact, EndpointId, IncomingPush, Invite, Inviting, Listen, Manifest, Me, Node, Paired,
+    PushTo, ReceiveEvent, SendEvent, Sender, Ticket, contacts,
+};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+/// How often progress is reported.
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+
+/// Something under way that may ask the owner a question: a transfer or a pairing.
+struct Asking<T> {
+    info: Mutex<T>,
+    /// Waits for the owner's answer, when it asks.
+    answer: Mutex<Option<oneshot::Sender<bool>>>,
+    cancel: CancellationToken,
+    events: broadcast::Sender<Event>,
+    event: fn(T) -> Event,
+}
+
+impl<T: Clone> Asking<T> {
+    fn info(&self) -> T {
+        self.info.lock().expect("info lock").clone()
+    }
+
+    /// Changes it and tells the app.
+    fn update(&self, change: impl FnOnce(&mut T)) {
+        let info = {
+            let mut info = self.info.lock().expect("info lock");
+            change(&mut info);
+            info.clone()
+        };
+        let _ = self.events.send((self.event)(info));
+    }
+
+    /// Puts a question to the owner (`change` says which) and waits for the answer. No answer, or a cancel,
+    /// is no.
+    async fn ask(&self, change: impl FnOnce(&mut T)) -> bool {
+        let (tx, rx) = oneshot::channel();
+        *self.answer.lock().expect("answer lock") = Some(tx);
+        self.update(change);
+        tokio::select! {
+            answer = rx => answer.unwrap_or(false),
+            () = self.cancel.cancelled() => false,
+        }
+    }
+
+    fn answer(&self, accept: bool) -> Result<()> {
+        let Some(tx) = self.answer.lock().expect("answer lock").take() else {
+            bail!("it is not waiting for an answer");
+        };
+        let _ = tx.send(accept);
+        Ok(())
+    }
+}
+
+type Transfer = Asking<TransferInfo>;
+type Pairing = Asking<PairingInfo>;
+
+enum Ending {
+    Done(Option<PathBuf>),
+    Cancelled(String),
+}
+
+pub struct Direct {
+    home: PathBuf,
+    /// Whether the machine's key is kept in the system's keystore; not for a test daemon.
+    keystore: bool,
+    events: broadcast::Sender<Event>,
+    book: Mutex<Book>,
+    node: tokio::sync::Mutex<Option<Arc<Node>>>,
+    transfers: Mutex<HashMap<String, Arc<Transfer>>>,
+    pairings: Mutex<HashMap<String, Arc<Pairing>>>,
+    stop: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl Direct {
+    pub fn new(
+        home: PathBuf,
+        keystore: bool,
+        events: broadcast::Sender<Event>,
+        stop: CancellationToken,
+        tasks: TaskTracker,
+    ) -> Result<Arc<Direct>> {
+        let book = Book::load(&home.join("contacts.json"))?;
+        Ok(Arc::new(Direct {
+            home,
+            keystore,
+            events,
+            book: Mutex::new(book),
+            node: tokio::sync::Mutex::default(),
+            transfers: Mutex::default(),
+            pairings: Mutex::default(),
+            stop,
+            tasks,
+        }))
+    }
+
+    /// With contacts, opens the node at once, so they can push files here.
+    pub fn start(self: &Arc<Self>) {
+        if self.book().contacts.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            if let Err(e) = this.node().await {
+                crate::log(format!("direct transfers cannot listen: {e:#}"));
+            }
+        });
+    }
+
+    fn book(&self) -> std::sync::MutexGuard<'_, Book> {
+        self.book.lock().expect("book lock")
+    }
+
+    fn save(&self, book: &Book) -> Result<()> {
+        book.save(&self.home.join("contacts.json"))
+    }
+
+    /// This machine's settings, made with defaults the first time.
+    fn me(&self) -> Me {
+        let mut book = self.book();
+        if let Some(me) = &book.me {
+            return me.clone();
+        }
+        let me = Me {
+            name: default_name(),
+            port: contacts::new_port(),
+            public: None,
+            receive_dir: Some(downloads()),
+        };
+        book.me = Some(me.clone());
+        let _ = self.save(&book);
+        me
+    }
+
+    /// The node, opened the first time it is needed.
+    async fn node(self: &Arc<Self>) -> Result<Arc<Node>> {
+        let mut slot = self.node.lock().await;
+        if let Some(node) = slot.as_ref() {
+            return Ok(node.clone());
+        }
+        let me = self.me();
+        let key = {
+            let (file, keystore) = (self.home.join("identity.key"), self.keystore);
+            tokio::task::spawn_blocking(move || contacts::identity(&file, keystore)).await??
+        };
+        let listen = Listen {
+            port: Some(me.port),
+            public: me.public.map(|ip| SocketAddr::new(ip, me.port)),
+        };
+        let (node, inbox) = match Node::bind(key.clone(), &listen).await {
+            Ok(bound) => bound,
+            // The usual port is taken by something else: another one, kept from now on. Not when a port is
+            // forwarded by hand: that one is the only way in.
+            Err(e) if me.public.is_none() => {
+                let port = contacts::new_port();
+                crate::log(format!("port {} is taken ({e:#}); using {port}", me.port));
+                {
+                    let mut book = self.book();
+                    if let Some(me) = book.me.as_mut() {
+                        me.port = port;
+                    }
+                    let _ = self.save(&book);
+                }
+                Node::bind(
+                    key,
+                    &Listen {
+                        port: Some(port),
+                        public: None,
+                    },
+                )
+                .await?
+            }
+            Err(e) => return Err(e),
+        };
+        node.set_contacts(self.book().contacts.iter().map(|c| c.id));
+        crate::log(format!(
+            "direct transfers listen on {} ({})",
+            node.addrs()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            if node.reachable_from_internet() {
+                "reachable from the internet"
+            } else {
+                "this network only"
+            }
+        ));
+        let this = self.clone();
+        self.tasks.spawn(async move { this.inbox(inbox).await });
+        *slot = Some(node.clone());
+        Ok(node)
+    }
+
+    // MARK: Me and contacts
+
+    pub fn me_info(&self) -> MeInfo {
+        let me = self.me();
+        let reachable = self
+            .node
+            .try_lock()
+            .ok()
+            .and_then(|n| n.as_ref().map(|n| n.reachable_from_internet()));
+        MeInfo {
+            name: me.name,
+            port: me.port,
+            public: me.public,
+            receive_dir: me.receive_dir.unwrap_or_else(downloads),
+            reachable_from_internet: reachable,
+        }
+    }
+
+    pub async fn set_me(self: &Arc<Self>, new: MeInfo) -> Result<MeInfo> {
+        let name = new.name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            bail!("the name must have 1 to 64 characters");
+        }
+        if new.port < 1024 {
+            bail!("the port must be 1024 or above");
+        }
+        if !new.receive_dir.is_dir() {
+            bail!("{} is not a folder", new.receive_dir.display());
+        }
+        let old = self.me();
+        let me = Me {
+            name: name.to_owned(),
+            port: new.port,
+            public: new.public,
+            receive_dir: Some(new.receive_dir),
+        };
+        {
+            let mut book = self.book();
+            book.me = Some(me.clone());
+            self.save(&book)?;
+        }
+        // A new port or public address takes effect when the node opens again: at once if nothing runs.
+        if (old.port, old.public) != (me.port, me.public) && self.is_idle() {
+            if let Some(node) = self.node.lock().await.take() {
+                node.close().await;
+            }
+            self.start();
+        }
+        Ok(self.me_info())
+    }
+
+    fn is_idle(&self) -> bool {
+        self.transfers.lock().expect("transfers lock").is_empty()
+            && self.pairings.lock().expect("pairings lock").is_empty()
+    }
+
+    pub fn contacts(&self) -> Vec<ContactInfo> {
+        self.book().contacts.iter().map(contact_info).collect()
+    }
+
+    pub fn rename_contact(&self, id: &str, name: &str) -> Result<ContactInfo> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            bail!("the name must have 1 to 64 characters");
+        }
+        let info = {
+            let mut book = self.book();
+            let contact = book
+                .contacts
+                .iter_mut()
+                .find(|c| c.id.to_string() == id)
+                .context("no such contact")?;
+            contact.name = name.to_owned();
+            let info = contact_info(contact);
+            self.save(&book)?;
+            info
+        };
+        self.contacts_changed();
+        Ok(info)
+    }
+
+    pub async fn remove_contact(&self, id: &str) -> Result<()> {
+        let ids: Vec<EndpointId> = {
+            let mut book = self.book();
+            let before = book.contacts.len();
+            book.contacts.retain(|c| c.id.to_string() != id);
+            if book.contacts.len() == before {
+                bail!("no such contact");
+            }
+            self.save(&book)?;
+            book.contacts.iter().map(|c| c.id).collect()
+        };
+        if let Some(node) = self.node.lock().await.as_ref() {
+            node.set_contacts(ids);
+        }
+        self.contacts_changed();
+        Ok(())
+    }
+
+    /// Every contact's name, by key.
+    fn names(&self) -> HashMap<EndpointId, String> {
+        self.book()
+            .contacts
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect()
+    }
+
+    fn contact(&self, id: &str) -> Result<Contact> {
+        self.book()
+            .contacts
+            .iter()
+            .find(|c| c.id.to_string() == id)
+            .cloned()
+            .context("no such contact")
+    }
+
+    fn contacts_changed(&self) {
+        let _ = self.events.send(Event::ContactsChanged {
+            contacts: self.contacts(),
+        });
+    }
+
+    /// A contact was heard from at these addresses: remembered, for the next time it is sent to.
+    fn seen(&self, id: EndpointId, addrs: Vec<SocketAddr>) -> Option<String> {
+        let name = {
+            let mut book = self.book();
+            let contact = book.contacts.iter_mut().find(|c| c.id == id)?;
+            if !addrs.is_empty() {
+                contact.addrs = addrs;
+            }
+            contact.last_seen = now_secs();
+            let name = contact.name.clone();
+            let _ = self.save(&book);
+            name
+        };
+        self.contacts_changed();
+        Some(name)
+    }
+
+    fn paired(&self, node: &Node, paired: Paired) -> String {
+        let ids: Vec<EndpointId> = {
+            let mut book = self.book();
+            book.add(Contact {
+                id: paired.id,
+                name: paired.name.clone(),
+                addrs: paired.addrs,
+                paired_at: now_secs(),
+                last_seen: now_secs(),
+            });
+            let _ = self.save(&book);
+            book.contacts.iter().map(|c| c.id).collect()
+        };
+        node.set_contacts(ids);
+        self.contacts_changed();
+        self.book()
+            .contact(&paired.id)
+            .map_or(paired.name, |c| c.name.clone())
+    }
+
+    // MARK: Transfers
+
+    pub fn transfers(&self) -> Vec<TransferInfo> {
+        let mut list: Vec<TransferInfo> = self
+            .transfers
+            .lock()
+            .expect("transfers lock")
+            .values()
+            .map(|t| t.info())
+            .collect();
+        list.sort_by_key(|t| t.created_at);
+        list
+    }
+
+    pub fn transfer(&self, id: &str) -> Option<TransferInfo> {
+        self.transfers
+            .lock()
+            .expect("transfers lock")
+            .get(id)
+            .map(|t| t.info())
+    }
+
+    pub fn answer_transfer(&self, id: &str, accept: bool) -> Result<()> {
+        let t = self
+            .transfers
+            .lock()
+            .expect("transfers lock")
+            .get(id)
+            .cloned();
+        t.context("no such transfer")?.answer(accept)
+    }
+
+    pub fn cancel_transfer(&self, id: &str) -> Result<()> {
+        let t = self
+            .transfers
+            .lock()
+            .expect("transfers lock")
+            .get(id)
+            .cloned();
+        t.context("no such transfer")?.cancel.cancel();
+        Ok(())
+    }
+
+    fn add_transfer(&self, mut info: TransferInfo) -> Result<Arc<Transfer>> {
+        let mut map = self.transfers.lock().expect("transfers lock");
+        info.id = new_id(|id| map.contains_key(id))?;
+        let t = Arc::new(Asking {
+            info: Mutex::new(info.clone()),
+            answer: Mutex::default(),
+            cancel: self.stop.child_token(),
+            events: self.events.clone(),
+            event: |transfer| Event::TransferUpdated { transfer },
+        });
+        map.insert(info.id.clone(), t.clone());
+        drop(map);
+        let _ = self.events.send(Event::TransferUpdated { transfer: info });
+        Ok(t)
+    }
+
+    fn end_transfer(&self, t: &Transfer, result: Result<Ending>) {
+        t.update(|i| match result {
+            Ok(Ending::Done(saved)) => {
+                i.state = TransferState::Done;
+                i.done = i.total;
+                i.saved = saved;
+                i.message = None;
+            }
+            Ok(Ending::Cancelled(why)) => {
+                i.state = TransferState::Cancelled;
+                i.message = Some(why);
+            }
+            Err(e) => {
+                i.state = TransferState::Failed;
+                i.message = Some(sentence(&format!("{e:#}")));
+            }
+        });
+        let id = t.info().id;
+        self.transfers.lock().expect("transfers lock").remove(&id);
+    }
+
+    /// Lists and checksums what is sent and answers with the ticket. To a contact, it is pushed; otherwise,
+    /// or if the contact cannot be reached, it waits, in the background, for the friend to come with the
+    /// ticket.
+    pub async fn send(self: &Arc<Self>, req: SendDirect) -> Result<TransferInfo> {
+        let to = req.to.as_deref().map(|id| self.contact(id)).transpose()?;
+        let node = self.node().await?;
+        // Only the contact it is sent to is let in without a code (`push` trusts it): anyone else who comes
+        // with the ticket, another contact too, is asked for the code, as the files were not meant for them.
+        let sender = Sender::prepare(&node, &req.path, &req.include).await?;
+        let m = sender.manifest();
+        let t = self.add_transfer(TransferInfo {
+            id: String::new(),
+            direction: Direction::Send,
+            name: m.name.clone(),
+            path: req.path.clone(),
+            ticket: Some(sender.ticket().to_string()),
+            reachable_from_internet: sender.reachable_from_internet(),
+            state: TransferState::Waiting,
+            code: None,
+            files: files(m),
+            total: m.total(),
+            done: 0,
+            message: to
+                .as_ref()
+                .map(|c| format!("Offering it to {} directly…", c.name)),
+            saved: None,
+            created_at: now_secs(),
+            contact: to.as_ref().map(|c| c.name.clone()),
+            show_ticket: to.is_none(),
+        })?;
+        let info = t.info();
+        let (this, from_name) = (self.clone(), self.me().name);
+        self.tasks.spawn(async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let names = this.names();
+            let pump = tokio::spawn(follow_sending(rx, t.clone(), names));
+            let ask = t.clone();
+            let confirm = move |code: String| {
+                let ask = ask.clone();
+                async move {
+                    ask.ask(|i| {
+                        i.state = TransferState::ConfirmCode;
+                        i.code = Some(code);
+                        i.message = None;
+                    })
+                    .await
+                }
+            };
+            let sending = async {
+                match &to {
+                    Some(c) => {
+                        let to = PushTo {
+                            id: c.id,
+                            addrs: c.addrs.clone(),
+                            from_name,
+                        };
+                        match sender.push(to, confirm, tx).await? {
+                            true => Ok(Ending::Done(None)),
+                            false => Ok(Ending::Cancelled(format!("{} declined it.", c.name))),
+                        }
+                    }
+                    None => sender.run(confirm, tx).await.map(|()| Ending::Done(None)),
+                }
+            };
+            let result = tokio::select! {
+                r = sending => r,
+                () = t.cancel.cancelled() => Ok(Ending::Cancelled("You cancelled it.".into())),
+            };
+            let _ = pump.await;
+            this.end_transfer(&t, result);
+        });
+        Ok(info)
+    }
+
+    /// Starts connecting to the sender in the ticket; the transfer goes on in the background.
+    pub async fn receive(self: &Arc<Self>, req: ReceiveDirect) -> Result<TransferInfo> {
+        let ticket: Ticket = req.ticket.parse()?;
+        if !req.dest.is_dir() {
+            bail!("{} is not a folder", req.dest.display());
+        }
+        let node = self.node().await?;
+        if ticket.sender == node.id() {
+            bail!("this is your own ticket: give it to your friend");
+        }
+        let contact = self.book().contact(&ticket.sender).map(|c| c.name.clone());
+        let t = self.add_transfer(TransferInfo {
+            id: String::new(),
+            direction: Direction::Receive,
+            name: String::new(),
+            path: req.dest.clone(),
+            ticket: None,
+            reachable_from_internet: node.reachable_from_internet(),
+            state: TransferState::Waiting,
+            code: None,
+            files: Vec::new(),
+            total: 0,
+            done: 0,
+            message: None,
+            saved: None,
+            created_at: now_secs(),
+            contact,
+            show_ticket: false,
+        })?;
+        let info = t.info();
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let pump = tokio::spawn(follow_receiving(rx, t.clone()));
+            let ask = t.clone();
+            let accept = move |m: Manifest| async move { offered(&ask, &m).await };
+            let result = tokio::select! {
+                r = quicfiles_secure::receive(node.endpoint(), &ticket, &req.dest, accept, tx) => {
+                    r.map(|saved| match saved {
+                        Some(path) => Ending::Done(Some(path)),
+                        None => Ending::Cancelled("You declined it; nothing was saved.".into()),
+                    })
+                }
+                () = t.cancel.cancelled() => Ok(Ending::Cancelled("You cancelled it.".into())),
+            };
+            let _ = pump.await;
+            this.end_transfer(&t, result);
+        });
+        Ok(info)
+    }
+
+    /// Files contacts push, as they come.
+    async fn inbox(self: Arc<Self>, mut pushes: mpsc::UnboundedReceiver<IncomingPush>) {
+        loop {
+            tokio::select! {
+                push = pushes.recv() => match push {
+                    Some(push) => self.incoming(push),
+                    None => return,
+                },
+                () = self.stop.cancelled() => return,
+            }
+        }
+    }
+
+    fn incoming(self: &Arc<Self>, push: IncomingPush) {
+        let Some(name) = self.seen(push.from, push.addrs.clone()) else {
+            return;
+        };
+        let dest = self.me_info().receive_dir;
+        let Ok(t) = self.add_transfer(TransferInfo {
+            id: String::new(),
+            direction: Direction::Receive,
+            name: String::new(),
+            path: dest.clone(),
+            ticket: None,
+            reachable_from_internet: false,
+            state: TransferState::Waiting,
+            code: None,
+            files: Vec::new(),
+            total: 0,
+            done: 0,
+            message: None,
+            saved: None,
+            created_at: now_secs(),
+            contact: Some(name),
+            show_ticket: false,
+        }) else {
+            return;
+        };
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            if !offered(&t, &push.manifest).await {
+                push.decline().await;
+                this.end_transfer(&t, Ok(Ending::Cancelled("You declined it.".into())));
+                return;
+            }
+            let (tx, rx) = mpsc::unbounded_channel();
+            let pump = tokio::spawn(follow_receiving(rx, t.clone()));
+            let result = tokio::select! {
+                r = push.accept(&dest, tx) => r.map(|p| Ending::Done(Some(p))),
+                () = t.cancel.cancelled() => Ok(Ending::Cancelled("You cancelled it.".into())),
+            };
+            let _ = pump.await;
+            this.end_transfer(&t, result);
+        });
+    }
+
+    // MARK: Pairing
+
+    pub fn pairings(&self) -> Vec<PairingInfo> {
+        let mut list: Vec<PairingInfo> = self
+            .pairings
+            .lock()
+            .expect("pairings lock")
+            .values()
+            .map(|p| p.info())
+            .collect();
+        list.sort_by_key(|p| p.created_at);
+        list
+    }
+
+    pub fn answer_pairing(&self, id: &str, accept: bool) -> Result<()> {
+        let p = self
+            .pairings
+            .lock()
+            .expect("pairings lock")
+            .get(id)
+            .cloned();
+        p.context("no such pairing")?.answer(accept)
+    }
+
+    pub fn cancel_pairing(&self, id: &str) -> Result<()> {
+        let p = self
+            .pairings
+            .lock()
+            .expect("pairings lock")
+            .get(id)
+            .cloned();
+        p.context("no such pairing")?.cancel.cancel();
+        Ok(())
+    }
+
+    fn add_pairing(
+        &self,
+        role: PairingRole,
+        invite: Option<String>,
+        peer: Option<String>,
+    ) -> Result<Arc<Pairing>> {
+        let mut map = self.pairings.lock().expect("pairings lock");
+        let info = PairingInfo {
+            id: new_id(|id| map.contains_key(id))?,
+            role,
+            state: PairingState::Waiting,
+            code: None,
+            invite,
+            peer,
+            message: None,
+            created_at: now_secs(),
+        };
+        let p = Arc::new(Asking {
+            info: Mutex::new(info.clone()),
+            answer: Mutex::default(),
+            cancel: self.stop.child_token(),
+            events: self.events.clone(),
+            event: |pairing| Event::PairingUpdated { pairing },
+        });
+        map.insert(info.id.clone(), p.clone());
+        drop(map);
+        let _ = self.events.send(Event::PairingUpdated { pairing: info });
+        Ok(p)
+    }
+
+    fn end_pairing(&self, node: &Node, p: &Pairing, result: Result<Option<Paired>>) {
+        let outcome = result.map(|paired| paired.map(|paired| self.paired(node, paired)));
+        p.update(|i| match outcome {
+            Ok(Some(name)) => {
+                i.state = PairingState::Done;
+                i.message = Some(format!("{name} is a contact now."));
+                i.peer = Some(name);
+            }
+            Ok(None) => {
+                i.state = PairingState::Cancelled;
+                i.message = Some("You cancelled it.".into());
+            }
+            Err(e) => {
+                i.state = PairingState::Failed;
+                i.message = Some(sentence(&format!("{e:#}")));
+            }
+        });
+        let id = p.info().id;
+        self.pairings.lock().expect("pairings lock").remove(&id);
+    }
+
+    /// Makes an invite for a friend and waits, in the background, for the friend to join with it.
+    pub async fn invite(self: &Arc<Self>) -> Result<PairingInfo> {
+        let node = self.node().await?;
+        let inviting = Inviting::new(&node, &self.me().name)?;
+        let p = self.add_pairing(
+            PairingRole::Invite,
+            Some(inviting.invite().to_string()),
+            None,
+        )?;
+        let info = p.info();
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            let ask = p.clone();
+            let confirm = move |code: String, name: String| {
+                let ask = ask.clone();
+                async move {
+                    ask.ask(|i| {
+                        i.state = PairingState::ConfirmCode;
+                        i.code = Some(code);
+                        i.peer = Some(name);
+                    })
+                    .await
+                }
+            };
+            let result = tokio::select! {
+                r = inviting.run(confirm) => r.map(Some),
+                () = p.cancel.cancelled() => Ok(None),
+            };
+            this.end_pairing(&node, &p, result);
+        });
+        Ok(info)
+    }
+
+    /// Joins with a friend's invite, in the background.
+    pub async fn join(self: &Arc<Self>, req: JoinPairing) -> Result<PairingInfo> {
+        let invite: Invite = req.invite.parse()?;
+        let node = self.node().await?;
+        if invite.inviter == node.id() {
+            bail!("this is your own invite: give it to your friend");
+        }
+        let p = self.add_pairing(PairingRole::Join, None, Some(invite.name.clone()))?;
+        let info = p.info();
+        let (this, my_name) = (self.clone(), self.me().name);
+        self.tasks.spawn(async move {
+            let shown = p.clone();
+            let joining = quicfiles_secure::join(&node, &invite, &my_name, move |code| {
+                shown.update(|i| {
+                    i.state = PairingState::ShowCode;
+                    i.code = Some(code);
+                });
+            });
+            let result = tokio::select! {
+                r = joining => r.map(Some),
+                () = p.cancel.cancelled() => Ok(None),
+            };
+            this.end_pairing(&node, &p, result);
+        });
+        Ok(info)
+    }
+}
+
+/// Shows the owner what is offered and waits for the answer.
+async fn offered(t: &Transfer, m: &Manifest) -> bool {
+    let accepted = t
+        .ask(|i| {
+            i.state = TransferState::Offered;
+            i.name = m.name.clone();
+            i.files = files(m);
+            i.total = m.total();
+            i.message = None;
+        })
+        .await;
+    if accepted {
+        t.update(|i| i.state = TransferState::Transferring);
+    }
+    accepted
+}
+
+fn contact_info(c: &Contact) -> ContactInfo {
+    ContactInfo {
+        id: c.id.to_string(),
+        name: c.name.clone(),
+        addrs: c.addrs.iter().map(ToString::to_string).collect(),
+        paired_at: c.paired_at,
+        last_seen: c.last_seen,
+    }
+}
+
+fn files(m: &Manifest) -> Vec<TransferFile> {
+    m.files
+        .iter()
+        .map(|f| TransferFile {
+            path: f.path.clone(),
+            size: f.size,
+        })
+        .collect()
+}
+
+fn new_id(taken: impl Fn(&str) -> bool) -> Result<String> {
+    loop {
+        let id = format!("d{}", random_hex(4)?);
+        if !taken(&id) {
+            return Ok(id);
+        }
+    }
+}
+
+/// Bytes moved so far, per file, reported at most twice a second with the speed since the last report.
+struct Meter {
+    per_file: Vec<u64>,
+    last_at: Instant,
+    last_done: u64,
+}
+
+impl Meter {
+    fn new() -> Meter {
+        Meter {
+            per_file: Vec::new(),
+            last_at: Instant::now(),
+            last_done: 0,
+        }
+    }
+
+    fn set(&mut self, t: &Transfer, index: usize, offset: u64) {
+        if self.per_file.len() <= index {
+            self.per_file.resize(index + 1, 0);
+        }
+        self.per_file[index] = offset;
+        let done: u64 = self.per_file.iter().sum();
+        let (id, total) = {
+            let mut info = t.info.lock().expect("info lock");
+            info.done = done;
+            (info.id.clone(), info.total)
+        };
+        let elapsed = self.last_at.elapsed();
+        if elapsed >= PROGRESS_EVERY || done == total {
+            let speed = (done.saturating_sub(self.last_done) as f64 / elapsed.as_secs_f64()) as u64;
+            self.last_at = Instant::now();
+            self.last_done = done;
+            let _ = t.events.send(Event::TransferProgress {
+                id,
+                done,
+                total,
+                bytes_per_sec: speed,
+            });
+        }
+    }
+}
+
+async fn follow_sending(
+    mut rx: mpsc::UnboundedReceiver<SendEvent>,
+    t: Arc<Transfer>,
+    names: HashMap<EndpointId, String>,
+) {
+    let mut meter = Meter::new();
+    let them = t.info().contact.unwrap_or_else(|| "your friend".into());
+    while let Some(event) = rx.recv().await {
+        match event {
+            SendEvent::Pushed => t.update(|i| {
+                i.message = Some(format!("{them} has the list of files and decides whether to take it."));
+            }),
+            SendEvent::Unreachable { reason } => t.update(|i| {
+                i.show_ticket = true;
+                i.message = Some(format!(
+                    "Could not reach {them} directly ({reason}). Give them the ticket instead: as a contact, \
+                     they need no code."
+                ));
+            }),
+            SendEvent::Offered { peer, code_checked } => t.update(|i| {
+                i.state = TransferState::Transferring;
+                // Whoever came with the ticket may turn out to be a contact.
+                if let Some(name) = names.get(&peer) {
+                    i.contact = Some(name.clone());
+                }
+                i.message = Some(match (&i.contact, code_checked) {
+                    (_, true) => "The code matched. Sending directly.".into(),
+                    (Some(name), false) => format!("{name} took it. Sending directly."),
+                    (None, false) => "Sending directly.".into(),
+                });
+            }),
+            SendEvent::Progress { index, offset } => meter.set(&t, index, offset),
+            SendEvent::Interrupted { reason } => t.update(|i| {
+                i.state = TransferState::Waiting;
+                i.message = Some(format!(
+                    "The connection dropped ({reason}). {} can try again to resume.",
+                    capital(&them)
+                ));
+            }),
+            SendEvent::Refused { reason } => t.update(|i| {
+                i.state = TransferState::Waiting;
+                i.code = None;
+                i.message = Some(format!("Refused: {reason}. Still waiting for {them}."));
+            }),
+            SendEvent::Confirm { .. } => {}
+        }
+    }
+}
+
+async fn follow_receiving(mut rx: mpsc::UnboundedReceiver<ReceiveEvent>, t: Arc<Transfer>) {
+    let mut meter = Meter::new();
+    let contact = t.info().contact;
+    while let Some(event) = rx.recv().await {
+        match event {
+            // A contact knows this machine by its key and asks no code.
+            ReceiveEvent::Code { code } => t.update(|i| {
+                i.code = Some(code);
+                match &contact {
+                    Some(name) => i.message = Some(format!("Connected to {name}, a contact.")),
+                    None => i.state = TransferState::ShowCode,
+                }
+            }),
+            ReceiveEvent::Progress { index, offset } => meter.set(&t, index, offset),
+            ReceiveEvent::Verified { index } => {
+                let size = t
+                    .info
+                    .lock()
+                    .expect("info lock")
+                    .files
+                    .get(index)
+                    .map_or(0, |f| f.size);
+                meter.set(&t, index, size);
+            }
+        }
+    }
+}
+
+/// The name this machine gives itself at first: the computer's name.
+fn default_name() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+    {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    for var in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(name) = std::env::var(var)
+            && !name.trim().is_empty()
+        {
+            return name.trim().to_owned();
+        }
+    }
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "QuicFiles".into())
+}
+
+/// The user's Downloads folder.
+fn downloads() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join("Downloads"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn capital(text: &str) -> String {
+    let mut s: String = text.chars().take(1).flat_map(char::to_uppercase).collect();
+    s.push_str(&text.chars().skip(1).collect::<String>());
+    s
+}
+
+/// A message as a sentence: a capital first, a full stop last.
+fn sentence(text: &str) -> String {
+    let mut s = capital(text);
+    if !s.ends_with('.') {
+        s.push('.');
+    }
+    s
+}

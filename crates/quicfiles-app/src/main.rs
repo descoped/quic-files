@@ -1,0 +1,757 @@
+//! QuicFiles for Windows and Linux. The window talks to `quicfilesd`, the service beside it that does
+//! the sharing, the same one the Mac app and the command line use: it starts it when it is not running,
+//! follows its events and puts the owner's answers to it.
+//!
+//! The Slint event loop runs on the main thread; the service is talked to from a Tokio runtime, and what
+//! it says is drawn by handing plain rows to the event loop.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod format;
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+
+use anyhow::{Context, Result};
+use quicfiles_client::Client;
+use quicfiles_core::api::{
+    ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole, PairingState,
+    ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
+};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+slint::include_modules!();
+
+const PAGE_SEND: i32 = 0;
+const PAGE_TRANSFERS: i32 = 2;
+const PAGE_CONTACTS: i32 = 3;
+const PAGE_LINKS: i32 = 4;
+
+/// What the service has said, as the window shows it.
+#[derive(Default)]
+struct Data {
+    transfers: BTreeMap<String, TransferInfo>,
+    speeds: HashMap<String, u64>,
+    contacts: Vec<ContactInfo>,
+    pairings: BTreeMap<String, PairingInfo>,
+    shares: BTreeMap<String, ShareInfo>,
+    /// Questions already brought to the owner's attention, so each one is only once.
+    asked: HashSet<String>,
+}
+
+struct App {
+    rt: tokio::runtime::Handle,
+    ui: slint::Weak<AppWindow>,
+    client: RwLock<Option<Client>>,
+    data: Mutex<Data>,
+    notice_seq: Mutex<u64>,
+}
+
+fn main() -> Result<()> {
+    let rt = tokio::runtime::Runtime::new()?;
+    let ui = AppWindow::new()?;
+    let app = Arc::new(App {
+        rt: rt.handle().clone(),
+        ui: ui.as_weak(),
+        client: RwLock::default(),
+        data: Mutex::default(),
+        notice_seq: Mutex::default(),
+    });
+    wire(&ui, &app);
+    rt.spawn(follow(app.clone()));
+    ui.run()?;
+    // Closing the window stops the service too, unless links are running or files are on their way: those
+    // go on, and the window finds them again when it opens.
+    if let Some(client) = app.client() {
+        let busy = {
+            let d = app.data.lock().expect("data lock");
+            !d.shares.is_empty() || d.transfers.values().any(|t| !t.state.is_finished())
+        };
+        if !busy {
+            let _ = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Connects to the service (starting it), loads what it has and follows its events; again when it stops.
+async fn follow(app: Arc<App>) {
+    loop {
+        app.status("Starting the sharing service…");
+        let client = match Client::connect(true).await {
+            Ok(Some(client)) => client,
+            Ok(None) => continue,
+            Err(e) => {
+                app.status(&format!("{e:#}"));
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+        };
+        // Events first, so nothing that happens while the lists load is missed.
+        let loaded = async {
+            let events = client.events().await?;
+            app.load(&client).await?;
+            anyhow::Ok(events)
+        };
+        let mut events = match loaded.await {
+            Ok(events) => events,
+            Err(e) => {
+                app.status(&format!("{e:#}"));
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+        };
+        *app.client.write().expect("client lock") = Some(client);
+        app.status("Connected to the sharing service.");
+        while let Ok(Some(event)) = events.next().await {
+            app.apply(event);
+        }
+        *app.client.write().expect("client lock") = None;
+        app.status("The sharing service stopped; starting it again…");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+impl App {
+    fn client(&self) -> Option<Client> {
+        self.client.read().expect("client lock").clone()
+    }
+
+    fn status(&self, text: &str) {
+        let text = SharedString::from(text);
+        let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_status(text));
+    }
+
+    /// A line across the top, for a while.
+    fn notice(self: &Arc<Self>, text: String) {
+        let seq = {
+            let mut seq = self.notice_seq.lock().expect("notice lock");
+            *seq += 1;
+            *seq
+        };
+        let _ = self
+            .ui
+            .upgrade_in_event_loop(move |ui| ui.set_notice(text.into()));
+        let this = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if *this.notice_seq.lock().expect("notice lock") == seq {
+                let _ = this
+                    .ui
+                    .upgrade_in_event_loop(|ui| ui.set_notice(SharedString::new()));
+            }
+        });
+    }
+
+    /// Runs `work` with the service; an error is shown as a notice.
+    fn act<F>(self: &Arc<Self>, work: impl FnOnce(Client) -> F + Send + 'static)
+    where
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let result = match this.client() {
+                Some(client) => work(client).await,
+                None => Err(anyhow::anyhow!(
+                    "the sharing service is not running yet; try again in a moment"
+                )),
+            };
+            if let Err(e) = result {
+                this.notice(format::sentence(&format!("{e:#}")));
+            }
+        });
+    }
+
+    async fn load(self: &Arc<Self>, client: &Client) -> Result<()> {
+        let (shares, transfers, contacts, pairings, me) = tokio::try_join!(
+            client.list(),
+            client.transfers(),
+            client.contacts(),
+            client.pairings(),
+            client.me(),
+        )?;
+        {
+            let mut d = self.data.lock().expect("data lock");
+            // What was under way here and the service no longer has, it lost when it stopped.
+            let running: HashSet<&str> = transfers.iter().map(|t| t.id.as_str()).collect();
+            for t in d.transfers.values_mut() {
+                if !t.state.is_finished() && !running.contains(t.id.as_str()) {
+                    t.state = TransferState::Failed;
+                    t.message = Some("The sharing service stopped before it finished.".into());
+                }
+            }
+            d.transfers
+                .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
+            d.shares = shares.into_iter().map(|s| (s.id.clone(), s)).collect();
+            d.contacts = contacts;
+            d.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
+        }
+        self.show_me(me, true);
+        self.render();
+        Ok(())
+    }
+
+    /// Asks the service again whether it can be reached from the internet, for Settings.
+    fn refresh_reach(self: &Arc<Self>) {
+        let this = self.clone();
+        self.act(move |c| async move {
+            let reach = format::reach(c.me().await?.reachable_from_internet);
+            let _ = this
+                .ui
+                .upgrade_in_event_loop(move |ui| ui.set_me_reach(reach.into()));
+            Ok(())
+        });
+    }
+
+    /// Fills Settings (and, the first time, where received files go) from what the service says.
+    fn show_me(&self, me: MeInfo, first: bool) {
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_me_name(me.name.into());
+            ui.set_me_port(me.port.to_string().into());
+            ui.set_me_public(
+                me.public
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            ui.set_me_dir(me.receive_dir.display().to_string().into());
+            ui.set_me_reach(format::reach(me.reachable_from_internet).into());
+            if first && ui.get_receive_dir().is_empty() {
+                ui.set_receive_dir(me.receive_dir.display().to_string().into());
+            }
+        });
+    }
+
+    fn apply(self: &Arc<Self>, event: Event) {
+        let mut page = None;
+        {
+            let mut d = self.data.lock().expect("data lock");
+            match event {
+                Event::ShareStarted { share } | Event::ShareChanged { share } => {
+                    d.shares.insert(share.id.clone(), share);
+                }
+                Event::DownloadStarted { id, .. } => {
+                    if let Some(s) = d.shares.get_mut(&id) {
+                        s.active_downloads += 1;
+                    }
+                }
+                Event::DownloadInterrupted { id, .. } => {
+                    if let Some(s) = d.shares.get_mut(&id) {
+                        s.active_downloads = s.active_downloads.saturating_sub(1);
+                    }
+                }
+                Event::DownloadCompleted { id, completed, .. } => {
+                    if let Some(s) = d.shares.get_mut(&id) {
+                        s.completed = completed;
+                        s.active_downloads = s.active_downloads.saturating_sub(1);
+                    }
+                }
+                Event::ShareEnded { id, reason } => {
+                    if let Some(s) = d.shares.remove(&id) {
+                        drop(d);
+                        self.notice(format!(
+                            "The link for {} ended: {}.",
+                            s.name,
+                            reason.describe()
+                        ));
+                        self.render();
+                        return;
+                    }
+                }
+                Event::TransferUpdated { transfer } => {
+                    // The first transfer opens the service's node: whether it can be reached is known now.
+                    if !d.transfers.contains_key(&transfer.id) {
+                        self.refresh_reach();
+                    }
+                    if matches!(
+                        transfer.state,
+                        TransferState::ConfirmCode | TransferState::Offered
+                    ) && d
+                        .asked
+                        .insert(format!("{}{:?}", transfer.id, transfer.state))
+                    {
+                        page = Some(PAGE_TRANSFERS);
+                    }
+                    if transfer.state.is_finished() {
+                        d.speeds.remove(&transfer.id);
+                    }
+                    d.transfers.insert(transfer.id.clone(), transfer);
+                }
+                Event::TransferProgress {
+                    id,
+                    done,
+                    total,
+                    bytes_per_sec,
+                } => {
+                    if let Some(t) = d.transfers.get_mut(&id) {
+                        t.done = done;
+                        t.total = total;
+                    }
+                    d.speeds.insert(id, bytes_per_sec);
+                }
+                Event::PairingUpdated { pairing } => match pairing.state {
+                    PairingState::Done | PairingState::Failed | PairingState::Cancelled => {
+                        d.pairings.remove(&pairing.id);
+                        if pairing.state != PairingState::Cancelled
+                            && let Some(message) = pairing.message
+                        {
+                            drop(d);
+                            self.notice(message);
+                            self.render();
+                            return;
+                        }
+                    }
+                    _ => {
+                        if pairing.state == PairingState::ConfirmCode
+                            && d.asked.insert(format!("{}{:?}", pairing.id, pairing.state))
+                        {
+                            page = Some(PAGE_CONTACTS);
+                        }
+                        d.pairings.insert(pairing.id.clone(), pairing);
+                    }
+                },
+                Event::ContactsChanged { contacts } => {
+                    d.contacts = contacts;
+                    self.refresh_reach();
+                }
+                Event::Progress { .. } | Event::WrongPassphrase { .. } => return,
+            }
+        }
+        if let Some(page) = page {
+            let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_page(page));
+        }
+        self.render();
+    }
+
+    /// Draws everything from `data`.
+    fn render(&self) {
+        let d = self.data.lock().expect("data lock");
+        let mut transfers: Vec<&TransferInfo> = d.transfers.values().collect();
+        transfers.sort_by_key(|t| std::cmp::Reverse(t.created_at));
+        let asking = transfers
+            .iter()
+            .filter(|t| matches!(t.state, TransferState::ConfirmCode | TransferState::Offered))
+            .count();
+        let transfers: Vec<TransferRow> = transfers
+            .into_iter()
+            .map(|t| transfer_row(t, d.speeds.get(&t.id).copied().unwrap_or(0)))
+            .collect();
+        let pairings: Vec<PairingRow> = d.pairings.values().map(pairing_row).collect();
+        let pairings_asking = d
+            .pairings
+            .values()
+            .filter(|p| p.state == PairingState::ConfirmCode)
+            .count();
+        let contacts: Vec<ContactRow> = d
+            .contacts
+            .iter()
+            .map(|c| ContactRow {
+                id: c.id.clone().into(),
+                name: c.name.clone().into(),
+                seen: format::seen(c.last_seen).into(),
+            })
+            .collect();
+        let recipients: Vec<SharedString> =
+            std::iter::once("A one-off ticket (with a code)".into())
+                .chain(d.contacts.iter().map(|c| c.name.clone().into()))
+                .collect();
+        let links: Vec<LinkRow> = d.shares.values().map(link_row).collect();
+        drop(d);
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_transfers(ModelRc::new(VecModel::from(transfers)));
+            ui.set_transfers_asking(i32::try_from(asking).unwrap_or(i32::MAX));
+            ui.set_pairings(ModelRc::new(VecModel::from(pairings)));
+            ui.set_pairings_asking(i32::try_from(pairings_asking).unwrap_or(i32::MAX));
+            ui.set_contacts(ModelRc::new(VecModel::from(contacts)));
+            if ui.get_recipient_index() as usize >= recipients.len() {
+                ui.set_recipient_index(0);
+            }
+            ui.set_recipients(ModelRc::new(VecModel::from(recipients)));
+            ui.set_links(ModelRc::new(VecModel::from(links)));
+        });
+    }
+
+    fn contact_id(&self, index: i32) -> Option<String> {
+        let d = self.data.lock().expect("data lock");
+        usize::try_from(index - 1)
+            .ok()
+            .and_then(|i| d.contacts.get(i))
+            .map(|c| c.id.clone())
+    }
+}
+
+fn state_name(state: TransferState) -> &'static str {
+    match state {
+        TransferState::Waiting => "waiting",
+        TransferState::ConfirmCode => "confirm_code",
+        TransferState::ShowCode => "show_code",
+        TransferState::Offered => "offered",
+        TransferState::Transferring => "transferring",
+        TransferState::Done => "done",
+        TransferState::Failed => "failed",
+        TransferState::Cancelled => "cancelled",
+    }
+}
+
+fn transfer_row(t: &TransferInfo, speed: u64) -> TransferRow {
+    let sending = t.direction == Direction::Send;
+    let who = t.contact.as_deref().unwrap_or("a friend");
+    let mut detail = if sending {
+        format!("To {who}")
+    } else {
+        format!("From {who}")
+    };
+    if !t.files.is_empty() {
+        let n = t.files.len();
+        detail.push_str(&format!(
+            " · {} · {}",
+            if n == 1 {
+                "1 file".into()
+            } else {
+                format!("{n} files")
+            },
+            format::bytes(t.total)
+        ));
+    }
+    let title = if t.name.is_empty() {
+        "Waiting for the list of files".to_owned()
+    } else {
+        t.name.clone()
+    };
+    let mut files: Vec<String> = t
+        .files
+        .iter()
+        .take(8)
+        .map(|f| format!("{}  ({})", f.path, format::bytes(f.size)))
+        .collect();
+    if t.files.len() > 8 {
+        files.push(format!("… and {} more", t.files.len() - 8));
+    }
+    if !sending {
+        files.push(format!("To be saved in {}", t.path.display()));
+    }
+    let mut progress = format!("{} of {}", format::bytes(t.done), format::bytes(t.total));
+    if speed > 0 {
+        progress.push_str(&format!(" · {}/s", format::bytes(speed)));
+    }
+    TransferRow {
+        id: t.id.clone().into(),
+        title: title.into(),
+        detail: detail.into(),
+        sending,
+        state: state_name(t.state).into(),
+        code: t.code.clone().unwrap_or_default().into(),
+        ticket: t.ticket.clone().unwrap_or_default().into(),
+        show_ticket: t.show_ticket,
+        reachable: t.reachable_from_internet,
+        message: t.message.clone().unwrap_or_default().into(),
+        fraction: if t.total == 0 {
+            0.0
+        } else {
+            (t.done as f64 / t.total as f64) as f32
+        },
+        progress: progress.into(),
+        files: files.join("\n").into(),
+        saved: t
+            .saved
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+            .into(),
+        finished: t.state.is_finished(),
+    }
+}
+
+fn pairing_row(p: &PairingInfo) -> PairingRow {
+    PairingRow {
+        id: p.id.clone().into(),
+        inviting: p.role == PairingRole::Invite,
+        state: match p.state {
+            PairingState::Waiting => "waiting",
+            PairingState::ConfirmCode => "confirm_code",
+            PairingState::ShowCode => "show_code",
+            PairingState::Done => "done",
+            PairingState::Failed => "failed",
+            PairingState::Cancelled => "cancelled",
+        }
+        .into(),
+        code: p.code.clone().unwrap_or_default().into(),
+        invite: p.invite.clone().unwrap_or_default().into(),
+        peer: p
+            .peer
+            .clone()
+            .unwrap_or_else(|| "your friend".into())
+            .into(),
+        message: p.message.clone().unwrap_or_default().into(),
+    }
+}
+
+fn link_row(s: &ShareInfo) -> LinkRow {
+    let mut detail = format!(
+        "{} · {} of {} download{} · ends {}",
+        format::bytes(s.len),
+        s.completed,
+        s.max_downloads,
+        if s.max_downloads == 1 { "" } else { "s" },
+        format::until(s.expires_at)
+    );
+    if s.active_downloads > 0 {
+        detail.push_str(&format!(" · {} downloading now", s.active_downloads));
+    }
+    if s.passphrase {
+        detail.push_str(" · passphrase");
+    }
+    LinkRow {
+        id: s.id.clone().into(),
+        name: s.name.clone().into(),
+        link: s.link.clone().into(),
+        detail: detail.into(),
+    }
+}
+
+/// Opens a folder in the system's file manager.
+fn open_folder(path: &str) {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener).arg(path).spawn();
+}
+
+/// Connects the window's buttons to the service.
+fn wire(ui: &AppWindow, app: &Arc<App>) {
+    // The clipboard lives as long as the window: on Linux, what was copied goes when it is dropped.
+    let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> =
+        Rc::new(RefCell::new(arboard::Clipboard::new().ok()));
+
+    let weak = ui.as_weak();
+    ui.on_choose_file(move || {
+        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_file()) {
+            ui.set_send_path(path.display().to_string().into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_choose_folder(move || {
+        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
+            ui.set_send_path(path.display().to_string().into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_choose_receive_dir(move || {
+        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
+            ui.set_receive_dir(path.display().to_string().into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_choose_me_dir(move || {
+        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
+            ui.set_me_dir(path.display().to_string().into());
+        }
+    });
+
+    let (weak, this) = (ui.as_weak(), app.clone());
+    ui.on_send(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let path = PathBuf::from(ui.get_send_path().as_str());
+        ui.set_busy(true);
+        let weak = weak.clone();
+        let done = move |page: Option<i32>| {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_busy(false);
+                if let Some(page) = page {
+                    ui.set_send_path(SharedString::new());
+                    ui.set_link_passphrase(SharedString::new());
+                    ui.set_page(page);
+                }
+            });
+        };
+        if ui.get_send_direct() {
+            let to = this.contact_id(ui.get_recipient_index());
+            this.act(move |client| async move {
+                let sent = client
+                    .send_direct(&SendDirect {
+                        path,
+                        include: Vec::new(),
+                        to,
+                    })
+                    .await;
+                done(sent.is_ok().then_some(PAGE_TRANSFERS));
+                sent.map(drop)
+            });
+        } else {
+            let expires_secs = [3600, 86_400, 7 * 86_400]
+                .get(ui.get_link_expiry_index() as usize)
+                .copied()
+                .unwrap_or(86_400);
+            let max_downloads = ui.get_link_downloads().trim().parse().unwrap_or(1).max(1);
+            let passphrase = Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty());
+            this.act(move |client| async move {
+                let made = client
+                    .create(&CreateShare {
+                        path,
+                        expires_secs,
+                        max_downloads,
+                        allow: Vec::new(),
+                        passphrase,
+                        local: false,
+                        include: Vec::new(),
+                    })
+                    .await;
+                done(made.is_ok().then_some(PAGE_LINKS));
+                made.map(drop)
+            });
+        }
+    });
+
+    let (weak, this) = (ui.as_weak(), app.clone());
+    ui.on_receive(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let ticket: String = ui.get_receive_ticket().split_whitespace().collect();
+        let dest = PathBuf::from(ui.get_receive_dir().as_str());
+        let weak = weak.clone();
+        this.act(move |client| async move {
+            client
+                .receive_direct(&ReceiveDirect { ticket, dest })
+                .await?;
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                ui.set_receive_ticket(SharedString::new());
+                ui.set_page(PAGE_TRANSFERS);
+            });
+            Ok(())
+        });
+    });
+
+    let (weak, board) = (ui.as_weak(), clipboard.clone());
+    ui.on_paste_ticket(move || {
+        let text = board.borrow_mut().as_mut().and_then(|b| b.get_text().ok());
+        if let (Some(ui), Some(text)) = (weak.upgrade(), text) {
+            ui.set_receive_ticket(text.trim().into());
+        }
+    });
+
+    let this = app.clone();
+    ui.on_copy(move |text| {
+        let copied = clipboard
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|b| b.set_text(text.to_string()).is_ok());
+        this.notice(if copied {
+            "Copied.".into()
+        } else {
+            "Could not copy: no clipboard here.".into()
+        });
+    });
+    ui.on_open(|path| open_folder(&path));
+
+    let this = app.clone();
+    ui.on_answer_transfer(move |id, accept| {
+        let id = id.to_string();
+        this.act(move |c| async move { c.answer_transfer(&id, accept).await });
+    });
+    let this = app.clone();
+    ui.on_cancel_transfer(move |id| {
+        let id = id.to_string();
+        this.act(move |c| async move { c.cancel_transfer(&id).await });
+    });
+    let this = app.clone();
+    ui.on_forget_transfer(move |id| {
+        this.data
+            .lock()
+            .expect("data lock")
+            .transfers
+            .remove(id.as_str());
+        this.render();
+    });
+    let this = app.clone();
+    ui.on_clear_finished(move || {
+        this.data
+            .lock()
+            .expect("data lock")
+            .transfers
+            .retain(|_, t| !t.state.is_finished());
+        this.render();
+    });
+
+    let this = app.clone();
+    ui.on_invite(move || this.act(|c| async move { c.invite().await.map(drop) }));
+    let (weak, this) = (ui.as_weak(), app.clone());
+    ui.on_join(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let invite: String = ui.get_join_invite().split_whitespace().collect();
+        let weak = weak.clone();
+        this.act(move |c| async move {
+            c.join(&invite).await?;
+            let _ = weak.upgrade_in_event_loop(|ui| ui.set_join_invite(SharedString::new()));
+            Ok(())
+        });
+    });
+    let this = app.clone();
+    ui.on_answer_pairing(move |id, accept| {
+        let id = id.to_string();
+        this.act(move |c| async move { c.answer_pairing(&id, accept).await });
+    });
+    let this = app.clone();
+    ui.on_cancel_pairing(move |id| {
+        let id = id.to_string();
+        this.act(move |c| async move { c.cancel_pairing(&id).await });
+    });
+    let this = app.clone();
+    ui.on_remove_contact(move |id| {
+        let id = id.to_string();
+        this.act(move |c| async move { c.remove_contact(&id).await });
+    });
+    let this = app.clone();
+    ui.on_stop_link(move |id| {
+        let id = id.to_string();
+        this.act(move |c| async move { c.stop(&id).await });
+    });
+
+    let (weak, this) = (ui.as_weak(), app.clone());
+    ui.on_save_me(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let me = (|| -> Result<MeInfo> {
+            let public = ui.get_me_public();
+            Ok(MeInfo {
+                name: ui.get_me_name().trim().to_owned(),
+                port: ui
+                    .get_me_port()
+                    .trim()
+                    .parse()
+                    .context("the port is a number from 1024 to 65535")?,
+                public: match public.trim() {
+                    "" => None,
+                    ip => Some(
+                        ip.parse()
+                            .context("the public address is not an IP address")?,
+                    ),
+                },
+                receive_dir: PathBuf::from(ui.get_me_dir().as_str()),
+                reachable_from_internet: None,
+            })
+        })();
+        let me = match me {
+            Ok(me) => me,
+            Err(e) => return this.notice(format::sentence(&format!("{e:#}"))),
+        };
+        let app = this.clone();
+        this.act(move |c| async move {
+            let saved = c.set_me(&me).await?;
+            app.show_me(saved, false);
+            app.notice("Saved.".into());
+            Ok(())
+        });
+    });
+
+    ui.set_page(PAGE_SEND);
+}

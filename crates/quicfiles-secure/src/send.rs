@@ -1,0 +1,349 @@
+//! The sending side. Two ways to reach the recipient:
+//!
+//! - **A ticket.** The recipient connects with the ticket's secret. Anyone with the ticket could, so the
+//!   owner confirms a code the two read to each other first, unless the one who connects is the contact the
+//!   files are for: its key proves who it is. Any other contact is asked for the code like anyone else.
+//! - **A push to a contact.** The sender connects to the contact's machine where it was last seen and
+//!   offers the files; the contact's owner takes them or not. If the contact cannot be reached, it falls
+//!   back to the ticket, which the owner gives the contact another way.
+//!
+//! Either way the files are then served one by one, from an offset when the recipient resumes.
+
+use std::{
+    collections::HashSet,
+    io::SeekFrom,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use iroh::{EndpointAddr, EndpointId};
+use quicfiles_core::pinned::Pinned;
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    sync::mpsc::UnboundedSender,
+};
+
+use crate::{
+    ALPN_PUSH,
+    manifest::Manifest,
+    node::{Node, Route, Stream, Visitor, deliver},
+    ticket::Ticket,
+    verification_code,
+    wire::{self, Push, Request, Response},
+};
+
+/// How long to try to reach a contact before falling back to a ticket.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
+pub enum SendEvent {
+    /// Someone with the ticket connected; the owner should check this code with the recipient.
+    Confirm { code: String },
+    /// The contact's machine has the list of files; its owner decides.
+    Pushed,
+    /// The contact could not be reached directly; the ticket is the way now.
+    Unreachable { reason: String },
+    /// The recipient is taking the files: `peer`, after the owner confirmed its code, or the contact they
+    /// are for (no code).
+    Offered {
+        peer: EndpointId,
+        code_checked: bool,
+    },
+    /// Bytes of file `index` have gone out, up to `offset`.
+    Progress { index: usize, offset: u64 },
+    /// The connection dropped; the recipient can come back and resume.
+    Interrupted { reason: String },
+    /// Someone was not confirmed.
+    Refused { reason: String },
+}
+
+/// A contact to push to: its key and where it was last seen.
+#[derive(Debug, Clone)]
+pub struct PushTo {
+    pub id: EndpointId,
+    pub addrs: Vec<SocketAddr>,
+    /// The name this machine gives itself.
+    pub from_name: String,
+}
+
+pub struct Sender {
+    node: Arc<Node>,
+    route: Route<Visitor>,
+    ticket: Ticket,
+    manifest: Manifest,
+    /// Each file as it was listed: only that very file is sent.
+    sources: Vec<Pinned>,
+    /// Who is let in with the ticket without a code, its key proving who it is: the contact the files are
+    /// for, and nobody else.
+    trusted: HashSet<EndpointId>,
+}
+
+enum Outcome {
+    Finished,
+    Declined,
+    NotConfirmed,
+}
+
+impl Sender {
+    /// Lists and checksums what is shared and makes the ticket for it on `node`.
+    pub async fn prepare(node: &Arc<Node>, path: &Path, include: &[PathBuf]) -> Result<Sender> {
+        let (path, include) = (path.to_owned(), include.to_vec());
+        let (manifest, sources) =
+            tokio::task::spawn_blocking(move || Manifest::read(&path, &include)).await??;
+        // A name some system cannot hold (such as "a?.jpg" on Windows) is caught here, not at the friend's.
+        manifest
+            .check()
+            .context("rename it first, as your friend's system may not allow the name")?;
+        let route = node.offer()?;
+        let ticket = Ticket {
+            sender: node.id(),
+            addrs: node.addrs(),
+            token: route.token,
+        };
+        Ok(Sender {
+            node: node.clone(),
+            route,
+            ticket,
+            manifest,
+            sources,
+            trusted: HashSet::new(),
+        })
+    }
+
+    pub fn ticket(&self) -> &Ticket {
+        &self.ticket
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    pub fn reachable_from_internet(&self) -> bool {
+        self.node.reachable_from_internet()
+    }
+
+    /// Lets these in with the ticket without asking for the code.
+    pub fn trust(&mut self, ids: impl IntoIterator<Item = EndpointId>) {
+        self.trusted.extend(ids);
+    }
+
+    /// Pushes to the contact; if it cannot be reached, waits for it to come with the ticket instead.
+    /// Returns true once the contact has every file and has checked it, false if it declined.
+    pub async fn push<F: Future<Output = bool>>(
+        mut self,
+        to: PushTo,
+        confirm: impl FnMut(String) -> F,
+        events: UnboundedSender<SendEvent>,
+    ) -> Result<bool> {
+        self.trusted.insert(to.id);
+        let addr = to
+            .addrs
+            .iter()
+            .fold(EndpointAddr::new(to.id), |a, ip| a.with_ip_addr(*ip));
+        let connected =
+            tokio::time::timeout(PUSH_TIMEOUT, self.node.endpoint().connect(addr, ALPN_PUSH)).await;
+        let reason = match connected {
+            Ok(Ok(conn)) => match self.push_on(conn, &to, &events).await {
+                Ok(Outcome::Finished) => return Ok(true),
+                Ok(Outcome::Declined) => return Ok(false),
+                Ok(Outcome::NotConfirmed) => "the contact did not answer".to_owned(),
+                Err(e) => format!("{e:#}"),
+            },
+            Ok(Err(e)) => format!("{e:#}"),
+            Err(_) => format!("no answer within {} seconds", PUSH_TIMEOUT.as_secs()),
+        };
+        let _ = events.send(SendEvent::Unreachable { reason });
+        self.run(confirm, events).await.map(|()| true)
+    }
+
+    async fn push_on(
+        &self,
+        conn: iroh::endpoint::Connection,
+        to: &PushTo,
+        events: &UnboundedSender<SendEvent>,
+    ) -> Result<Outcome> {
+        let (mut tx, rx) = conn.open_bi().await?;
+        wire::write(
+            &mut tx,
+            &Push {
+                name: to.from_name.clone(),
+                addrs: self.node.addrs(),
+                manifest: self.manifest.clone(),
+            },
+        )
+        .await?;
+        let _ = events.send(SendEvent::Pushed);
+        let mut stream = Stream { conn, tx, rx };
+        let outcome = self.serve_files(&mut stream, events, Some(to.id)).await?;
+        if matches!(outcome, Outcome::Finished) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), stream.conn.closed()).await;
+        }
+        Ok(outcome)
+    }
+
+    /// Waits for the recipient to come with the ticket and sends everything. `confirm` is asked, with the
+    /// verification code, before anyone but a contact gets the list of files; only a confirmed recipient
+    /// may come back to resume. Returns once the recipient has every file and has checked it.
+    pub async fn run<F: Future<Output = bool>>(
+        mut self,
+        mut confirm: impl FnMut(String) -> F,
+        events: UnboundedSender<SendEvent>,
+    ) -> Result<()> {
+        let mut confirmed: Option<EndpointId> = None;
+        loop {
+            let mut visitor = self
+                .route
+                .incoming
+                .recv()
+                .await
+                .context("the node closed")?;
+            match self
+                .serve(&mut visitor, &mut confirmed, &mut confirm, &events)
+                .await
+            {
+                Ok(Outcome::Finished) => {
+                    // Let the recipient close first, so its last message is not cut off.
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(5), visitor.stream.conn.closed())
+                            .await;
+                    return Ok(());
+                }
+                Ok(Outcome::Declined) => bail!("the recipient declined"),
+                Ok(Outcome::NotConfirmed) => {
+                    let _ = events.send(SendEvent::Refused {
+                        reason: "you did not confirm the code, so nothing was sent".into(),
+                    });
+                }
+                Err(e) => {
+                    let _ = events.send(SendEvent::Interrupted {
+                        reason: format!("{e:#}"),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn serve<F: Future<Output = bool>>(
+        &self,
+        visitor: &mut Visitor,
+        confirmed: &mut Option<EndpointId>,
+        confirm: &mut impl FnMut(String) -> F,
+        events: &UnboundedSender<SendEvent>,
+    ) -> Result<Outcome> {
+        let peer = visitor.peer;
+        let stream = &mut visitor.stream;
+        // A contact, or a recipient already confirmed coming back to resume, goes straight on; anyone else,
+        // even with the right secret, has to be confirmed by the owner.
+        let code_checked = !self.trusted.contains(&peer);
+        if code_checked && *confirmed != Some(peer) {
+            let code = verification_code(&self.ticket.token, &self.node.id(), &peer);
+            let _ = events.send(SendEvent::Confirm { code: code.clone() });
+            if !confirm(code).await {
+                wire::write(
+                    &mut stream.tx,
+                    &Response::Refused {
+                        reason: "the sender did not confirm the code".into(),
+                    },
+                )
+                .await?;
+                deliver(&mut stream.tx).await;
+                return Ok(Outcome::NotConfirmed);
+            }
+            *confirmed = Some(peer);
+        }
+        wire::write(
+            &mut stream.tx,
+            &Response::Offer {
+                manifest: self.manifest.clone(),
+            },
+        )
+        .await?;
+        let _ = events.send(SendEvent::Offered { peer, code_checked });
+        self.serve_files(stream, events, None).await
+    }
+
+    /// Answers the recipient's requests for files until it is done. `pushed_to` names the contact when the
+    /// files were offered by a push: it may decline them, and its first request says it took them.
+    async fn serve_files(
+        &self,
+        stream: &mut Stream,
+        events: &UnboundedSender<SendEvent>,
+        pushed_to: Option<EndpointId>,
+    ) -> Result<Outcome> {
+        let pushed = pushed_to.is_some();
+        let mut first = true;
+        loop {
+            let request = wire::read(&mut stream.rx).await?;
+            if let Some(peer) = pushed_to
+                && first
+                && matches!(request, Request::Get { .. } | Request::Done)
+            {
+                let _ = events.send(SendEvent::Offered {
+                    peer,
+                    code_checked: false,
+                });
+            }
+            first = false;
+            match request {
+                Request::Get { index, offset } => {
+                    self.send_file(stream, index, offset, events).await?;
+                }
+                Request::Done => {
+                    let _ = stream.tx.finish();
+                    return Ok(Outcome::Finished);
+                }
+                Request::Decline if pushed => return Ok(Outcome::Declined),
+                Request::Decline | Request::Hello { .. } => {
+                    bail!("the recipient sent something out of turn")
+                }
+            }
+        }
+    }
+
+    async fn send_file(
+        &self,
+        stream: &mut Stream,
+        index: usize,
+        offset: u64,
+        events: &UnboundedSender<SendEvent>,
+    ) -> Result<()> {
+        let (entry, source) = self
+            .manifest
+            .files
+            .get(index)
+            .zip(self.sources.get(index))
+            .context("the recipient asked for a file that was not offered")?;
+        if offset > entry.size {
+            bail!(
+                "the recipient asked to resume past the end of {}",
+                entry.path
+            );
+        }
+        // If something else is at the path now, nothing of it is sent.
+        let mut file = source.reopen_async().await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+        let len = entry.size - offset;
+        wire::write(&mut stream.tx, &Response::Data { len }).await?;
+        // QUIC's flow control holds `write_all` until the recipient has room, so this goes at the
+        // recipient's pace and holds one buffer, never the file.
+        let mut buf = vec![0u8; 256 << 10];
+        let mut sent = 0;
+        while sent < len {
+            let want = usize::try_from((len - sent).min(buf.len() as u64))?;
+            let n = file.read(&mut buf[..want]).await?;
+            if n == 0 {
+                bail!("{} became shorter while it was being sent", entry.path);
+            }
+            stream.tx.write_all(&buf[..n]).await?;
+            sent += n as u64;
+            let _ = events.send(SendEvent::Progress {
+                index,
+                offset: offset + sent,
+            });
+        }
+        Ok(())
+    }
+}

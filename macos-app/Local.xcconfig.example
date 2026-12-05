@@ -1,0 +1,3 @@
+// Local developer overrides, NOT checked into git. Copy this file to Local.xcconfig to override the
+// committed settings, for example to sign with a different team.
+// DEVELOPMENT_TEAM =

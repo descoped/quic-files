@@ -1,0 +1,22 @@
+[package]
+name = "quicfiles-secure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3 = "1.8.9"
+data-encoding = "2.11.1"
+fs4.workspace = true
+getrandom.workspace = true
+iroh = "1.6.0"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+portmapper = "0.20.3"
+quicfiles-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["full"] }
+
+[dev-dependencies]
+tempfile.workspace = true

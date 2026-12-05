@@ -1,0 +1,17 @@
+included:
+  - QuicFiles
+  - QuicFilesTests
+excluded:
+  - QuicFiles.xcodeproj
+  - build
+disabled_rules:
+  - trailing_comma
+  - opening_brace
+  - identifier_name
+opt_in_rules:
+  - empty_count
+  - closure_spacing
+  - contains_over_first_not_nil
+line_length:
+  warning: 130
+  error: 200

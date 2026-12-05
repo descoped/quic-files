@@ -1,0 +1,292 @@
+//! Two machines in one process, each its own node, connected directly over QUIC on this machine.
+
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use iroh::SecretKey;
+use quicfiles_secure::{
+    IncomingPush, Inviting, Listen, Node, Paired, PushTo, ReceiveEvent, SendEvent, Sender, Ticket,
+    join, receive,
+};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+fn folder(root: &Path) -> std::path::PathBuf {
+    let trip = root.join("Trip");
+    std::fs::create_dir_all(trip.join("day 1")).unwrap();
+    std::fs::write(
+        trip.join("day 1/big.bin"),
+        (0..3_000_000u32).map(|i| i as u8).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    std::fs::write(trip.join("notes.txt"), "hello").unwrap();
+    trip
+}
+
+async fn node() -> (Arc<Node>, UnboundedReceiver<IncomingPush>) {
+    Node::bind(SecretKey::generate(), &Listen::default())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn sends_a_folder_and_resumes_a_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(dest.join("Trip/day 1")).unwrap();
+    // Half of the big file is already here, from an interrupted try.
+    let big = std::fs::read(trip.join("day 1/big.bin")).unwrap();
+    std::fs::write(
+        dest.join("Trip/day 1/big.bin.quicfiles-part"),
+        &big[..1_500_000],
+    )
+    .unwrap();
+
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+    let ticket: Ticket = sender.ticket().to_string().parse().unwrap();
+    let (stx, mut srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_code| async { true }, stx));
+
+    let (rtx, mut rrx) = unbounded_channel();
+    let saved = receive(
+        receiving_node.endpoint(),
+        &ticket,
+        &dest,
+        |m| async move { m.files.len() == 2 },
+        rtx,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    sending.await.unwrap().unwrap();
+
+    assert_eq!(saved, dest.join("Trip"));
+    assert_eq!(std::fs::read(saved.join("day 1/big.bin")).unwrap(), big);
+    assert_eq!(
+        std::fs::read_to_string(saved.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert!(!saved.join("day 1/big.bin.quicfiles-part").exists());
+
+    // The big file resumed: the first progress for it starts past the half already here.
+    let mut first_offset = None;
+    let mut code = None;
+    while let Ok(e) = rrx.try_recv() {
+        match e {
+            ReceiveEvent::Progress { index: 0, offset } if first_offset.is_none() => {
+                first_offset = Some(offset)
+            }
+            ReceiveEvent::Code { code: c } => code = Some(c),
+            _ => {}
+        }
+    }
+    assert!(first_offset.unwrap() > 1_500_000);
+    // Both sides showed the same code.
+    let mut sender_code = None;
+    while let Ok(e) = srx.try_recv() {
+        if let SendEvent::Confirm { code } = e {
+            sender_code = Some(code);
+        }
+    }
+    assert_eq!(code, sender_code);
+}
+
+#[tokio::test]
+async fn refuses_a_wrong_ticket_and_an_unconfirmed_recipient() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+    let ticket = sender.ticket().clone();
+    let (stx, _srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_code| async { false }, stx));
+
+    let mut forged = ticket.clone();
+    forged.token = [0; 16];
+    let (rtx, _) = unbounded_channel();
+    let err = receive(
+        receiving_node.endpoint(),
+        &forged,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("not valid"), "{err:#}");
+
+    let (rtx, _) = unbounded_channel();
+    let err = receive(
+        receiving_node.endpoint(),
+        &ticket,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("did not confirm"), "{err:#}");
+    assert!(
+        std::fs::read_dir(&dest).unwrap().next().is_none(),
+        "nothing may arrive unconfirmed"
+    );
+    sending.abort();
+}
+
+type Side = (Arc<Node>, UnboundedReceiver<IncomingPush>, Paired);
+
+/// Pairs two nodes; returns each with what it learned of the other.
+async fn paired() -> (Side, Side) {
+    let (alex, alex_inbox) = node().await;
+    let (kari, kari_inbox) = node().await;
+    let inviting = Inviting::new(&alex, "Alex's Mac").unwrap();
+    let invite = inviting.invite().to_string().parse().unwrap();
+    let (code_tx, mut code_rx) = unbounded_channel();
+    let waiting = tokio::spawn(inviting.run(move |code, name| {
+        let shown = code_rx.try_recv().ok();
+        async move { name == "Kari's PC" && shown == Some(code) }
+    }));
+    let joined = join(&kari, &invite, "Kari's PC", move |code| {
+        code_tx.send(code).unwrap();
+    })
+    .await
+    .unwrap();
+    let invited = waiting.await.unwrap().unwrap();
+    alex.set_contacts([invited.id]);
+    kari.set_contacts([joined.id]);
+    ((alex, alex_inbox, invited), (kari, kari_inbox, joined))
+}
+
+fn push_to(node: &Node) -> PushTo {
+    PushTo {
+        id: node.id(),
+        addrs: node.addrs(),
+        from_name: "Alex's Mac".into(),
+    }
+}
+
+#[tokio::test]
+async fn pairs_and_pushes_to_a_contact_without_a_ticket_or_code() {
+    let ((alex, _, kari_as_seen), (kari, mut kari_inbox, alex_as_seen)) = paired().await;
+    assert_eq!(kari_as_seen.id, kari.id());
+    assert_eq!(kari_as_seen.name, "Kari's PC");
+    assert_eq!(alex_as_seen.id, alex.id());
+    assert_eq!(alex_as_seen.name, "Alex's Mac");
+
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
+    let (stx, mut srx) = unbounded_channel();
+    let pushing = tokio::spawn(sender.push(push_to(&kari), |_| async { false }, stx));
+
+    let incoming = kari_inbox.recv().await.unwrap();
+    assert_eq!(incoming.from, alex.id());
+    assert_eq!(incoming.name, "Alex's Mac");
+    assert_eq!(incoming.manifest.files.len(), 2);
+    let (rtx, _) = unbounded_channel();
+    let saved = incoming.accept(&dest, rtx).await.unwrap();
+    assert!(pushing.await.unwrap().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(saved.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    while let Ok(e) = srx.try_recv() {
+        assert!(
+            !matches!(e, SendEvent::Confirm { .. } | SendEvent::Unreachable { .. }),
+            "{e:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_contact_may_decline_and_a_stranger_may_not_push() {
+    let ((alex, _, _), (kari, mut kari_inbox, _)) = paired().await;
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+
+    let sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
+    let (stx, _) = unbounded_channel();
+    let pushing = tokio::spawn(sender.push(push_to(&kari), |_| async { false }, stx));
+    kari_inbox.recv().await.unwrap().decline().await;
+    assert!(!pushing.await.unwrap().unwrap(), "declined");
+
+    // A stranger (not paired) is closed on before anything is read; the sender falls back to its ticket.
+    let (stranger, _) = node().await;
+    let sender = Sender::prepare(&stranger, &trip, &[]).await.unwrap();
+    let (stx, mut srx) = unbounded_channel();
+    let pushing = tokio::spawn(sender.push(push_to(&kari), |_| async { false }, stx));
+    // The offer is written before the other side closes on it; what counts is that it never arrives.
+    while !matches!(srx.recv().await.unwrap(), SendEvent::Unreachable { .. }) {}
+    assert!(
+        kari_inbox.try_recv().is_err(),
+        "a stranger's push was let in"
+    );
+    pushing.abort();
+}
+
+#[tokio::test]
+async fn a_contact_with_a_ticket_needs_no_code() {
+    let ((alex, _, kari_seen), (kari, _, _)) = paired().await;
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let mut sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
+    sender.trust([kari_seen.id]);
+    let ticket = sender.ticket().clone();
+    let (stx, _) = unbounded_channel();
+    // The owner would refuse any code: a contact is never asked for one.
+    let sending = tokio::spawn(sender.run(|_| async { false }, stx));
+    let (rtx, _) = unbounded_channel();
+    let saved = receive(kari.endpoint(), &ticket, &dest, |_| async { true }, rtx)
+        .await
+        .unwrap();
+    assert!(saved.is_some());
+    sending.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn another_contact_with_the_ticket_is_asked_for_the_code() {
+    let ((alex, _, _), (kari, _, _)) = paired().await;
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    // Sent to nobody in particular: Kari is a contact, but the files were not sent to her.
+    let sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
+    let ticket = sender.ticket().clone();
+    let (stx, _) = unbounded_channel();
+    let asked = Arc::new(AtomicBool::new(false));
+    let was_asked = asked.clone();
+    let sending = tokio::spawn(sender.run(
+        move |_| {
+            was_asked.store(true, Ordering::SeqCst);
+            async { false }
+        },
+        stx,
+    ));
+    let (rtx, _) = unbounded_channel();
+    let err = receive(kari.endpoint(), &ticket, &dest, |_| async { true }, rtx)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("did not confirm"), "{err:#}");
+    assert!(asked.load(Ordering::SeqCst), "the owner was not asked");
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+    sending.abort();
+}

@@ -1,0 +1,269 @@
+//! The receiving side: connects to the sender named in a ticket and shows the verification code, or takes
+//! what a contact pushes. Either way each file is saved only after its checksum matches, and an interrupted
+//! file resumes from where it stopped.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use iroh::Endpoint;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc::UnboundedSender,
+};
+
+use crate::{
+    ALPN,
+    manifest::{Manifest, hash_file},
+    node::{IncomingPush, Stream, deliver},
+    ticket::Ticket,
+    verification_code,
+    wire::{self, Request, Response},
+};
+
+/// How long to try to reach the sender before saying it cannot be reached.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What is added to a file's name while it arrives; it gets its real name once checked.
+const PART: &str = ".quicfiles-part";
+
+#[derive(Debug, Clone)]
+pub enum ReceiveEvent {
+    /// Connected. The recipient should read this code to the sender, who confirms it.
+    Code { code: String },
+    /// File `index` has `offset` bytes so far.
+    Progress { index: usize, offset: u64 },
+    /// File `index` arrived and its checksum matched.
+    Verified { index: usize },
+}
+
+/// Fetches what the ticket's sender offers into `dest`, connecting from `ep`. `accept` sees the offer first
+/// and may decline it. Returns where it was saved (the file, or the folder), or None when declined.
+pub async fn receive<F: Future<Output = bool>>(
+    ep: &Endpoint,
+    ticket: &Ticket,
+    dest: &Path,
+    accept: impl FnOnce(Manifest) -> F,
+    events: UnboundedSender<ReceiveEvent>,
+) -> Result<Option<PathBuf>> {
+    let conn = match tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(ticket.endpoint_addr(), ALPN))
+        .await
+    {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(e)) => bail!("could not reach the sender directly: {e}"),
+        Err(_) => bail!(
+            "could not reach the sender directly within {} seconds. Both of you may be behind networks \
+             that refuse incoming connections; with nobody in between, one side has to be reachable",
+            CONNECT_TIMEOUT.as_secs()
+        ),
+    };
+    let (mut tx, mut rx) = conn.open_bi().await?;
+    wire::write(
+        &mut tx,
+        &Request::Hello {
+            token: data_encoding::HEXLOWER.encode(&ticket.token),
+        },
+    )
+    .await?;
+    let _ = events.send(ReceiveEvent::Code {
+        code: verification_code(&ticket.token, &ticket.sender, &ep.id()),
+    });
+
+    let manifest = match wire::read(&mut rx).await? {
+        Response::Offer { manifest } => manifest,
+        Response::Refused { reason } => bail!("the sender refused: {reason}"),
+        Response::Data { .. } => bail!("the sender sent data before an offer"),
+    };
+    manifest.check()?;
+    if !accept(manifest.clone()).await {
+        conn.close(0u32.into(), b"declined");
+        return Ok(None);
+    }
+    let mut stream = Stream { conn, tx, rx };
+    let saved = fetch(&manifest, dest, &mut stream, &events).await?;
+    Ok(Some(saved))
+}
+
+impl IncomingPush {
+    /// Takes the files into `dest`. Returns where they were saved: the file, or the folder.
+    pub async fn accept(
+        mut self,
+        dest: &Path,
+        events: UnboundedSender<ReceiveEvent>,
+    ) -> Result<PathBuf> {
+        self.manifest.check()?;
+        fetch(&self.manifest, dest, &mut self.stream, &events).await
+    }
+
+    /// Tells the contact no, and closes.
+    pub async fn decline(mut self) {
+        if wire::write(&mut self.stream.tx, &Request::Decline)
+            .await
+            .is_ok()
+        {
+            deliver(&mut self.stream.tx).await;
+        }
+        self.stream.conn.close(0u32.into(), b"declined");
+    }
+}
+
+/// Fetches every file of `manifest` that is not already here and whole, checks each, and puts it in place.
+/// Refuses at once when the disk cannot hold what is still to come (less what an earlier try left), rather
+/// than fill it and fail half way. Space is kept free beyond it too.
+fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
+    const MARGIN: u64 = 256 << 20;
+    let needed: u64 = manifest
+        .files
+        .iter()
+        .map(|entry| {
+            let target = entry
+                .path
+                .split('/')
+                .fold(root.to_owned(), |p, part| p.join(part));
+            let have = std::fs::metadata(&target)
+                .ok()
+                .filter(|m| m.len() == entry.size)
+                .map(|m| m.len())
+                .or_else(|| {
+                    std::fs::metadata(with_suffix(&target, PART))
+                        .ok()
+                        .map(|m| m.len())
+                })
+                .unwrap_or(0);
+            entry.size.saturating_sub(have)
+        })
+        .sum();
+    if let Ok(free) = fs4::available_space(dest)
+        && free < needed.saturating_add(MARGIN)
+    {
+        bail!(
+            "not enough free space in {}: {} MB is still to come and {} MB is free",
+            dest.display(),
+            needed.div_ceil(1 << 20),
+            free >> 20
+        );
+    }
+    Ok(())
+}
+
+async fn fetch(
+    manifest: &Manifest,
+    dest: &Path,
+    stream: &mut Stream,
+    events: &UnboundedSender<ReceiveEvent>,
+) -> Result<PathBuf> {
+    let (tx, rx) = (&mut stream.tx, &mut stream.rx);
+    let root = if manifest.folder {
+        dest.join(&manifest.name)
+    } else {
+        dest.to_owned()
+    };
+    check_space(manifest, &root, dest)?;
+    for (index, entry) in manifest.files.iter().enumerate() {
+        let target = entry
+            .path
+            .split('/')
+            .fold(root.clone(), |p, part| p.join(part));
+        if let Some(dir) = target.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        // Already here and whole, from an earlier try: nothing to fetch.
+        if target.exists() && hash_of(&target).await? == entry.hash {
+            let _ = events.send(ReceiveEvent::Verified { index });
+            continue;
+        }
+        let part = with_suffix(&target, PART);
+        let mut offset = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
+        if offset > entry.size {
+            offset = 0;
+        }
+        wire::write(tx, &Request::Get { index, offset }).await?;
+        let Response::Data { len } = wire::read(rx).await? else {
+            bail!("the sender did not send {}", entry.path);
+        };
+        if len != entry.size - offset {
+            bail!("the sender sent a different length for {}", entry.path);
+        }
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(offset > 0)
+            .truncate(offset == 0)
+            .open(&part)
+            .await
+            .with_context(|| format!("cannot write {}", part.display()))?;
+        let mut buf = vec![0u8; 256 << 10];
+        let mut got = 0;
+        while got < len {
+            let want = usize::try_from((len - got).min(buf.len() as u64))?;
+            let n = AsyncReadExt::read(rx, &mut buf[..want]).await?;
+            if n == 0 {
+                bail!(
+                    "the connection ended in the middle of {}; try again to resume",
+                    entry.path
+                );
+            }
+            file.write_all(&buf[..n]).await?;
+            got += n as u64;
+            let _ = events.send(ReceiveEvent::Progress {
+                index,
+                offset: offset + got,
+            });
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        drop(file);
+        if hash_of(&part).await? != entry.hash {
+            let _ = tokio::fs::remove_file(&part).await;
+            bail!(
+                "{} arrived damaged and was thrown away; try again to fetch it anew",
+                entry.path
+            );
+        }
+        let place = free_name(&target);
+        tokio::fs::rename(&part, &place).await?;
+        let _ = events.send(ReceiveEvent::Verified { index });
+    }
+    wire::write(tx, &Request::Done).await?;
+    let _ = tx.finish();
+    let _ = tokio::time::timeout(Duration::from_secs(5), rx.read_to_end(1024)).await;
+    stream.conn.close(0u32.into(), b"done");
+    Ok(if manifest.folder {
+        root
+    } else {
+        root.join(&manifest.files[0].path)
+    })
+}
+
+async fn hash_of(path: &Path) -> Result<String> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || hash_file(&path)).await?
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// `path`, or "name (2).ext" and so on when something different is there already: nothing is overwritten.
+fn free_name(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_owned();
+    }
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .expect("some name is free")
+}

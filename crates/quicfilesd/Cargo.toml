@@ -1,0 +1,17 @@
+[package]
+name = "quicfilesd"
+description = "The quicfiles daemon: runs shares in the background and serves the control API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quicfiles-core.workspace = true
+quicfiles-secure.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+humantime.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true

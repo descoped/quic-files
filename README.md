@@ -1,0 +1,247 @@
+# QuicFiles
+
+Share a file or folder from your Mac, Windows or Linux machine with someone anywhere: straight to a
+friend's QuicFiles, end to end encrypted with nobody in between, or through a download link that stops
+working after the download, after a set time, or when you stop it.
+
+```
+quicfiles send ~/Pictures/Trip --allow friend@example.com --passphrase --qr --expires 1d
+```
+
+Or use the QuicFiles app: drop a file or folder on its window and choose **To a Friend's QuicFiles**
+(private: direct and end-to-end encrypted, you get a ticket to give your friend) or **As a Download Link**
+(through Cloudflare, for files that are not confidential: choose how long the link works and who may open
+it, and the link is on your clipboard). **Receive from a Friend** (⌥⌘N) takes a friend's ticket, and
+**Contacts** pairs with a friend once, after which files go between you without tickets or codes. The
+window lists every share and transfer with its link or ticket, QR code,
+progress, checksum and activity, and keeps a history of the ended ones. The app also has a menu bar icon
+(it can be turned off in Settings), and in the Finder you can right-click a file and choose **Share with
+Link**, or drop it on the app's icon.
+
+Your friend opens the link in any browser and downloads. Nothing to install on their side, no account,
+no port opened on your router.
+
+## How it works
+
+```
+your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ friend's browser
+             127.0.0.1 only   dials out       https://….trycloudflare.com
+```
+
+- **quicfilesd**, the daemon, runs every share. Each share gets its own local web server, a Cloudflare
+  quick tunnel (`cloudflared`: the app's own copy, else `brew install cloudflared`) and an unguessable
+  256-bit link.
+- **quicfiles**, the command, asks the daemon to start, list and stop shares, and starts the daemon
+  when it is not running.
+- **QuicFiles**, the Mac app (`macos-app/`, SwiftUI), carries the daemon and `cloudflared` inside it
+  (`Contents/Helpers`), so it needs nothing installed, and starts the daemon when none runs. A window with
+  a sidebar (new share, shares running now, ended shares) and the chosen share beside it; File ▸ New
+  Share… (⌘N); a Share menu (Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫); Settings (⌘,); a menu
+  bar icon; notifications when a download starts and finishes. Quitting while files are shared asks
+  whether to keep sharing: shares run on in the daemon, and the app shows them again when it opens.
+- **QuicFiles for Windows and Linux** (`crates/quicfiles-app`, Rust and Slint) is the same app for the
+  other two systems: send (directly or as a link), receive, transfers, contacts, links and settings. It
+  starts `quicfilesd` from beside itself, and stops it when its window closes unless links are running or
+  files are on their way.
+- **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
+- **quicfiles-secure** is the direct transfer: the node, the ticket, the code, pairing, contacts, the offer and
+  the files over QUIC.
+- **quicfiles-client** talks to the daemon, starting it when it is not running; the command line and the
+  Windows and Linux app use it.
+
+Dropping a folder on the app shows its whole tree with a checkbox on every file and folder: share all of it,
+or only what is ticked (`include` in `CreateShare`, paths relative to the folder). Either way it goes as one
+zip. The app names each ticked file, so a file that turns up in the folder after the tree was shown is not
+shared: nobody saw it to choose it.
+
+A share ends after its download limit (a download counts when it finishes, so a dropped one can resume),
+its expiry (at most 30 days), five wrong passphrases, or `quicfiles stop`. A shared folder is zipped into
+the daemon's own folder first and deleted when the share ends. Before zipping, the daemon checks that the
+disk holds the zip with room to spare (512 MB at least), and refuses at once if not; a direct transfer
+checks the receiving disk the same way before the first byte. The daemon's log is cut back to its last
+megabyte when it passes 5 MB, each time the daemon starts.
+
+## Two ways to share: a link, or straight to a friend
+
+| | Download link (`send`) | Straight to a friend (`secure send`) |
+|---|---|---|
+| Your friend needs | a browser | QuicFiles (Mac, Windows or Linux) |
+| Goes through | Cloudflare, which could see the files | nobody: the two machines connect directly |
+| Encryption | HTTPS to Cloudflare, and Cloudflare to you | end to end (QUIC with TLS 1.3), keys only on the two machines |
+| Who gets in | whoever has the link (and the passphrase or email) | a contact; or whoever has the ticket **and** reads you the right code |
+| For | files that are not confidential | confidential files |
+
+The link is the easy way, and the less private one: Cloudflare carries every byte in the clear on its
+servers. For anything confidential, use **secure send**:
+
+```
+quicfiles secure send ~/Documents/Contract          # prints a ticket, qf1-…; give it to your friend
+quicfiles secure receive qf1-… --to ~/Downloads     # your friend runs this
+```
+
+- **Nobody in between.** No relay, no lookup service, no Cloudflare. The ticket holds your machine's public
+  key, its addresses and a one-time 128-bit secret; your friend's machine connects to yours directly over
+  QUIC (iroh, with relays and address lookup switched off), and the connection is refused unless your end
+  proves it holds the key in the ticket. The app's machine has one key, kept in the system's keystore
+  (Keychain, Windows Credential Manager, Secret Service), so contacts know it; the command line uses new
+  keys for each transfer, so two of its transfers cannot be linked.
+- **A code you read to each other.** When someone connects with the ticket, both sides show a six-digit
+  code made from the secret and both machines' keys. You send only if your friend reads you the same code,
+  so a ticket that leaked is no use to whoever has it.
+- **Contacts: pair once, then no tickets.** One side makes an invite (`qf1p-…`), the other joins with it,
+  and both compare a code, once. After that each knows the other's key: files go to a contact without a
+  ticket or a code (it is offered, and its owner takes it or not), the contact the files are for is let in
+  with the ticket without a code (any other contact is asked for it like anyone else), and only contacts can
+  offer files at all; anyone else is turned away before a byte is
+  read. If a contact cannot be reached, the sender falls back to a ticket. Contacts live in the daemon's
+  `contacts.json`; each machine keeps the same port, so contacts find it again.
+- **Checked, resumable, no copies.** Every file is checked against its BLAKE3 hash before it gets its name;
+  a damaged one is thrown away. A transfer that drops resumes where it stopped (run `receive` again). A
+  folder goes as its files, read where they are: nothing is zipped or copied. QUIC's flow control keeps it
+  at your friend's pace.
+- **Safe to receive.** Paths are checked before anything is written: nothing outside the chosen folder, no
+  name Windows would turn into a device, and nothing already there is overwritten (`name (2).ext`).
+- **Reaching you.** On the same network it just works. From elsewhere, one side must accept incoming
+  connections: QuicFiles asks your router to open a port (UPnP, NAT-PMP or PCP). If the router does not,
+  `secure send` says so; forward a UDP port to your machine and give it with your public address, in the
+  app's Settings ▸ Direct (`PUT /v1/me`) or as `secure send PATH --port 47123 --public <your public IP>`.
+  With nobody in between, there is no other way through, and that is the point.
+
+## What anyone outside can reach
+
+Only what you chose, and only with its secret:
+
+- **A link** reaches one small web server for that share, on `127.0.0.1`, through the tunnel. It answers
+  only the share's 256-bit token, and with the one file (or zip) made when you shared; every other path is
+  "not found". There is no file browsing and no path in any request.
+- **The direct port** (UDP, opened in the router while QuicFiles runs) answers three kinds of
+  connection. With a ticket's 128-bit secret, the files go only after you confirmed the code, unless it is
+  the contact you sent them to. With an invite's secret, pairing happens only after you confirmed the code.
+  A contact may offer you files; anyone else is closed on at once. A peer then asks for a file by its
+  number in the list you offered, never by a path. A stranger gets ten seconds and 64 KB to show a secret.
+- **The control API** listens on `127.0.0.1` only and needs the access key in a file only you can read.
+- **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its
+  length. A ticket may wait for hours and a link may live for weeks, so if something else is put at the
+  path meanwhile (a link to a private file, by another program, another user or a synced folder), it is
+  refused, not sent. Symbolic links inside a shared folder are never followed.
+
+What it cannot protect: a program running as you on your own Mac can do whatever you can, here as
+anywhere; whoever has a link (and its passphrase) can download it; and a link's file passes through
+Cloudflare, which can read it (the reason links are marked less private).
+
+## The download goes at the recipient's pace
+
+The download is a pull stream from end to end. The file is read in 64 KiB chunks, and the next chunk only
+when the connection has taken the last one, so a slow recipient slows the reading down and nothing is
+buffered or read ahead; a test (`the_download_goes_at_the_recipients_pace`) holds the server to that.
+Through the tunnel the same holds: measured with a recipient at 1 MB/s, `cloudflared` and Cloudflare keep a
+fixed window of 16 MB in flight and no more. Because of that window the last bytes are still on their way
+when this side counts the download as done, so the tunnel stays up until twice the window would have
+drained at the recipient's measured speed (at least 30 seconds, at most an hour), and the link meanwhile
+answers with a page saying it has ended. A dropped download resumes where it stopped (HTTP Range, with an
+ETag so a resumed download is of the same file).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `quicfiles send PATH` | Share a file or folder; follows it until it ends (Ctrl-C stops it). `--detach` leaves it running. |
+| `quicfiles list` | The shares running now. |
+| `quicfiles stop ID` | Stop a share at once; `--all` stops every share. |
+| `quicfiles extend ID` | Allow more downloads (`--downloads 1`) or more time (`--time 1d`) on a running share. |
+| `quicfiles secure send PATH` | Send to a friend's QuicFiles directly, end to end encrypted. `--only` part of a folder; `--port`, `--public` for a forwarded port. |
+| `quicfiles secure receive TICKET` | Receive what a friend sends; `--to DIR`, `--yes`. |
+| `quicfiles watch` | Follow downloads on every share. |
+| `quicfiles status` | Whether the daemon runs. |
+| `quicfiles quit` | Stop every share and the daemon. |
+
+Options of `send`: `--expires 1d`, `--max-downloads 3`, `--allow EMAIL` (repeatable, or `*@domain`),
+`--passphrase`, `--qr`, `--notify`, `--no-copy`, `--detach`, `--local` (no tunnel, for testing).
+
+## Control API
+
+The daemon writes `control.json` (mode 600) with its port and access key into its folder:
+`~/Library/Application Support/quicfiles` on macOS, `%APPDATA%\quicfiles` on Windows, and
+`$XDG_DATA_HOME/quicfiles` (or `~/.local/share/quicfiles`) on Linux. Every request needs `Authorization: Bearer <token>`; requests carrying an `Origin` header
+(web pages) are refused. JSON types are in `crates/quicfiles-core/src/api.rs`.
+
+| Request | Answer |
+|---|---|
+| `GET /v1/health` | `{version, pid}` |
+| `GET /v1/shares` | `[ShareInfo]` |
+| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works |
+| `GET /v1/shares/{id}` | `ShareInfo` |
+| `PATCH /v1/shares/{id}` with `ChangeShare` (`add_downloads`, `extend_secs`) | `ShareInfo`; `409` once the share has ended |
+| `DELETE /v1/shares/{id}` | `204`; stops the share at once |
+| `GET /v1/transfers` | `[TransferInfo]`, the direct transfers under way |
+| `POST /v1/transfers/send` with `SendDirect` (`path`, `include`, `to`) | `201 TransferInfo` with the `ticket`, once checksummed; with `to` (a contact's id) it is pushed to the contact, and the ticket shown only if the contact cannot be reached (`show_ticket`) |
+| `POST /v1/transfers/receive` with `ReceiveDirect` (`ticket`, `dest`) | `201 TransferInfo`; it connects in the background |
+| `POST /v1/transfers/{id}/answer` with `{accept}` | `204`; the code matches (sending), or take the files (receiving); `409` when nothing is asked |
+| `DELETE /v1/transfers/{id}` | `204`; cancels it |
+| `GET /v1/me`, `PUT /v1/me` with `MeInfo` (`name`, `port`, `public`, `receive_dir`) | this machine as its contacts know it |
+| `GET /v1/contacts` | `[ContactInfo]` |
+| `PATCH /v1/contacts/{id}` with `{name}`, `DELETE /v1/contacts/{id}` | rename, remove |
+| `GET /v1/pairings` | `[PairingInfo]`, the pairings under way |
+| `POST /v1/pairings/invite` | `201 PairingInfo` with the `invite` to give the friend |
+| `POST /v1/pairings/join` with `{invite}` | `201 PairingInfo`; it connects in the background |
+| `POST /v1/pairings/{id}/answer` with `{accept}`, `DELETE /v1/pairings/{id}` | the code matches; cancel |
+| `GET /v1/events` | Server-Sent Events, each `data:` one JSON `Event` tagged by `type` |
+| `POST /v1/shutdown` | `202`; stops every share and the daemon |
+
+Errors come as `{"error": "…"}`. `QUICFILES_HOME` moves the daemon's folder and `QUICFILES_PORT` fixes
+its port.
+
+## Build
+
+Needs Rust, Xcode, XcodeGen and `cloudflared` (`brew install xcodegen cloudflared`), and Docker for the
+Windows and Linux builds; `just` lists the recipes. The Xcode project is not in git: it is generated from
+`macos-app/project.yml`, so run `just app-gen` before opening `macos-app/QuicFiles.xcodeproj` in Xcode (the
+`app-*` recipes do it themselves).
+
+```
+just build        # quicfiles and quicfilesd in target/release
+just check        # Rust formatting, clippy and tests
+just app-run      # build the Mac app with the daemon inside, and open it
+just app-test     # the app's tests, one of them against the real daemon in a throwaway folder
+just app-snapshots  # draw the app's windows to PNGs, to check the layout
+just app-install  # build the release and put it in /Applications
+just app-package  # a release signed with Developer ID, in a disk image, not sent to Apple
+just app-release-check  # is the version ready to be released? Builds nothing
+just app-release  # the signed, notarised disk image and the signed update feed, in macos-app/build/release
+just app-publish  # tag v<version> and make the GitHub release with the image and the feed
+just desktop-build  # the Windows and Linux app, with the daemon and command line, in dist/ (Docker)
+just desktop-run    # the Windows and Linux app, run here against a daemon of its own
+```
+
+The Windows build is cross-compiled with mingw-w64 and has not been run on Windows yet; the Linux build was
+run under a virtual display in Docker, paired with a second daemon and sent to and from it. Neither is packaged as an installer: put the three programs in one
+folder, with `cloudflared` on the PATH for links.
+
+A new link can take up to a minute before it opens: DNS servers learn the name of a new tunnel slowly, and
+one asked too early remembers "no such site" for a minute.
+
+The app's Xcode project is generated from `macos-app/project.yml`; change that file, not the project. The
+icon is drawn by `macos-app/scripts/make-icon.swift`.
+
+### Releasing the Mac app
+
+The app ships outside the App Store, as a disk image signed with the team's Developer ID and notarised by
+Apple, so that it opens on any Mac without a warning. Installed copies update themselves with
+[Sparkle](https://sparkle-project.org): once a day they read `appcast.xml` from the latest GitHub release,
+offer a new version, and install it on the owner's yes. The feed and every update are signed with the team's
+update key (its public half is `SPARKLE_PUBLIC_KEY` in `macos-app/Developer.xcconfig`). After an update the
+sharing service still running is the old one; the app replaces it with its own when nothing is shared, sent,
+received or paired.
+
+Each release:
+
+1. Raise `version` in `Cargo.toml`.
+2. Write `macos-app/release-notes/<version>.md`: the update offer and the GitHub release show it.
+3. Commit and merge to `main`, then run `just app-release-check`.
+4. Run `just app-release`: it signs, has Apple notarise the app and the image, and writes the signed feed.
+5. Look at the disk image, then run `just app-publish`.
+
+The release needs, on the Mac that makes it, the "Developer ID Application" certificate, the team's notary
+credential in the keychain (`dedupd-notary`, or the name in `QUICFILES_NOTARY_PROFILE`), the update key's
+private half in the keychain, and `gh` signed in. The feed is read from GitHub without signing in, so the
+repository must be public before the first release.

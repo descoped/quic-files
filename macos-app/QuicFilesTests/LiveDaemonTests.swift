@@ -1,0 +1,215 @@
+import Foundation
+import Testing
+@testable import QuicFiles
+
+/// Runs the app's client against the real daemon inside the app: start it, share a file, download it, and
+/// follow the events to the end. Runs only with a test folder of its own, so it never touches the owner's
+/// shares: `TEST_RUNNER_QUICFILES_HOME=/tmp/x xcodebuild test`.
+@Suite(.serialized)
+struct LiveDaemonTests {
+    nonisolated private static let home = ProcessInfo.processInfo.environment["QUICFILES_HOME"]
+
+    @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
+    func sharesAndDownloadsThroughTheDaemon() async throws {
+        let client = try await DaemonLauncher.connect()
+        let file = FileManager.default.temporaryDirectory.appending(path: "live test.txt")
+        try Data(repeating: 65, count: 300_000).write(to: file)
+
+        let events = client.events()
+        let share = try await client.create(CreateShare(
+            path: file.path, expiresSecs: 600, maxDownloads: 1, allow: [], passphrase: nil, local: true
+        ))
+        #expect(share.name == "live test.txt")
+        #expect(share.len == 300_000)
+        #expect(try await client.shares().contains { $0.id == share.id })
+
+        let link = try #require(URL(string: share.link + "/download"))
+        let (data, _) = try await URLSession.shared.data(from: link)
+        #expect(data.count == 300_000)
+
+        var seen: [String] = []
+        for try await event in events {
+            switch event {
+            case .downloadStarted(let id, _, _) where id == share.id: seen.append("started")
+            case .downloadCompleted(let id, _, _) where id == share.id: seen.append("completed")
+            case .shareEnded(let id, let reason) where id == share.id:
+                seen.append("ended")
+                #expect(reason == .limitReached)
+            default: break
+            }
+            if seen.last == "ended" {
+                break
+            }
+        }
+        #expect(seen == ["started", "completed", "ended"])
+        #expect(try await client.shares().isEmpty)
+        try await client.shutdown()
+    }
+
+    /// A folder from this Mac to a friend through two daemons, the way the app does it: first with a ticket
+    /// (the code both sides see, the owner's two answers, every file checked), then the two pair, and the
+    /// next folder goes to the contact without a ticket or a code.
+    @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
+    func sendsDirectlyThroughTheDaemon() async throws {
+        let client = try await DaemonLauncher.connect()
+        let (friend, friendProcess) = try await startFriend()
+        defer { friendProcess.terminate() }
+        let root = FileManager.default.temporaryDirectory.appending(path: "direct live test \(UUID().uuidString)")
+        let folder = root.appending(path: "Trip")
+        let inbox = root.appending(path: "Inbox")
+        try FileManager.default.createDirectory(at: folder.appending(path: "Day 1"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 2_000_000).write(to: folder.appending(path: "Day 1/a.jpg"))
+        try Data("hello".utf8).write(to: folder.appending(path: "notes.txt"))
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = DirectStore()
+        store.client = { client }
+        let theirs = DirectStore()
+        theirs.client = { friend }
+        let following = Task {
+            for try await event in client.events() {
+                store.apply(event)
+            }
+        }
+        let theirFollowing = Task {
+            for try await event in friend.events() {
+                theirs.apply(event)
+            }
+        }
+        defer {
+            following.cancel()
+            theirFollowing.cancel()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        try await sendWithTicket(store, theirs, folder: folder, inbox: inbox)
+        let mine = Side(client: client, store: store)
+        try await pairAndPush(mine, Side(client: friend, store: theirs), folder: folder, inbox: inbox)
+        #expect(try await client.transfers().isEmpty)
+        try await client.shutdown()
+        try await friend.shutdown()
+    }
+
+    /// With a ticket: our own is refused here, plainly; the friend's side shows the same code, both answer,
+    /// and every file arrives checked.
+    private func sendWithTicket(_ store: DirectStore, _ theirs: DirectStore, folder: URL, inbox: URL) async throws {
+        // Our own ticket is refused here, plainly.
+        let sending = try #require(await store.send(SendDirect(path: folder.path)), "\(store.startError ?? "")")
+        let ticket = try #require(sending.ticket)
+        #expect(sending.files.count == 2)
+        #expect(await store.receive(ticket: ticket, into: inbox) == nil)
+        #expect(store.startError?.contains("your own ticket") == true)
+
+        // With a ticket: a code on both sides.
+        let receiving = try #require(await theirs.receive(ticket: ticket, into: inbox), "\(theirs.startError ?? "")")
+        let asked = try await until(store, sending.id, .confirmCode)
+        let shown = try await until(theirs, receiving.id, .showCode)
+        #expect(asked.code != nil)
+        #expect(asked.code == shown.code)
+        store.answer(asked, accept: true)
+        let offered = try await until(theirs, receiving.id, .offered)
+        #expect(offered.name == "Trip")
+        theirs.answer(offered, accept: true)
+        let received = try await until(theirs, receiving.id, .done)
+        _ = try await until(store, sending.id, .done)
+        #expect(received.saved == inbox.appending(path: "Trip").path)
+        #expect(try Data(contentsOf: inbox.appending(path: "Trip/Day 1/a.jpg")).count == 2_000_000)
+        #expect(try String(contentsOf: inbox.appending(path: "Trip/notes.txt"), encoding: .utf8) == "hello")
+
+    }
+
+    /// The two pair (we invite, the friend joins, we compare the code), and the folder goes to the contact
+    /// without a ticket or a code.
+    private func pairAndPush(_ mine: Side, _ them: Side, folder: URL, inbox: URL) async throws {
+        let (client, store, friend, theirs) = (mine.client, mine.store, them.client, them.store)
+        var friendMe = try await friend.me()
+        friendMe.name = "Kari's PC"
+        friendMe.receiveDir = inbox.path
+        _ = try await friend.setMe(friendMe)
+        let invite = try await client.invite()
+        _ = try await friend.join(try #require(invite.invite))
+        let joining = try await untilPairing(theirs, .showCode)
+        let confirming = try await untilPairing(store, .confirmCode)
+        #expect(confirming.peer == "Kari's PC")
+        #expect(confirming.code == joining.code)
+        store.answer(confirming, accept: true)
+        while store.contacts.isEmpty || theirs.contacts.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let kari = try #require(store.contacts.first)
+
+        // To the contact: no ticket, no code; they take it or not.
+        let pushed = try #require(await store.send(SendDirect(path: folder.path, to: kari.id)), "\(store.startError ?? "")")
+        #expect(pushed.contact == "Kari's PC")
+        #expect(!pushed.givesTicket)
+        while !theirs.transfers.contains(where: { $0.state == .offered && $0.contact != nil }) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let offer = try #require(theirs.transfers.first { $0.state == .offered })
+        theirs.answer(offer, accept: true)
+        let arrived = try await until(theirs, offer.id, .done)
+        let sent = try await until(store, pushed.id, .done)
+        #expect(sent.code == nil)
+        // The same files are already there, checked: kept, not saved twice.
+        #expect(arrived.saved == inbox.appending(path: "Trip").path)
+    }
+
+    /// One machine: its daemon and the app's store following it.
+    private struct Side {
+        let client: DaemonClient
+        let store: DirectStore
+    }
+
+    /// A second daemon, in a folder of its own: the friend's QuicFiles.
+    private func startFriend() async throws -> (DaemonClient, Process) {
+        let home = try #require(Self.home) + "-friend"
+        try? FileManager.default.removeItem(atPath: home)
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = DaemonLauncher.bundledDaemon
+        process.environment = ["QUICFILES_HOME": home, "HOME": NSHomeDirectory()]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        for _ in 0..<50 {
+            try await Task.sleep(for: .milliseconds(100))
+            if let data = FileManager.default.contents(atPath: home + "/control.json"),
+               let control = try? JSONDecoder().decode(ControlInfo.self, from: data) {
+                let client = DaemonClient(control: control)
+                if (try? await client.health()) != nil {
+                    return (client, process)
+                }
+            }
+        }
+        process.terminate()
+        throw DaemonError.message("the friend's daemon did not start")
+    }
+
+    private func untilPairing(_ store: DirectStore, _ state: PairingState) async throws -> PairingInfo {
+        while true {
+            if let p = store.pairings.first(where: { $0.state == state }) {
+                return p
+            }
+            if let message = store.contactsMessage {
+                throw DaemonError.message(message)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Waits until the transfer reaches `state`; fails at once if it fails.
+    private func until(_ store: DirectStore, _ id: String, _ state: TransferState) async throws -> TransferInfo {
+        while true {
+            if let t = store.transfer(id) {
+                if t.state == state {
+                    return t
+                }
+                if t.state == .failed || t.state == .cancelled {
+                    throw DaemonError.message("\(t.direction) \(t.state): \(t.message ?? "")")
+                }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+}

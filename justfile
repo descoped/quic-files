@@ -1,0 +1,94 @@
+# quicfiles development recipes. Run `just` to list them.
+
+# Where xcodebuild puts what it builds for the app (not committed).
+derived := "macos-app/build/DerivedData"
+xcb := "xcodebuild -project macos-app/QuicFiles.xcodeproj -scheme QuicFiles -destination 'platform=macOS,arch=arm64' -derivedDataPath " + derived + " -allowProvisioningUpdates"
+app := derived + "/Build/Products/Debug/QuicFiles.app"
+
+default:
+    @just --list --unsorted
+
+# ---------------------------------------------------------------- Rust
+
+# Build quicfiles and quicfilesd (target/release)
+build:
+    cargo build --release
+
+# Run the Rust tests
+test:
+    cargo test --workspace
+
+# The Rust gate: formatting, clippy and tests
+check:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+# ---------------------------------------------------------------- Windows and Linux app
+
+# The Slint app for Windows and Linux, built in Docker, each with the service and the command line beside it:
+# dist/linux and dist/windows. Links also need cloudflared on the PATH (or winget's folder on Windows).
+desktop-build:
+    docker build -q -t quicfiles-desktop -f docker/desktop.Dockerfile docker
+    mkdir -p dist/linux dist/windows
+    docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out -v quicfiles-cargo:/usr/local/cargo/registry \
+        -v quicfiles-target:/target -e CARGO_TARGET_DIR=/target -w /src quicfiles-desktop bash -ec '\
+        cargo build --release --locked -p quicfiles-app -p quicfilesd -p quicfiles; \
+        cargo build --release --locked --target x86_64-pc-windows-gnu -p quicfiles-app -p quicfilesd -p quicfiles; \
+        cp /target/release/quicfiles-app /target/release/quicfilesd /target/release/quicfiles /out/linux/; \
+        cp /target/x86_64-pc-windows-gnu/release/*.exe /out/windows/'
+    ls -la dist/linux dist/windows
+
+# Run the Slint app here, against a service of its own (it starts quicfilesd from beside itself)
+desktop-run:
+    cargo build -p quicfiles-app -p quicfilesd
+    QUICFILES_HOME=/tmp/quicfiles-desktop ./target/debug/quicfiles-app
+
+# ---------------------------------------------------------------- macOS app
+
+# Generate macos-app/QuicFiles.xcodeproj from project.yml
+app-gen:
+    cd macos-app && xcodegen generate
+
+# Build the app (debug), with quicfilesd inside it
+app-build: app-gen
+    {{xcb}} build
+
+# The app's tests, including one against the real daemon in a throwaway folder
+app-test: app-gen
+    rm -rf /tmp/quicfiles-live-test
+    TEST_RUNNER_QUICFILES_HOME=/tmp/quicfiles-live-test {{xcb}} test
+
+# Draw the menu window and the new-share form to PNGs in DIR, to check the layout
+app-snapshots dir="/tmp/quicfiles-snapshots": app-gen
+    mkdir -p {{dir}}
+    TEST_RUNNER_SNAPSHOT_DIR={{dir}} {{xcb}} test -only-testing:QuicFilesTests/RenderTests
+    @echo "Snapshots in {{dir}}"
+
+# Build and open the app
+app-run: app-build
+    open "{{app}}"
+
+# A release build signed with Developer ID, in a disk image, without sending it to Apple (to check a release before making it)
+app-package: app-gen
+    sh macos-app/scripts/release.sh --skip-notary
+
+# The release: the last version check, sign with Developer ID, have Apple notarise it, and leave macos-app/build/release/QuicFiles-<version>.dmg and the signed appcast.xml
+app-release: app-gen
+    sh macos-app/scripts/release.sh
+
+# The last version check alone: is the version ready to be released? Builds nothing
+app-release-check:
+    sh macos-app/scripts/release.sh --check
+
+# Publish what app-release made: tag v<version>, push the tag, and make the GitHub release with the disk image and the feed (installed copies then offer it)
+app-publish:
+    sh macos-app/scripts/publish.sh
+
+# Build the release and put it in /Applications, replacing the one there (signed, not notarised)
+app-install:
+    sh macos-app/scripts/release.sh --skip-notary
+    osascript -e 'quit app id "io.descoped.quicfiles.app"' || true
+    rm -rf "/Applications/QuicFiles.app"
+    ditto "macos-app/build/release/QuicFiles.app" "/Applications/QuicFiles.app"
+    open "/Applications/QuicFiles.app"

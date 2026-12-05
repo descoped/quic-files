@@ -1,0 +1,22 @@
+[package]
+name = "quicfiles-app"
+description = "QuicFiles for Windows and Linux: send files straight to a friend, or share a link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "quicfiles-app"
+path = "src/main.rs"
+
+[dependencies]
+quicfiles-core.workspace = true
+quicfiles-client.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+slint = "1.19.1"
+rfd = "0.18.0"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+
+[build-dependencies]
+slint-build = "1.19.1"

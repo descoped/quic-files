@@ -1,0 +1,147 @@
+import Foundation
+import Testing
+@testable import QuicFiles
+
+/// Direct transfers: the daemon's JSON, and what the store makes of it.
+struct DirectTests {
+    static let json = """
+    {"type":"transfer_updated","transfer":{"id":"d1a2b3c4d","direction":"send","name":"Contract",
+    "path":"/Users/me/Contract","ticket":"qf1-abc","reachable_from_internet":false,"state":"confirm_code",
+    "code":"479 723","files":[{"path":"a.pdf","size":1200}],"total":1200,"done":0,"message":null,
+    "saved":null,"created_at":1764800000}}
+    """
+
+    static func transfer(_ state: TransferState, id: String = "d1", direction: TransferDirection = .send) -> TransferInfo {
+        TransferInfo(
+            id: id, direction: direction, name: "Contract", path: "/tmp/Contract", ticket: "qf1-abc",
+            reachableFromInternet: false, state: state, code: "479 723",
+            files: [TransferFile(path: "a.pdf", size: 1200)], total: 1200, done: 0, message: nil, saved: nil,
+            createdAt: 1_764_800_000
+        )
+    }
+
+    @Test
+    func decodesTransferEvents() throws {
+        let event = try APICoding.decoder().decode(DaemonEvent.self, from: Data(Self.json.utf8))
+        guard case .transferUpdated(let t) = event else {
+            Issue.record("decoded as \(event)")
+            return
+        }
+        #expect(t.state == .confirmCode)
+        #expect(t.code == "479 723")
+        #expect(t.reachableFromInternet == false)
+        #expect(t.files.first?.size == 1200)
+        let progress = #"{"type":"transfer_progress","id":"d1","done":600,"total":1200,"bytes_per_sec":300}"#
+        #expect(try APICoding.decoder().decode(DaemonEvent.self, from: Data(progress.utf8))
+            == .transferProgress(id: "d1", done: 600, total: 1200, bytesPerSec: 300))
+    }
+
+    @Test
+    func asksForAttentionWhenTheOwnerMustAnswerAndWhenItEnds() {
+        let store = DirectStore()
+        var called: [TransferState] = []
+        store.attention = { called.append($0.state) }
+        store.updated(Self.transfer(.waiting))
+        store.updated(Self.transfer(.confirmCode))
+        store.updated(Self.transfer(.transferring))
+        store.progress("d1", done: 600, total: 1200, bytesPerSec: 300)
+        #expect(store.transfer("d1")?.fraction == 0.5)
+        store.updated(Self.transfer(.done))
+        #expect(called == [.confirmCode, .done])
+        #expect(store.log["d1"]?.count == 4)
+        #expect(store.speed["d1"] == nil)
+    }
+
+    @Test
+    func aTransferTheServiceLostIsMarkedSo() {
+        let store = DirectStore()
+        store.updated(Self.transfer(.transferring, id: "gone"))
+        store.updated(Self.transfer(.done, id: "finished"))
+        store.reconcile([])
+        #expect(store.transfer("gone")?.state == .lost)
+        #expect(store.transfer("finished")?.state == .done)
+    }
+
+    @Test
+    func recognisesTickets() {
+        let ticket = "qf1-" + String(repeating: "abc234", count: 50)
+        #expect(Ticket.looksValid(ticket))
+        #expect(Ticket.looksValid(String(ticket.prefix(100)) + "\n  " + ticket.dropFirst(100)))
+        #expect(!Ticket.looksValid("https://example.trycloudflare.com/abc"))
+        #expect(!Ticket.looksValid("qf1-short"))
+    }
+
+    @Test
+    func decodesContactsAndPairings() throws {
+        let pairing = #"{"type":"pairing_updated","pairing":{"id":"d9","role":"invite","state":"confirm_code","#
+            + #""code":"123 456","invite":"qf1p-abc","peer":"Kari's PC","message":null,"created_at":1764800000}}"#
+        guard case .pairingUpdated(let p) = try APICoding.decoder().decode(DaemonEvent.self, from: Data(pairing.utf8)) else {
+            Issue.record("not a pairing")
+            return
+        }
+        #expect(p.role == .invite && p.state == .confirmCode && p.peer == "Kari's PC")
+        let contacts = #"{"type":"contacts_changed","contacts":[{"id":"ab12","name":"Kari's PC","#
+            + #""addrs":["192.168.1.20:41000"],"paired_at":1764800000,"last_seen":1764800100}]}"#
+        guard case .contactsChanged(let list) = try APICoding.decoder().decode(DaemonEvent.self, from: Data(contacts.utf8)) else {
+            Issue.record("not contacts")
+            return
+        }
+        #expect(list.map(\.name) == ["Kari's PC"])
+        #expect(list.first?.lastSeen == 1_764_800_100)
+        // MeInfo goes back as snake case, without the answer-only field when it is nil.
+        let me = MeInfo(name: "Alex's Mac", port: 41000, public: nil, receiveDir: "/Users/me/Downloads")
+        let body = try #require(String(data: try APICoding.encoder().encode(me), encoding: .utf8))
+        #expect(body.contains(#""receive_dir""#) && !body.contains("reachable"))
+    }
+
+    @Test
+    func aTicketIsGivenOnlyWithoutAContactOrWhenTheContactCannotBeReached() {
+        var t = Self.transfer(.waiting)
+        #expect(t.givesTicket)
+        t.contact = "Kari's PC"
+        #expect(!t.givesTicket)
+        t.showTicket = true
+        #expect(t.givesTicket)
+        #expect(t.friend == "Kari's PC")
+        #expect(Self.transfer(.waiting, direction: .receive).givesTicket == false)
+    }
+
+    @Test
+    func asksOnceWhenAFriendJoinsAndTellsHowItEnded() {
+        let store = DirectStore()
+        var asked = 0
+        store.pairingAttention = { _ in asked += 1 }
+        let waiting = PairingInfo(id: "p1", role: .invite, state: .waiting, code: nil, invite: "qf1p-abc",
+                                  peer: nil, message: nil, createdAt: 1)
+        store.apply(.pairingUpdated(waiting))
+        var confirm = waiting
+        confirm.state = .confirmCode
+        confirm.peer = "Kari's PC"
+        store.apply(.pairingUpdated(confirm))
+        store.apply(.pairingUpdated(confirm))
+        #expect(asked == 1)
+        #expect(store.pairings.count == 1)
+        var done = confirm
+        done.state = .done
+        done.message = "Kari's PC is a contact now."
+        store.apply(.pairingUpdated(done))
+        #expect(store.pairings.isEmpty)
+        #expect(store.contactsMessage == "Kari's PC is a contact now.")
+    }
+
+    @Test
+    func finishedTransfersAreKeptWithoutTheirTickets() throws {
+        let suite = "quicfiles-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = DirectHistory(defaults: defaults)
+        let older = EndedTransfer(transfer: Self.transfer(.done, id: "old"), activity: [])
+        let newer = EndedTransfer(transfer: Self.transfer(.failed, id: "new"), activity: [
+            ActivityEntry(at: Date(), symbol: "xmark", text: "It failed."),
+        ])
+        history.save([newer, older])
+        let loaded = history.load()
+        #expect(loaded.map(\.transfer.id) == ["old", "new"])
+        #expect(loaded.last?.activity.first?.text == "It failed.")
+    }
+}

@@ -1,0 +1,62 @@
+import SwiftUI
+
+/// The menus: Check for Updates…, File ▸ New Share…, the Share menu for the share chosen in the window, and
+/// Help.
+struct AppCommands: Commands {
+    let store: ShareStore
+    let updates: UpdateStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if updates.isAvailable {
+                Button("Check for Updates…") {
+                    updates.check()
+                }
+                .disabled(!updates.canCheck)
+            }
+        }
+        CommandGroup(replacing: .newItem) {
+            Button("New Share…") {
+                showMainWindow()
+                if let url = FilePicker.choose() {
+                    store.startNewShare(url)
+                }
+            }
+            .keyboardShortcut("n")
+            Button("Receive from a Friend…") {
+                showMainWindow()
+                store.selection = .receive
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
+        }
+        CommandMenu("Share") {
+            Button("Copy Link") { store.selectedShare.map(store.copy) }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(store.selectedShare == nil)
+            Button("Show in Finder") { store.selectedShare.map { reveal($0.path) } }
+                .keyboardShortcut("r")
+                .disabled(store.selectedShare == nil)
+            Divider()
+            Button("Stop Sharing") { store.selectedShare.map(store.stop) }
+                .keyboardShortcut(.delete)
+                .disabled(store.selectedShare == nil)
+            Button("Stop All Shares") { store.stopAll() }
+                .disabled(store.shares.isEmpty)
+        }
+        CommandGroup(replacing: .help) {
+            Button("Show the Service's Log") {
+                NSWorkspace.shared.activateFileViewerSelecting([DaemonClient.logFile])
+            }
+        }
+    }
+
+    private func showMainWindow() {
+        openWindow(id: MainWindowID.value)
+        NSApp.activate()
+    }
+}
+
+enum MainWindowID {
+    static let value = "main"
+}

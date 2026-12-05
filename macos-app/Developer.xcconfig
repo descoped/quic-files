@@ -1,0 +1,13 @@
+// Version from Cargo.toml, synced at build time.
+#include "Version.xcconfig"
+
+// Apple developer team that signs the app. Not a secret: every signed binary carries it.
+DEVELOPMENT_TEAM = 4348AJW8CG
+
+// The public half of the key that signs every release for the updater (Sparkle's EdDSA key). Not a secret.
+// The same key as dedupd's: its private half is in the owner's keychain (Sparkle's generate_keys, default
+// account), and one key serves every app of the team. While this is empty the app offers no update checks.
+SPARKLE_PUBLIC_KEY = EgXhrAg8jNX+t1mkb0Va3rJJwjnPhjROlJIdlIATxtM=
+
+// Developer overrides: imports Local.xcconfig if it exists (gitignored; copy Local.xcconfig.example).
+#include? "Local.xcconfig"
