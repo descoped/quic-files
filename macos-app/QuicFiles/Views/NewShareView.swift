@@ -13,7 +13,8 @@ struct NewShareView: View {
 
     var body: some View {
         if let current = item {
-            ShareOptionsForm(item: current, cancel: { item = nil }, created: created)
+            let mine = { item == current } // a file dropped meanwhile stays when this one's share finishes
+            ShareOptionsForm(item: current, cancel: { if mine() { item = nil } }, created: { if mine() { created($0) } })
         } else {
             dropZone
         }
@@ -298,7 +299,7 @@ private struct ShareOptionsForm: View {
         )
         Task {
             if let transfer = await store.direct.send(request) {
-                store.newShareItem = nil
+                if store.newShareItem == item { store.newShareItem = nil }
                 store.selection = .transfer(transfer.id)
                 // From the menu bar, the transfer key is shown in the main window.
                 openWindow(id: MainWindowID.value)
