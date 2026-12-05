@@ -62,6 +62,11 @@ pub struct RunningShare {
 }
 
 impl RunningShare {
+    /// Ended or ending: a change is refused because of the share, not because of what was asked.
+    pub fn has_ended(&self) -> bool {
+        self.share.ending()
+    }
+
     pub fn id(&self) -> &str {
         &self.info.id
     }
