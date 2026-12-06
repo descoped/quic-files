@@ -3,7 +3,11 @@ import SwiftUI
 /// The tree of a folder with a checkbox on every file and folder, to share all of it or a part.
 struct FolderChooser: View {
     let selection: FolderSelection
-    var height: CGFloat = 240
+    @Environment(\.folderListHeight) private var height
+
+    static let defaultHeight: CGFloat = 240
+    /// The main window fits the list between these, so the buttons under it stay in the window.
+    static let heights: ClosedRange<CGFloat> = 120...480
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -55,6 +59,11 @@ struct FolderChooser: View {
         }
         return "\(selection.chosenFiles) of \(total) files · \(Format.bytes(selection.chosenSize))"
     }
+}
+
+extension EnvironmentValues {
+    /// The height of a folder's file list; the main window sets it to what it has room for.
+    @Entry var folderListHeight = FolderChooser.defaultHeight
 }
 
 private struct FileRow: View {
