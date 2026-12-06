@@ -53,8 +53,9 @@ A release is built on GitHub's machines by
 
 - **The Mac app** as a disk image signed with Descoped's Developer ID and notarised by Apple, and the signed update
   feed (`appcast.xml`) that installed copies read with [Sparkle](https://sparkle-project.org).
-- **Windows and Linux** as archives with the app, the service and the command line: Windows x64 (built with MSVC,
-  the C runtime linked in), Linux x86_64 and Linux arm64.
+- **Windows** as an archive with the app, the service and the command line: Windows x64 (built with MSVC, the C
+  runtime linked in).
+- **Linux** is not in the release yet: the GNOME app follows as a Flatpak.
 
 The workflow makes a draft release with every file and its SHA-256 sum; installed copies are offered a new version
 only once the draft is published.

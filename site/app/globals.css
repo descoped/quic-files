@@ -1235,3 +1235,11 @@ a {
   color: var(--color-text-muted);
   font-size: var(--text-lg);
 }
+
+/* A platform that is not out yet: the button's look, greyed, and nothing to press */
+.prose .download-button.download-soon {
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+  color: var(--color-text-muted);
+  cursor: default;
+  pointer-events: none;
+}
