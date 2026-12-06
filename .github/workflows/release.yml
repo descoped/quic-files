@@ -5,8 +5,11 @@ name: Release
 #   macos    the Mac app, through macos-app/scripts/release.sh (the same script as `just app-release`):
 #            the last version check, a Developer ID build, notarised and stapled, in a disk image that is
 #            notarised and stapled too, and the signed update feed (appcast.xml).
-#   desktop  the Windows and Linux app with the service and the command line beside it, as archives:
-#            Windows x64 (it also runs on Windows on Arm), Linux x86_64 and Linux arm64.
+#   desktop  the Windows app with the service and the command line beside it: Windows x64 (it also
+#            runs on Windows on Arm).
+#   linux    the GNOME app as a Flatpak bundle, x86_64 and aarch64 (packaging/flatpak), built in Flathub's
+#            GNOME SDK container. A double-click opens it in GNOME Software, which fetches the GNOME
+#            runtime from Flathub by itself.
 #   publish  a draft GitHub release with all of them, the release notes and their SHA-256 sums.
 #
 # A pushed tag v<version> (the version in Cargo.toml) makes a release. It stays a draft: installed copies
@@ -146,13 +149,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Ubuntu 22.04: a binary linked against its glibc (2.35) also runs on newer distributions.
-          - name: Linux x86_64
-            runner: ubuntu-22.04
-            archive: linux-x86_64
-          - name: Linux arm64
-            runner: ubuntu-22.04-arm
-            archive: linux-arm64
           # x64 runs on Windows on Arm too, under its emulation. The C runtime is linked in, so the programs
           # start on a Windows without the Visual C++ runtime installed.
           - name: Windows x64
@@ -209,10 +205,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  linux:
+    name: Linux ${{ matrix.arch }} (Flatpak)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # flatpak-builder sandboxes every build step, so the container runs privileged.
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the bundle
+        id: name
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "bundle=QuicFiles-$version-${{ matrix.arch }}.flatpak" >> "$GITHUB_OUTPUT"
+
+      # The bundle names Flathub as the place for the GNOME runtime (--runtime-repo).
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40  # master, 2025-04-24
+        with:
+          manifest-path: packaging/flatpak/io.descoped.QuicFiles.yml
+          bundle: ${{ steps.name.outputs.bundle }}
+          arch: ${{ matrix.arch }}
+          cache-key: flatpak-builder-${{ github.sha }}
+          upload-artifact: false
+
+      - name: Check the desktop entry and the AppStream data
+        run: |
+          set -euo pipefail
+          desktop-file-validate packaging/linux/io.descoped.QuicFiles.desktop
+          appstreamcli validate --no-net packaging/linux/io.descoped.QuicFiles.metainfo.xml
+          ls -la "${{ steps.name.outputs.bundle }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ${{ steps.name.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Draft the GitHub release
     if: github.event_name == 'push'
-    needs: [macos, desktop]
+    needs: [macos, desktop, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

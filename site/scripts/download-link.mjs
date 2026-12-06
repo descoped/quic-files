@@ -19,8 +19,8 @@ const base = `^https://github\\.com/descoped/quic-files/releases/download/v${ver
 const platforms = {
   macos: new RegExp(`${base}\\.dmg$`),
   'windows-x64': new RegExp(`${base}-windows-x64\\.zip$`),
-  'linux-x86_64': new RegExp(`${base}-linux-x86_64\\.tar\\.gz$`),
-  'linux-arm64': new RegExp(`${base}-linux-arm64\\.tar\\.gz$`),
+  'linux-x86_64': new RegExp(`${base}-x86_64\\.flatpak$`),
+  'linux-arm64': new RegExp(`${base}-aarch64\\.flatpak$`),
 }
 
 async function latestDownloads() {

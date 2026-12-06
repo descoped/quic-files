@@ -49,7 +49,7 @@ flatpak-build:
         -v quicfiles-flatpak-cache:/cache -w /src quicfiles-flatpak bash -ec '\
         flatpak-builder --system --install-deps-from=flathub --force-clean --disable-rofiles-fuse \
             --state-dir=/cache/state --repo=/cache/repo /cache/build packaging/flatpak/io.descoped.QuicFiles.yml; \
-        flatpak build-bundle /cache/repo dist/QuicFiles.flatpak io.descoped.QuicFiles; \
+        flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo /cache/repo dist/QuicFiles.flatpak io.descoped.QuicFiles; \
         appstreamcli validate --no-net packaging/linux/io.descoped.QuicFiles.metainfo.xml; \
         desktop-file-validate packaging/linux/io.descoped.QuicFiles.desktop'
     ls -la dist/QuicFiles.flatpak
