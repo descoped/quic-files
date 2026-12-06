@@ -256,7 +256,8 @@ jobs:
           rm -f assets/notary-*.log
           [ -f "assets/QuicFiles-$version.dmg" ] || { echo "::error::no notarised disk image for $version"; exit 1; }
           [ -f assets/appcast.xml ] || { echo "::error::no update feed"; exit 1; }
-          for f in QuicFiles-windows-x64-Setup.exe "QuicFiles-$version-full.nupkg" releases.win.json; do
+          for f in QuicFiles-windows-x64-Setup.exe QuicFiles-windows-x64-Portable.zip "QuicFiles-$version-full.nupkg" \
+            releases.win.json; do
             [ -f "assets/$f" ] || { echo "::error::no $f for Windows"; exit 1; }
           done
           jq -e --arg v "$version" '.Assets | any(.Version == $v and .Type == "Full")' assets/releases.win.json \

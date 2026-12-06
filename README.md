@@ -330,7 +330,11 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   latest published release (never a draft or a prerelease) and download the full package it names,
   `QuicFiles-<version>-full.nupkg`. The installer's name carries no version, so
   `releases/latest/download/QuicFiles-windows-x64-Setup.exe` is always the newest. Nothing is signed with a
-  certificate yet, so Windows warns before the installer first runs (More info, then Run anyway).
+  certificate yet, so Windows warns before the installer first runs (More info, then Run anyway). Unlike the
+  Mac's, a Windows update is not signed: Velopack checks the package against the SHA-256 in
+  `releases.win.json`, and both come from the same release, so whoever could publish a release on this
+  repository could ship an update. The build attestations prove where a file came from, but the updater does
+  not check them yet; signing the packages, or checking the attestation, comes later.
 - **Linux** is not in the release yet: the GNOME app (`crates/quicfiles-gnome`) follows as a Flatpak.
 
 Each release:

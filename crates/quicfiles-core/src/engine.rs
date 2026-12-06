@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use axum::serve::Listener as _;
 use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     api::{ChangeShare, CreateShare, EndReason, Event, ShareInfo},
@@ -159,13 +159,15 @@ pub fn validate(req: &CreateShare) -> Result<()> {
 /// Starts a share and returns once its link works. The returned task ends when sharing ends, with the
 /// reason; it has then sent `ShareEnded`.
 /// A folder is zipped into `scratch`; the zip is deleted when sharing ends. Cancelling `parent` stops this
-/// share, and its tunnel, at once.
+/// share, and its tunnel, at once. The tunnel that lingers after the share runs in `tasks`, so whoever waits
+/// for `tasks` knows cloudflared has exited (on Windows its program file is free again).
 pub async fn start(
     req: CreateShare,
     id: String,
     scratch: PathBuf,
     events: broadcast::Sender<Event>,
     parent: &CancellationToken,
+    tasks: &TaskTracker,
 ) -> Result<(Arc<RunningShare>, JoinHandle<EndReason>)> {
     validate(&req)?;
 
@@ -270,6 +272,7 @@ pub async fn start(
     let cancel = parent.child_token();
     // Quitting the daemon cancels `parent`, which takes down even a tunnel that lingers.
     let quit = parent.clone();
+    let lingering = tasks.clone();
     let running = Arc::new(RunningShare {
         info,
         share: share.clone(),
@@ -342,9 +345,9 @@ pub async fn start(
         // A finished download has left this Mac but may still be on its way through Cloudflare, so the
         // tunnel stays up a little longer. Nothing new gets through: the server above has closed, and in its
         // place the link answers with a page saying why it ended.
-        if let Some((local, tunnel)) = tunnel {
+        if let Some((local, mut tunnel)) = tunnel {
             let share = share.clone();
-            tokio::spawn(async move {
+            lingering.spawn(async move {
                 let wait = linger(share.progress.speed());
                 let ended = async {
                     match TcpListener::bind(local).await {
@@ -360,7 +363,8 @@ pub async fn start(
                     _ = quit.cancelled() => {}
                     _ = ended => {}
                 }
-                drop(tunnel);
+                // Ended and waited for, not only dropped: the service may be stopping for an update.
+                let _ = tunnel.kill().await;
             });
         }
         let reason = share.end_reason();

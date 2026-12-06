@@ -127,6 +127,8 @@ mod windows {
     pub fn manager() -> Option<UpdateManager> {
         // Velopack downloads with rustls, which takes the process's crypto provider when there is one: ring,
         // as everywhere else in QuicFiles.
+        // rustls marks ring's provider deprecated (it has no post-quantum key exchange); QuicFiles uses ring
+        // on purpose, as the client does.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         UpdateManager::new(GithubSource::new(REPOSITORY, None, false), None, None).ok()
@@ -163,8 +165,12 @@ mod windows {
             Ok(velopack::process::WaitResult::WaitTimeout) => {
                 bail!("the sharing service did not stop")
             }
-            // It ended, or it had already: a process that is gone cannot be opened.
-            _ => Ok(()),
+            Ok(_) => Ok(()),
+            // A process that has already ended cannot be opened: Windows answers "the parameter is
+            // incorrect" (ERROR_INVALID_PARAMETER).
+            Err(e) if e.raw_os_error() == Some(87) => Ok(()),
+            // Anything else (access denied, say): it may still hold its files, so the update does not go on.
+            Err(e) => Err(e).context("cannot tell whether the sharing service has stopped"),
         }
     }
 
