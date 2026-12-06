@@ -336,6 +336,13 @@ Each release:
 The feed and the downloads are read from GitHub without signing in, so the repository must be public before
 the first release.
 
+Every file of a release has a signed build attestation (GitHub's Sigstore): proof that the release workflow built
+it, from that commit. Anyone can check a download:
+
+```sh
+gh attestation verify <file> -R descoped/quic-files --signer-workflow descoped/quic-files/.github/workflows/release.yml
+```
+
 The release can still be made on a Mac instead: `just app-release`, then `just app-publish`.
 
 ## License

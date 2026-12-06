@@ -194,6 +194,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      # A signed attestation for each file: GitHub's Sigstore proves it was built here, by this workflow.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -204,6 +207,24 @@ jobs:
           path: assets
           merge-multiple: true
 
+      - name: Check the files and list their checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          [ -s "macos-app/release-notes/$version.md" ] || { echo "::error::no release notes for $version"; exit 1; }
+          rm -f assets/notary-*.log
+          [ -f "assets/QuicFiles-$version.dmg" ] || { echo "::error::no notarised disk image for $version"; exit 1; }
+          [ -f assets/appcast.xml ] || { echo "::error::no update feed"; exit 1; }
+          (cd assets && sha256sum -- * > SHA256SUMS)
+
+      # Proof of where each file comes from: anyone can check a download with
+      # gh attestation verify <file> -R descoped/quic-files --signer-workflow descoped/quic-files/.github/workflows/release.yml
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-checksums: assets/SHA256SUMS
+
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -211,15 +232,22 @@ jobs:
         run: |
           set -euo pipefail
           version=${TAG#v}
-          notes=macos-app/release-notes/$version.md
-          [ -s "$notes" ] || { echo "::error::no release notes in $notes"; exit 1; }
-          rm -f assets/notary-*.log
-          [ -f "assets/QuicFiles-$version.dmg" ] || { echo "::error::no notarised disk image for $version"; exit 1; }
-          [ -f assets/appcast.xml ] || { echo "::error::no update feed"; exit 1; }
-          (cd assets && sha256sum -- * > SHA256SUMS)
           {
-            cat "$notes"
-            printf '\n\n## SHA-256\n\n```\n'
+            cat "macos-app/release-notes/$version.md"
+            cat <<'TEXT'
+
+
+          ## Check your download
+
+          Every file listed under SHA-256 below was built and signed by this repository's release workflow. To check
+          one, with the [GitHub CLI](https://cli.github.com):
+
+          ```sh
+          gh attestation verify <file> -R descoped/quic-files \
+            --signer-workflow descoped/quic-files/.github/workflows/release.yml
+          ```
+          TEXT
+            printf '\n## SHA-256\n\n```\n'
             cat assets/SHA256SUMS
             printf '```\n'
           } > "$RUNNER_TEMP/body.md"
