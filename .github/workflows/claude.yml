@@ -148,7 +148,8 @@ jobs:
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude') && github.event.review.user.login != 'claude[bot]' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)) ||
       (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) && github.event.issue.user.login != 'claude[bot]' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
     # Linux, where the whole Rust workspace builds and its tests run (the Slint
-    # app needs the packages below). The macOS app cannot be built here.
+    # app and the GNOME app need the packages below; Ubuntu 24.04 has the GTK 4.14
+    # and libadwaita 1.5 the GNOME app asks for). The macOS app cannot be built here.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -163,12 +164,12 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install what the Slint app builds against
+      - name: Install what the Slint and GNOME apps build against
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev \
-            libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev
+            libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev libgtk-4-dev libadwaita-1-dev
 
       - name: Bring Rust up to date
         run: rustup update stable --no-self-update && rustup component add clippy rustfmt
