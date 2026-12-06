@@ -73,3 +73,7 @@ accent colour.
 - **Direct:** the name others see for this computer, and the folder received files go to.
 - **Service:** the part of QuicFiles that keeps your shares going in the background. Here you can stop every share
   at once, and clear the list of ended ones.
+
+On Windows, Settings holds the name others see for this computer, the folder files from your contacts go to, the
+port for direct connections, and **Updates**: the version you have and **Check for Updates…**. When a new version is
+ready, a line across the top of the window offers **Install and Restart**.

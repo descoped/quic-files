@@ -16,9 +16,11 @@ const file = join(import.meta.dirname, '..', 'generated', 'download.json')
 // to this repository's own release is used
 const version = '[0-9][0-9A-Za-z.+-]*'
 const base = `^https://github\\.com/descoped/quic-files/releases/download/v${version}/QuicFiles-${version}`
+// The Windows installer's name has no version, so that releases/latest/download/<name> is always the newest
+const release = `^https://github\\.com/descoped/quic-files/releases/download/v${version}/`
 const platforms = {
   macos: new RegExp(`${base}\\.dmg$`),
-  'windows-x64': new RegExp(`${base}-windows-x64\\.zip$`),
+  'windows-x64': new RegExp(`${release}QuicFiles-windows-x64-Setup\\.exe$`),
   'linux-x86_64': new RegExp(`${base}-linux-x86_64\\.tar\\.gz$`),
   'linux-arm64': new RegExp(`${base}-linux-arm64\\.tar\\.gz$`),
 }
