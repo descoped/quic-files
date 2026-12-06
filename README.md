@@ -44,17 +44,21 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   Share… (⌘N); a Share menu (Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫); Settings (⌘,); a menu
   bar icon; notifications when a download starts and finishes. Quitting while files are shared asks
   whether to keep sharing: shares run on in the daemon, and the app shows them again when it opens.
-- **QuicFiles for Windows and Linux** (`crates/quicfiles-app`, Rust and Slint) is the same app for the
-  other two systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the
-  checksum, one more download and one more day) and settings. It starts `quicfilesd` from beside itself,
-  and stops it when its window closes unless links are running, files are on their way or an invite waits.
-  Not there yet: email access for a link, choosing some files of a folder (a folder goes whole), and
-  renaming a contact; the command line has the first (`--allow`).
+- **QuicFiles for Windows** (`crates/quicfiles-app`, Rust and Slint) and **QuicFiles for Linux**
+  (`crates/quicfiles-gnome`, Rust, GTK 4 and libadwaita: a GNOME app) are the same app for the other two
+  systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the checksum,
+  one more download and one more day) and settings. Each starts `quicfilesd` from beside itself, and stops
+  it when its window closes unless links are running, files are on their way or an invite waits. The Linux
+  app follows GNOME's style (light or dark, the accent colour), keeps its settings in Preferences, opens
+  files and folders through the desktop's portals, and sends a notification when a download starts or
+  ends, or a code waits to be compared, while its window is not in front. The Slint app still builds for
+  Linux too. Not there yet in either: email access for a link, choosing some files of a folder (a folder
+  goes whole), and renaming a contact; the command line has the first (`--allow`).
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
 - **quicfiles-client** talks to the daemon, starting it when it is not running; the command line and the
-  Windows and Linux app use it.
+  Windows and Linux apps use it.
 
 Dropping a folder on the app shows its whole tree with a checkbox on every file and folder: share all of it,
 or only what is ticked (`include` in `CreateShare`, paths relative to the folder). Either way it goes as one
@@ -286,6 +290,8 @@ just app-publish  # tag v<version> and make the GitHub release with the image an
 just release-tag  # the last version check, then tag v<version> and push it: the release workflow builds it
 just desktop-build  # the Windows and Linux app, with the daemon and command line, in dist/ (Docker)
 just desktop-run    # the Windows and Linux app, run here against a daemon of its own
+just gnome-build    # the GNOME app for Linux with the daemon, built, checked and tested (Docker, Fedora)
+just gnome-shots    # draw the GNOME app's pages to PNGs, light and dark, wide and narrow (Docker)
 ```
 
 `just desktop-build` cross-compiles the Windows build with mingw-w64; the release workflow builds it on Windows

@@ -1,0 +1,1159 @@
+//! What the service has said, as the window shows it: the lists, the rows drawn from them, and what each
+//! event asks of the window (a notice, a page to show, a notification). No GTK here, so it is tested on
+//! any system. The words are the Windows app's (`quicfiles-app`), and the Mac app's for notifications.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use quicfiles_core::api::{
+    ContactInfo, Direction, Event, PairingInfo, PairingRole, PairingState, ShareInfo, TransferInfo,
+    TransferState,
+};
+
+use crate::format;
+
+/// The pages in the sidebar, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Send,
+    Receive,
+    Transfers,
+    Contacts,
+    Links,
+}
+
+impl Page {
+    pub const ALL: [Page; 5] = [
+        Page::Send,
+        Page::Receive,
+        Page::Transfers,
+        Page::Contacts,
+        Page::Links,
+    ];
+
+    /// The page's name in the stack and in actions.
+    pub fn id(self) -> &'static str {
+        match self {
+            Page::Send => "send",
+            Page::Receive => "receive",
+            Page::Transfers => "transfers",
+            Page::Contacts => "contacts",
+            Page::Links => "links",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Send => "Send",
+            Page::Receive => "Receive",
+            Page::Transfers => "Transfers",
+            Page::Contacts => "Contacts",
+            Page::Links => "Links",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Send => "document-send-symbolic",
+            Page::Receive => "folder-download-symbolic",
+            Page::Transfers => "network-transmit-receive-symbolic",
+            Page::Contacts => "system-users-symbolic",
+            Page::Links => "insert-link-symbolic",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|p| p.id() == id)
+    }
+}
+
+/// How the Send page sends: three ways, kept apart and named for what they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendKind {
+    /// Straight to another QuicFiles, end to end encrypted, nobody in between.
+    Direct,
+    /// A download link through Cloudflare, for anyone with a browser.
+    Link,
+    /// Over HTTPS on this network, for a device with only curl.
+    Network,
+}
+
+impl SendKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            SendKind::Direct => "Directly to QuicFiles",
+            SendKind::Link => "As a Download Link",
+            SendKind::Network => "With curl",
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            SendKind::Direct => DIRECT,
+            SendKind::Link => SEALED_LINK,
+            SendKind::Network => NETWORK_LINK,
+        }
+    }
+
+    /// Whether nothing passes through a server: shown green, else orange.
+    pub fn private(self) -> bool {
+        self != SendKind::Link
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            SendKind::Direct => {
+                "The recipient needs QuicFiles on their Mac or PC, on the same network. To a contact it \
+                 goes without a transfer key or a code; to anyone else you give a one-off transfer key \
+                 and compare a code."
+            }
+            SendKind::Link => {
+                "For someone without QuicFiles: they download in a browser. Use Direct for anything \
+                 confidential."
+            }
+            SendKind::Network => {
+                "For a device on this network with only curl, such as a router or a NAS: copy the curl \
+                 command in Links and paste it into its terminal. Run again, it resumes."
+            }
+        }
+    }
+
+    pub fn button(self) -> &'static str {
+        match self {
+            SendKind::Direct => "Send Directly",
+            SendKind::Link => "Make Link",
+            SendKind::Network => "Make curl Command",
+        }
+    }
+}
+
+pub const DIRECT: &str = "Direct and end-to-end encrypted. Nothing passes through a server.";
+pub const SEALED_LINK: &str = "Link through Cloudflare, end-to-end encrypted: Cloudflare carries the file but \
+     cannot read it. It sees your IP address and the recipient's, and anyone with the whole link can open it.";
+pub const PLAIN_LINK: &str = "Plain link through Cloudflare, not encrypted end to end: Cloudflare can read the \
+     file. It sees your IP address and the recipient's, and anyone with the link can open it.";
+pub const LOCAL_LINK: &str = "Only on this computer, for testing (quicfiles send --local): no tunnel, nothing \
+     leaves it.";
+pub const NETWORK_LINK: &str = "On this network only, over HTTPS pinned to this link's key. Nothing passes \
+     through a server, and no port is opened in the router.";
+pub const NOT_REACHABLE: &str = "Only computers on this network can connect: QuicFiles opens no port in the \
+     router. For someone elsewhere, share a sealed link instead.";
+
+/// The link lengths offered on the Send page, and what each is in seconds.
+pub const EXPIRIES: [(&str, u64); 3] =
+    [("1 hour", 3600), ("1 day", 86_400), ("7 days", 7 * 86_400)];
+
+/// The first choice under "To" on the Send page; contacts follow it.
+pub const ONE_OFF: &str = "A one-off transfer key (with a code)";
+
+/// What an event asks of the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// A short line for a while (a toast).
+    Notice(String),
+    /// Something waits for the owner on this page.
+    Show(Page),
+    /// A desktop notification, sent only when the window is not in front. `id` replaces an earlier one
+    /// about the same thing.
+    Notify {
+        id: String,
+        title: String,
+        body: String,
+    },
+    /// Ask the service again whether it can be reached from the internet.
+    RefreshReach,
+}
+
+/// What the service has said.
+#[derive(Default)]
+pub struct Data {
+    pub transfers: BTreeMap<String, TransferInfo>,
+    pub speeds: HashMap<String, u64>,
+    pub contacts: Vec<ContactInfo>,
+    pub pairings: BTreeMap<String, PairingInfo>,
+    pub shares: BTreeMap<String, ShareInfo>,
+    /// Questions already brought to the owner's attention, so each one is only once.
+    asked: HashSet<String>,
+}
+
+impl Data {
+    /// Takes what the service has, when it is (again) connected.
+    pub fn load(
+        &mut self,
+        shares: Vec<ShareInfo>,
+        transfers: Vec<TransferInfo>,
+        contacts: Vec<ContactInfo>,
+        pairings: Vec<PairingInfo>,
+    ) {
+        // What was under way here and the service no longer has, it lost when it stopped.
+        let running: HashSet<&str> = transfers.iter().map(|t| t.id.as_str()).collect();
+        for t in self.transfers.values_mut() {
+            if !t.state.is_finished() && !running.contains(t.id.as_str()) {
+                t.state = TransferState::Failed;
+                t.message = Some("The sharing service stopped before it finished.".into());
+            }
+        }
+        self.transfers
+            .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
+        self.shares = shares.into_iter().map(|s| (s.id.clone(), s)).collect();
+        self.contacts = contacts;
+        self.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
+    }
+
+    /// Whether closing the window must leave the service running: links run, files are on their way or
+    /// an invite waits.
+    pub fn busy(&self) -> bool {
+        !self.shares.is_empty()
+            || self.transfers.values().any(|t| !t.state.is_finished())
+            || self.pairings.values().any(|p| !p.state.is_finished())
+    }
+
+    pub fn apply(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match event {
+            Event::ShareStarted { share } | Event::ShareChanged { share } => {
+                self.shares.insert(share.id.clone(), share);
+            }
+            Event::DownloadStarted { id, from, .. } => {
+                if let Some(s) = self.shares.get_mut(&id) {
+                    s.active_downloads += 1;
+                    effects.push(Effect::Notify {
+                        id: format!("link-{id}"),
+                        title: "Download started".into(),
+                        body: format!("{} is downloading from {from}.", s.name),
+                    });
+                }
+            }
+            Event::DownloadInterrupted { id, .. } => {
+                if let Some(s) = self.shares.get_mut(&id) {
+                    s.active_downloads = s.active_downloads.saturating_sub(1);
+                }
+            }
+            Event::DownloadCompleted {
+                id,
+                completed,
+                max_downloads,
+            } => {
+                if let Some(s) = self.shares.get_mut(&id) {
+                    s.completed = completed;
+                    s.active_downloads = s.active_downloads.saturating_sub(1);
+                    effects.push(Effect::Notify {
+                        id: format!("link-{id}"),
+                        title: "Download complete".into(),
+                        body: format!("{} arrived ({completed} of {max_downloads}).", s.name),
+                    });
+                }
+            }
+            Event::ShareEnded { id, reason } => {
+                if let Some(s) = self.shares.remove(&id) {
+                    effects.push(Effect::Notice(format!(
+                        "The link for {} ended: {}.",
+                        s.name,
+                        reason.describe()
+                    )));
+                    effects.push(Effect::Notify {
+                        id: format!("link-{id}"),
+                        title: "Sharing ended".into(),
+                        body: format::sentence(&format!("{}: {}", s.name, reason.describe())),
+                    });
+                }
+            }
+            Event::TransferUpdated { transfer } => {
+                let before = self.transfers.get(&transfer.id).map(|t| t.state);
+                // The first transfer opens the service's node: whether it can be reached is known now.
+                if before.is_none() {
+                    effects.push(Effect::RefreshReach);
+                }
+                let asks = matches!(
+                    transfer.state,
+                    TransferState::ConfirmCode | TransferState::Offered
+                );
+                if asks
+                    && self
+                        .asked
+                        .insert(format!("{}{:?}", transfer.id, transfer.state))
+                {
+                    effects.push(Effect::Show(Page::Transfers));
+                    effects.extend(transfer_notification(&transfer));
+                } else if !asks && before != Some(transfer.state) {
+                    effects.extend(transfer_notification(&transfer));
+                }
+                if transfer.state.is_finished() {
+                    self.speeds.remove(&transfer.id);
+                }
+                self.transfers.insert(transfer.id.clone(), transfer);
+            }
+            Event::TransferProgress {
+                id,
+                done,
+                total,
+                bytes_per_sec,
+            } => {
+                if let Some(t) = self.transfers.get_mut(&id) {
+                    t.done = done;
+                    t.total = total;
+                }
+                self.speeds.insert(id, bytes_per_sec);
+            }
+            Event::PairingUpdated { pairing } => match pairing.state {
+                PairingState::Done | PairingState::Failed | PairingState::Cancelled => {
+                    self.pairings.remove(&pairing.id);
+                    if pairing.state != PairingState::Cancelled
+                        && let Some(message) = pairing.message
+                    {
+                        effects.push(Effect::Notice(message));
+                    }
+                }
+                _ => {
+                    if pairing.state == PairingState::ConfirmCode
+                        && self
+                            .asked
+                            .insert(format!("{}{:?}", pairing.id, pairing.state))
+                    {
+                        effects.push(Effect::Show(Page::Contacts));
+                        effects.push(Effect::Notify {
+                            id: format!("pairing-{}", pairing.id),
+                            title: "Check the code".into(),
+                            body: format!(
+                                "{} wants to become a contact. Compare the code.",
+                                pairing.peer.as_deref().unwrap_or("Someone")
+                            ),
+                        });
+                    }
+                    self.pairings.insert(pairing.id.clone(), pairing);
+                }
+            },
+            Event::ContactsChanged { contacts } => {
+                self.contacts = contacts;
+                effects.push(Effect::RefreshReach);
+            }
+            Event::Progress { .. } | Event::WrongPassphrase { .. } => {}
+        }
+        effects
+    }
+
+    /// Forgets one finished transfer.
+    pub fn forget(&mut self, id: &str) {
+        self.transfers.remove(id);
+    }
+
+    pub fn clear_finished(&mut self) {
+        self.transfers.retain(|_, t| !t.state.is_finished());
+    }
+
+    /// Newest first.
+    pub fn transfer_rows(&self) -> Vec<TransferRow> {
+        let mut transfers: Vec<&TransferInfo> = self.transfers.values().collect();
+        transfers.sort_by_key(|t| std::cmp::Reverse(t.created_at));
+        transfers
+            .into_iter()
+            .map(|t| TransferRow::new(t, self.speeds.get(&t.id).copied().unwrap_or(0)))
+            .collect()
+    }
+
+    /// Transfers waiting for the owner's answer.
+    pub fn transfers_asking(&self) -> usize {
+        self.transfers
+            .values()
+            .filter(|t| matches!(t.state, TransferState::ConfirmCode | TransferState::Offered))
+            .count()
+    }
+
+    pub fn pairing_rows(&self) -> Vec<PairingRow> {
+        self.pairings.values().map(PairingRow::new).collect()
+    }
+
+    pub fn pairings_asking(&self) -> usize {
+        self.pairings
+            .values()
+            .filter(|p| p.state == PairingState::ConfirmCode)
+            .count()
+    }
+
+    pub fn contact_rows(&self) -> Vec<ContactRow> {
+        self.contacts
+            .iter()
+            .map(|c| ContactRow {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                seen: format::seen(c.last_seen),
+            })
+            .collect()
+    }
+
+    /// Who the Send page can send to: a one-off transfer key, then each contact (with its id).
+    pub fn recipients(&self) -> Vec<(String, Option<String>)> {
+        std::iter::once((ONE_OFF.to_owned(), None))
+            .chain(
+                self.contacts
+                    .iter()
+                    .map(|c| (c.name.clone(), Some(c.id.clone()))),
+            )
+            .collect()
+    }
+
+    pub fn link_rows(&self) -> Vec<LinkRow> {
+        self.shares.values().map(LinkRow::new).collect()
+    }
+}
+
+/// What the Mac app says when a transfer waits for the owner, or finished.
+fn transfer_notification(t: &TransferInfo) -> Option<Effect> {
+    let peer = t
+        .contact
+        .as_deref()
+        .unwrap_or(if t.direction == Direction::Send {
+            "the recipient"
+        } else {
+            "the sender"
+        });
+    let title = if t.name.is_empty() {
+        format!("From {peer}")
+    } else {
+        t.name.clone()
+    };
+    let (heading, body) = match t.state {
+        TransferState::ConfirmCode => (
+            "Check the code",
+            format!("Someone connected to receive {title}. Compare the code with the recipient."),
+        ),
+        TransferState::Offered => (
+            "Files offered",
+            format!("{} offers {title}. Take it?", capital(peer)),
+        ),
+        TransferState::Done => (
+            if t.direction == Direction::Send {
+                "Sent"
+            } else {
+                "Received"
+            },
+            format!("{title}: every file matched its checksum."),
+        ),
+        TransferState::Failed => (
+            "Transfer failed",
+            format!("{title}: {}", t.message.as_deref().unwrap_or("it failed.")),
+        ),
+        _ => return None,
+    };
+    Some(Effect::Notify {
+        id: format!("transfer-{}", t.id),
+        title: heading.into(),
+        body,
+    })
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A direct transfer, as its card shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransferRow {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub sending: bool,
+    pub state: TransferState,
+    pub code: String,
+    pub transfer_key: String,
+    pub show_transfer_key: bool,
+    pub reachable: bool,
+    pub message: String,
+    pub fraction: f64,
+    pub progress: String,
+    pub files: String,
+    pub saved: String,
+}
+
+impl TransferRow {
+    pub fn new(t: &TransferInfo, speed: u64) -> TransferRow {
+        let sending = t.direction == Direction::Send;
+        let who = t.contact.as_deref().unwrap_or(if sending {
+            "the recipient"
+        } else {
+            "the sender"
+        });
+        let mut detail = if sending {
+            format!("To {who}")
+        } else {
+            format!("From {who}")
+        };
+        if !t.files.is_empty() {
+            let n = t.files.len();
+            let count = if n == 1 {
+                "1 file".to_owned()
+            } else {
+                format!("{n} files")
+            };
+            detail.push_str(&format!(" · {count} · {}", format::bytes(t.total)));
+        }
+        let title = if t.name.is_empty() {
+            "Waiting for the list of files".to_owned()
+        } else {
+            t.name.clone()
+        };
+        let mut files: Vec<String> = t
+            .files
+            .iter()
+            .take(8)
+            .map(|f| format!("{}  ({})", f.path, format::bytes(f.size)))
+            .collect();
+        if t.files.len() > 8 {
+            files.push(format!("… and {} more", t.files.len() - 8));
+        }
+        if !sending {
+            files.push(format!("To be saved in {}", t.path.display()));
+        }
+        let mut progress = format!("{} of {}", format::bytes(t.done), format::bytes(t.total));
+        if speed > 0 {
+            progress.push_str(&format!(" · {}/s", format::bytes(speed)));
+        }
+        TransferRow {
+            id: t.id.clone(),
+            title,
+            detail,
+            sending,
+            state: t.state,
+            code: t.code.clone().unwrap_or_default(),
+            transfer_key: t.transfer_key.clone().unwrap_or_default(),
+            show_transfer_key: t.show_transfer_key,
+            reachable: t.reachable_from_internet,
+            message: t.message.clone().unwrap_or_default(),
+            fraction: if t.total == 0 {
+                0.0
+            } else {
+                (t.done as f64 / t.total as f64).clamp(0.0, 1.0)
+            },
+            progress,
+            files: files.join("\n"),
+            saved: t
+                .saved
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.state.is_finished()
+    }
+
+    /// Whether the card shows the transfer key to give: sending, waiting, and without a contact (or the
+    /// contact could not be reached).
+    pub fn gives_transfer_key(&self) -> bool {
+        self.sending && self.state == TransferState::Waiting && self.show_transfer_key
+    }
+
+    /// The card's state, in a few words, for its first line.
+    pub fn status(&self) -> &'static str {
+        match self.state {
+            TransferState::Waiting if self.gives_transfer_key() => "Waiting for the recipient",
+            TransferState::Waiting => "Connecting",
+            TransferState::ConfirmCode => "Check the code",
+            TransferState::ShowCode => "Read the code to the sender",
+            TransferState::Offered => "Offered to you",
+            TransferState::Transferring if self.sending => "Sending",
+            TransferState::Transferring => "Receiving",
+            TransferState::Done if self.sending => "Sent",
+            TransferState::Done => "Received",
+            TransferState::Failed => "Failed",
+            TransferState::Cancelled => "Cancelled",
+        }
+    }
+
+    /// The row without what moves twice a second, to tell whether the card's body must be drawn again.
+    pub fn body_key(&self) -> TransferRow {
+        TransferRow {
+            fraction: 0.0,
+            progress: String::new(),
+            detail: String::new(),
+            ..self.clone()
+        }
+    }
+}
+
+/// Two machines becoming contacts, as its card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingRow {
+    pub id: String,
+    pub inviting: bool,
+    pub state: PairingState,
+    pub code: String,
+    pub invite: String,
+    pub peer: String,
+    pub message: String,
+}
+
+impl PairingRow {
+    pub fn new(p: &PairingInfo) -> PairingRow {
+        PairingRow {
+            id: p.id.clone(),
+            inviting: p.role == PairingRole::Invite,
+            state: p.state,
+            code: p.code.clone().unwrap_or_default(),
+            invite: p.invite.clone().unwrap_or_default(),
+            peer: p.peer.clone().unwrap_or_else(|| "the other person".into()),
+            message: p.message.clone().unwrap_or_default(),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        if self.inviting {
+            "Inviting a contact".into()
+        } else {
+            format!("Joining {}", self.peer)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactRow {
+    pub id: String,
+    pub name: String,
+    pub seen: String,
+}
+
+/// What kind of link a share is, which says who can read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// For curl on this network, pinned to the link's key.
+    Network,
+    /// Served on this computer only, with no tunnel: a test link from the command line.
+    Local,
+    /// Through Cloudflare, end to end encrypted.
+    Sealed,
+    /// Through Cloudflare, which can read it.
+    Plain,
+}
+
+impl LinkKind {
+    pub fn badge(self) -> &'static str {
+        match self {
+            LinkKind::Network => NETWORK_LINK,
+            LinkKind::Local => LOCAL_LINK,
+            LinkKind::Sealed => SEALED_LINK,
+            LinkKind::Plain => PLAIN_LINK,
+        }
+    }
+
+    /// Whether nothing passes through a server: shown green, else orange.
+    pub fn private(self) -> bool {
+        matches!(self, LinkKind::Network | LinkKind::Local)
+    }
+}
+
+/// A running link, as its card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkRow {
+    pub id: String,
+    pub name: String,
+    pub link: String,
+    pub kind: LinkKind,
+    /// A network link's curl command; empty for a link through Cloudflare.
+    pub curl: String,
+    /// The same for a Windows terminal: curl.exe.
+    pub curl_windows: String,
+    /// The file's SHA-256, for the recipient to check what arrived.
+    pub sha256: String,
+    pub detail: String,
+}
+
+impl LinkRow {
+    pub fn new(s: &ShareInfo) -> LinkRow {
+        let mut detail = format!(
+            "{} · {} of {} download{} · ends {}",
+            format::bytes(s.len),
+            s.completed,
+            s.max_downloads,
+            if s.max_downloads == 1 { "" } else { "s" },
+            format::until(s.expires_at)
+        );
+        if s.active_downloads > 0 {
+            detail.push_str(&format!(" · {} downloading now", s.active_downloads));
+        }
+        if s.passphrase {
+            detail.push_str(" · passphrase");
+        }
+        let kind = if s.curl.is_some() {
+            LinkKind::Network
+        } else if is_loopback_link(&s.link) {
+            LinkKind::Local
+        } else if s.sealed {
+            LinkKind::Sealed
+        } else {
+            LinkKind::Plain
+        };
+        LinkRow {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            link: s.link.clone(),
+            kind,
+            curl: s.curl.clone().unwrap_or_default(),
+            curl_windows: s.curl_windows.clone().unwrap_or_default(),
+            sha256: s.sha256.clone(),
+            detail,
+        }
+    }
+
+    /// What to give the other side: the curl command for a network link, else the link.
+    pub fn shown(&self) -> &str {
+        if self.curl.is_empty() {
+            &self.link
+        } else {
+            &self.curl
+        }
+    }
+
+    pub fn copy_label(&self) -> &'static str {
+        if self.curl.is_empty() {
+            "Copy Link"
+        } else {
+            "Copy curl Command"
+        }
+    }
+}
+
+/// A link served on this computer only (`quicfiles send --local`): its host is a loopback address.
+pub fn is_loopback_link(link: &str) -> bool {
+    let host = link
+        .split_once("://")
+        .map_or(link, |(_, rest)| rest)
+        .split(['/', '#'])
+        .next()
+        .unwrap_or_default();
+    // "[::1]:8080" or "[::1]", else "127.0.0.1:8080" or "localhost".
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// A transfer key or invite as typed or pasted: without the spaces and line breaks a chat adds.
+pub fn compact(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::path::PathBuf;
+
+    use quicfiles_core::api::{EndReason, TransferFile};
+
+    use super::*;
+
+    pub fn transfer(id: &str, direction: Direction, state: TransferState) -> TransferInfo {
+        TransferInfo {
+            id: id.into(),
+            direction,
+            name: "holiday.zip".into(),
+            path: PathBuf::from("/home/example/Downloads"),
+            transfer_key: Some("qf1-example".into()),
+            reachable_from_internet: false,
+            state,
+            code: Some("123456".into()),
+            files: vec![TransferFile {
+                path: "holiday.zip".into(),
+                size: 3_100_000,
+            }],
+            total: 3_100_000,
+            done: 1_000_000,
+            message: None,
+            saved: None,
+            contact: None,
+            show_transfer_key: direction == Direction::Send,
+            created_at: 100,
+        }
+    }
+
+    pub fn share(id: &str) -> ShareInfo {
+        ShareInfo {
+            id: id.into(),
+            name: "report.pdf".into(),
+            path: PathBuf::from("/home/example/report.pdf"),
+            len: 2_400_000,
+            zipped_files: None,
+            sha256: "ab".repeat(32),
+            link: format!("https://word-word.example.com/{id}#key"),
+            created_at: 0,
+            expires_at: u64::MAX / 2,
+            max_downloads: 3,
+            completed: 1,
+            allow: Vec::new(),
+            passphrase: false,
+            active_downloads: 0,
+            sealed: true,
+            curl: None,
+            curl_windows: None,
+        }
+    }
+
+    fn pairing(id: &str, role: PairingRole, state: PairingState) -> PairingInfo {
+        PairingInfo {
+            id: id.into(),
+            role,
+            state,
+            code: Some("654321".into()),
+            invite: Some("qf1p-example".into()),
+            peer: Some("Laptop".into()),
+            message: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_local_test_link_is_told_apart() {
+        assert!(is_loopback_link("http://127.0.0.1:40371/abc#key"));
+        assert!(is_loopback_link("http://localhost:8080/abc"));
+        assert!(is_loopback_link("http://[::1]/abc"));
+        assert!(is_loopback_link("http://[::1]:8080/abc#key"));
+        assert!(!is_loopback_link("https://word-word.example.com/abc#key"));
+        assert!(!is_loopback_link("https://203.0.113.20:5000/abc"));
+    }
+
+    #[test]
+    fn a_link_card_says_what_kind_it_is() {
+        let mut s = share("a1");
+        assert_eq!(LinkRow::new(&s).kind, LinkKind::Sealed);
+        assert!(!LinkKind::Sealed.private());
+        s.sealed = false;
+        assert_eq!(LinkRow::new(&s).kind, LinkKind::Plain);
+        s.link = "http://127.0.0.1:40371/a1".into();
+        assert_eq!(LinkRow::new(&s).kind, LinkKind::Local);
+        s.curl = Some("curl --pinnedpubkey sha256//x https://203.0.113.5:4433/a1".into());
+        let row = LinkRow::new(&s);
+        assert_eq!(row.kind, LinkKind::Network);
+        assert_eq!(row.shown(), s.curl.as_deref().unwrap());
+        assert_eq!(row.copy_label(), "Copy curl Command");
+    }
+
+    #[test]
+    fn a_link_row_reads_well() {
+        let mut s = share("a1");
+        s.active_downloads = 2;
+        s.passphrase = true;
+        let row = LinkRow::new(&s);
+        assert!(
+            row.detail
+                .starts_with("2.4 MB · 1 of 3 downloads · ends in "),
+            "{}",
+            row.detail
+        );
+        assert!(row.detail.ends_with(" · 2 downloading now · passphrase"));
+        assert_eq!(row.copy_label(), "Copy Link");
+        s.max_downloads = 1;
+        assert!(LinkRow::new(&s).detail.contains("1 of 1 download ·"));
+    }
+
+    #[test]
+    fn a_transfer_row_reads_well() {
+        let mut t = transfer("d1", Direction::Send, TransferState::Transferring);
+        let row = TransferRow::new(&t, 2_000_000);
+        assert_eq!(row.title, "holiday.zip");
+        assert_eq!(row.detail, "To the recipient · 1 file · 3.1 MB");
+        assert_eq!(row.progress, "1.0 MB of 3.1 MB · 2.0 MB/s");
+        assert!((row.fraction - 1.0 / 3.1).abs() < 1e-9);
+        assert_eq!(row.status(), "Sending");
+        assert_eq!(row.files, "holiday.zip  (3.1 MB)");
+
+        t.direction = Direction::Receive;
+        t.contact = Some("Laptop".into());
+        t.name.clear();
+        t.files.clear();
+        t.state = TransferState::ShowCode;
+        let row = TransferRow::new(&t, 0);
+        assert_eq!(row.title, "Waiting for the list of files");
+        assert_eq!(row.detail, "From Laptop");
+        assert_eq!(row.progress, "1.0 MB of 3.1 MB");
+        assert_eq!(row.files, "To be saved in /home/example/Downloads");
+        assert_eq!(row.status(), "Read the code to the sender");
+    }
+
+    #[test]
+    fn many_files_are_cut_short() {
+        let mut t = transfer("d1", Direction::Send, TransferState::Offered);
+        t.files = (0..10)
+            .map(|i| TransferFile {
+                path: format!("f{i}"),
+                size: 1,
+            })
+            .collect();
+        let row = TransferRow::new(&t, 0);
+        assert_eq!(row.files.lines().count(), 9);
+        assert_eq!(row.files.lines().last(), Some("… and 2 more"));
+        assert_eq!(row.detail, "To the recipient · 10 files · 3.1 MB");
+    }
+
+    #[test]
+    fn the_transfer_key_shows_only_while_waiting_to_send() {
+        let t = transfer("d1", Direction::Send, TransferState::Waiting);
+        assert!(TransferRow::new(&t, 0).gives_transfer_key());
+        assert_eq!(
+            TransferRow::new(&t, 0).status(),
+            "Waiting for the recipient"
+        );
+        let mut to_contact = t.clone();
+        to_contact.show_transfer_key = false;
+        assert!(!TransferRow::new(&to_contact, 0).gives_transfer_key());
+        assert_eq!(TransferRow::new(&to_contact, 0).status(), "Connecting");
+        let receiving = transfer("d2", Direction::Receive, TransferState::Waiting);
+        assert!(!TransferRow::new(&receiving, 0).gives_transfer_key());
+    }
+
+    #[test]
+    fn progress_does_not_redraw_the_body() {
+        let t = transfer("d1", Direction::Send, TransferState::Transferring);
+        let mut later = t.clone();
+        later.done = 2_000_000;
+        assert_ne!(TransferRow::new(&t, 1), TransferRow::new(&later, 5));
+        assert_eq!(
+            TransferRow::new(&t, 1).body_key(),
+            TransferRow::new(&later, 5).body_key()
+        );
+        later.state = TransferState::Done;
+        assert_ne!(
+            TransferRow::new(&t, 1).body_key(),
+            TransferRow::new(&later, 5).body_key()
+        );
+    }
+
+    #[test]
+    fn a_question_shows_its_page_and_notifies_once() {
+        let mut d = Data::default();
+        let t = transfer("d1", Direction::Send, TransferState::Waiting);
+        assert_eq!(
+            d.apply(Event::TransferUpdated {
+                transfer: t.clone()
+            }),
+            [Effect::RefreshReach]
+        );
+        let asking = TransferInfo {
+            state: TransferState::ConfirmCode,
+            ..t
+        };
+        let effects = d.apply(Event::TransferUpdated {
+            transfer: asking.clone(),
+        });
+        assert_eq!(effects[0], Effect::Show(Page::Transfers));
+        assert!(matches!(&effects[1], Effect::Notify { title, body, .. }
+            if title == "Check the code" && body.contains("holiday.zip") && !body.contains("123456")));
+        assert_eq!(d.transfers_asking(), 1);
+        // The same question again (a reconnect) is not asked twice.
+        assert!(
+            d.apply(Event::TransferUpdated { transfer: asking })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_finished_transfer_notifies_once_and_stops_its_speed() {
+        let mut d = Data::default();
+        let t = transfer("d1", Direction::Receive, TransferState::Transferring);
+        d.apply(Event::TransferUpdated {
+            transfer: t.clone(),
+        });
+        d.apply(Event::TransferProgress {
+            id: "d1".into(),
+            done: 2,
+            total: 3,
+            bytes_per_sec: 9,
+        });
+        assert_eq!(d.speeds.get("d1"), Some(&9));
+        let done = TransferInfo {
+            state: TransferState::Done,
+            ..t
+        };
+        let effects = d.apply(Event::TransferUpdated {
+            transfer: done.clone(),
+        });
+        assert!(matches!(&effects[..], [Effect::Notify { title, .. }] if title == "Received"));
+        assert!(d.speeds.is_empty());
+        assert!(
+            d.apply(Event::TransferUpdated { transfer: done })
+                .is_empty()
+        );
+        assert!(!d.busy());
+        d.clear_finished();
+        assert!(d.transfers.is_empty());
+    }
+
+    #[test]
+    fn an_offer_names_who_offers() {
+        let mut t = transfer("d1", Direction::Receive, TransferState::Offered);
+        t.contact = Some("laptop".into());
+        let Some(Effect::Notify { title, body, .. }) = transfer_notification(&t) else {
+            panic!("an offer notifies");
+        };
+        assert_eq!(title, "Files offered");
+        assert_eq!(body, "Laptop offers holiday.zip. Take it?");
+    }
+
+    #[test]
+    fn downloads_count_and_notify() {
+        let mut d = Data::default();
+        d.apply(Event::ShareStarted { share: share("a1") });
+        assert!(d.busy());
+        let started = d.apply(Event::DownloadStarted {
+            id: "a1".into(),
+            from: "203.0.113.7".into(),
+            resumed_at_percent: None,
+        });
+        assert!(matches!(&started[..], [Effect::Notify { title, body, .. }]
+            if title == "Download started" && body == "report.pdf is downloading from 203.0.113.7."));
+        assert_eq!(d.shares["a1"].active_downloads, 1);
+        let done = d.apply(Event::DownloadCompleted {
+            id: "a1".into(),
+            completed: 2,
+            max_downloads: 3,
+        });
+        assert!(
+            matches!(&done[..], [Effect::Notify { body, .. }] if body == "report.pdf arrived (2 of 3).")
+        );
+        assert_eq!(d.shares["a1"].active_downloads, 0);
+        assert_eq!(d.shares["a1"].completed, 2);
+        let ended = d.apply(Event::ShareEnded {
+            id: "a1".into(),
+            reason: EndReason::LimitReached,
+        });
+        assert_eq!(
+            ended[0],
+            Effect::Notice("The link for report.pdf ended: the download limit was reached.".into())
+        );
+        assert!(!d.busy());
+        // An unknown link says nothing.
+        assert!(
+            d.apply(Event::DownloadStarted {
+                id: "zz".into(),
+                from: "203.0.113.7".into(),
+                resumed_at_percent: None,
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_pairing_asks_once_and_its_end_is_told() {
+        let mut d = Data::default();
+        let p = pairing("p1", PairingRole::Invite, PairingState::Waiting);
+        assert!(
+            d.apply(Event::PairingUpdated { pairing: p.clone() })
+                .is_empty()
+        );
+        assert!(d.busy());
+        let asking = PairingInfo {
+            state: PairingState::ConfirmCode,
+            ..p.clone()
+        };
+        let effects = d.apply(Event::PairingUpdated {
+            pairing: asking.clone(),
+        });
+        assert_eq!(effects[0], Effect::Show(Page::Contacts));
+        assert!(matches!(&effects[1], Effect::Notify { body, .. }
+            if body == "Laptop wants to become a contact. Compare the code."));
+        assert_eq!(d.pairings_asking(), 1);
+        assert!(
+            d.apply(Event::PairingUpdated { pairing: asking })
+                .is_empty()
+        );
+        let done = PairingInfo {
+            state: PairingState::Done,
+            message: Some("Laptop is a contact now.".into()),
+            ..p.clone()
+        };
+        assert_eq!(
+            d.apply(Event::PairingUpdated { pairing: done }),
+            [Effect::Notice("Laptop is a contact now.".into())]
+        );
+        assert!(d.pairings.is_empty());
+        // A cancelled pairing goes quietly.
+        d.apply(Event::PairingUpdated { pairing: p.clone() });
+        let cancelled = PairingInfo {
+            state: PairingState::Cancelled,
+            message: Some("Cancelled.".into()),
+            ..p
+        };
+        assert!(
+            d.apply(Event::PairingUpdated { pairing: cancelled })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_pairing_card_names_its_side() {
+        let p = pairing("p1", PairingRole::Join, PairingState::ShowCode);
+        assert_eq!(PairingRow::new(&p).title(), "Joining Laptop");
+        let mut p = pairing("p1", PairingRole::Invite, PairingState::Waiting);
+        p.peer = None;
+        let row = PairingRow::new(&p);
+        assert_eq!(row.title(), "Inviting a contact");
+        assert_eq!(row.peer, "the other person");
+    }
+
+    #[test]
+    fn what_the_service_lost_is_marked_failed_on_load() {
+        let mut d = Data::default();
+        d.apply(Event::TransferUpdated {
+            transfer: transfer("d1", Direction::Send, TransferState::Transferring),
+        });
+        d.load(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let t = &d.transfers["d1"];
+        assert_eq!(t.state, TransferState::Failed);
+        assert_eq!(
+            t.message.as_deref(),
+            Some("The sharing service stopped before it finished.")
+        );
+    }
+
+    #[test]
+    fn recipients_start_with_a_one_off_transfer_key() {
+        let mut d = Data::default();
+        d.apply(Event::ContactsChanged {
+            contacts: vec![ContactInfo {
+                id: "c1".into(),
+                name: "Laptop".into(),
+                addrs: Vec::new(),
+                paired_at: 0,
+                last_seen: 0,
+            }],
+        });
+        assert_eq!(
+            d.recipients(),
+            [
+                (ONE_OFF.to_owned(), None),
+                ("Laptop".to_owned(), Some("c1".to_owned()))
+            ]
+        );
+        assert_eq!(d.contact_rows()[0].seen, "Not seen yet");
+    }
+
+    #[test]
+    fn transfers_are_newest_first_and_forgotten_one_by_one() {
+        let mut d = Data::default();
+        let mut old = transfer("d1", Direction::Send, TransferState::Done);
+        old.created_at = 1;
+        let new = transfer("d2", Direction::Send, TransferState::Done);
+        d.load(Vec::new(), vec![old, new], Vec::new(), Vec::new());
+        let ids: Vec<String> = d.transfer_rows().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["d2", "d1"]);
+        d.forget("d2");
+        assert_eq!(d.transfer_rows().len(), 1);
+    }
+
+    #[test]
+    fn pages_and_kinds_have_names() {
+        for page in Page::ALL {
+            assert_eq!(Page::from_id(page.id()), Some(page));
+        }
+        assert_eq!(Page::from_id("settings"), None);
+        assert_eq!(SendKind::Network.button(), "Make curl Command");
+        assert!(SendKind::Direct.private() && !SendKind::Link.private());
+        assert_eq!(compact(" qf1-ab\n cd "), "qf1-abcd");
+        assert_eq!(capital("the sender"), "The sender");
+    }
+}

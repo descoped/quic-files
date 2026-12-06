@@ -44,6 +44,24 @@ desktop-run:
     cargo build -p quicfiles-app -p quicfilesd
     QUICFILES_HOME=/tmp/quicfiles-desktop ./target/debug/quicfiles-app
 
+# ---------------------------------------------------------------- GNOME app (Linux)
+
+# The GNOME app for Linux (GTK 4 and libadwaita) with the service, built, checked and tested in Docker (Fedora)
+gnome-build:
+    docker build -q -t quicfiles-gnome -f crates/quicfiles-gnome/Containerfile crates/quicfiles-gnome
+    docker run --rm -v "$PWD":/src:ro -v quicfiles-cargo:/root/.cargo/registry -v quicfiles-gnome-target:/target \
+        -e CARGO_TARGET_DIR=/target -w /src quicfiles-gnome bash -ec '\
+        cargo build --locked -p quicfiles-gnome -p quicfilesd; \
+        cargo clippy --locked -p quicfiles-gnome --all-targets -- -D warnings; \
+        cargo test --locked -p quicfiles-gnome'
+
+# Draw the GNOME app's pages to PNGs in DIR, light and dark, wide and narrow, against real services with sample data
+gnome-shots dir="/tmp/quicfiles-gnome-shots": gnome-build
+    mkdir -p {{dir}}
+    docker run --rm -v "$PWD":/src:ro -v quicfiles-gnome-target:/target:ro -v {{dir}}:/shots -e CARGO_TARGET_DIR=/target \
+        -w /src quicfiles-gnome crates/quicfiles-gnome/shots.sh /shots
+    @echo "Pictures in {{dir}}"
+
 # ---------------------------------------------------------------- macOS app
 
 # Generate macos-app/QuicFiles.xcodeproj from project.yml

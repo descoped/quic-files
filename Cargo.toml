@@ -6,6 +6,7 @@ members = [
     "crates/quicfilesd",
     "crates/quicfiles",
     "crates/quicfiles-app",
+    "crates/quicfiles-gnome",
     "crates/quicfiles-secure",
 ]
 

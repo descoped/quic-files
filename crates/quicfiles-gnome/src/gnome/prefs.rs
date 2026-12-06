@@ -1,0 +1,229 @@
+//! Preferences: this computer as its contacts know it, direct connections, and the sharing service.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use adw::prelude::*;
+use anyhow::{Context, Result};
+use gtk::glib;
+use quicfiles_core::api::MeInfo;
+
+use super::{App, widgets};
+use crate::format;
+
+pub struct Prefs {
+    pub dialog: adw::PreferencesDialog,
+    name: adw::EntryRow,
+    dir: adw::ActionRow,
+    dir_path: RefCell<Option<PathBuf>>,
+    reach: adw::ActionRow,
+    port: adw::EntryRow,
+    public: adw::EntryRow,
+    status: adw::ActionRow,
+}
+
+impl Prefs {
+    pub fn new(app: &Rc<App>) -> Rc<Prefs> {
+        let dialog = adw::PreferencesDialog::builder()
+            .title("Preferences")
+            .search_enabled(false)
+            .build();
+        let page = adw::PreferencesPage::builder()
+            .title("General")
+            .icon_name("preferences-system-symbolic")
+            .build();
+
+        let me = adw::PreferencesGroup::builder()
+            .title("This Computer")
+            .description("As your contacts know it.")
+            .build();
+        let name = adw::EntryRow::builder().title("Name").build();
+        me.add(&name);
+        let dir = adw::ActionRow::builder()
+            .title("Files from Contacts")
+            .subtitle_lines(2)
+            .build();
+        dir.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+        let change = gtk::Button::builder()
+            .label("Change…")
+            .valign(gtk::Align::Center)
+            .build();
+        dir.add_suffix(&change);
+        me.add(&dir);
+        page.add(&me);
+
+        let direct = adw::PreferencesGroup::builder()
+            .title("Direct Connections")
+            .description(
+                "Direct transfers have nobody in between and open no port in your router, so they \
+                 work within this network (home, office or company VPN); anything from outside it is \
+                 refused. Only if you forward this UDP port in the router yourself and enter your \
+                 public IP address can machines elsewhere connect. The port stays the same, so \
+                 contacts find you again.",
+            )
+            .build();
+        let reach = adw::ActionRow::builder()
+            .title(format::reach(None))
+            .title_lines(0)
+            .build();
+        reach.add_prefix(&gtk::Image::from_icon_name("network-wired-symbolic"));
+        direct.add(&reach);
+        let port = adw::EntryRow::builder()
+            .title("UDP Port")
+            .input_purpose(gtk::InputPurpose::Digits)
+            .build();
+        direct.add(&port);
+        let public = adw::EntryRow::builder()
+            .title("Public Address (only when you forward the port by hand)")
+            .build();
+        direct.add(&public);
+        page.add(&direct);
+
+        let save = adw::PreferencesGroup::new();
+        let (area, save_button, _) = widgets::finish_button("Save");
+        save.add(&area);
+        page.add(&save);
+
+        let service = adw::PreferencesGroup::builder()
+            .title("Sharing Service")
+            .description(
+                "The part of QuicFiles that keeps your shares going. Closing the window stops it, \
+                 unless links run, files are on their way or an invite waits.",
+            )
+            .build();
+        let status = adw::ActionRow::builder()
+            .title("Status")
+            .subtitle_lines(0)
+            .build();
+        status.add_css_class("property");
+        service.add(&status);
+        page.add(&service);
+
+        dialog.add(&page);
+        let prefs = Rc::new(Prefs {
+            dialog,
+            name,
+            dir,
+            dir_path: RefCell::default(),
+            reach,
+            port,
+            public,
+            status,
+        });
+
+        let weak_app = Rc::downgrade(app);
+        let weak = Rc::downgrade(&prefs);
+        change.connect_clicked(glib::clone!(
+            #[strong]
+            weak_app,
+            #[strong]
+            weak,
+            move |_| {
+                let (Some(app), Some(prefs)) = (weak_app.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                let weak = Rc::downgrade(&prefs);
+                app.choose(
+                    true,
+                    "Choose Where Files from Contacts Go",
+                    move |_, path| {
+                        if let Some(prefs) = weak.upgrade() {
+                            prefs.set_dir(path);
+                        }
+                    },
+                );
+            }
+        ));
+        save_button.connect_clicked(move |_| {
+            let (Some(app), Some(prefs)) = (weak_app.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            prefs.save(&app);
+        });
+        prefs
+    }
+
+    /// Fills the rows from what the service says.
+    pub fn show(&self, me: &MeInfo) {
+        self.name.set_text(&me.name);
+        self.port.set_text(&me.port.to_string());
+        self.public
+            .set_text(&me.public.map(|ip| ip.to_string()).unwrap_or_default());
+        self.set_dir(me.receive_dir.clone());
+        self.set_reach(me.reachable_from_internet);
+    }
+
+    pub fn set_reach(&self, reachable: Option<bool>) {
+        self.reach.set_title(&format::reach(reachable));
+    }
+
+    pub fn set_status(&self, text: &str) {
+        self.status.set_subtitle(&glib::markup_escape_text(text));
+    }
+
+    fn set_dir(&self, dir: PathBuf) {
+        self.dir
+            .set_subtitle(&glib::markup_escape_text(&dir.display().to_string()));
+        *self.dir_path.borrow_mut() = Some(dir);
+    }
+
+    /// This computer as typed, or what is wrong with it.
+    fn read(&self) -> Result<MeInfo> {
+        let public = self.public.text();
+        Ok(MeInfo {
+            name: self.name.text().trim().to_owned(),
+            port: self
+                .port
+                .text()
+                .trim()
+                .parse()
+                .context("the port is a number from 1024 to 65535")?,
+            public: match public.trim() {
+                "" => None,
+                ip => Some(
+                    ip.parse()
+                        .context("the public address is not an IP address")?,
+                ),
+            },
+            receive_dir: self
+                .dir_path
+                .borrow()
+                .clone()
+                .context("choose the folder for files from contacts first")?,
+            reachable_from_internet: None,
+        })
+    }
+
+    fn save(self: &Rc<Self>, app: &Rc<App>) {
+        let me = match self.read() {
+            Ok(me) => me,
+            Err(e) => return self.toast(&format::sentence(&format!("{e:#}"))),
+        };
+        let weak = Rc::downgrade(self);
+        app.act_then(
+            move |c| async move { c.set_me(&me).await },
+            move |app, saved| {
+                let prefs = weak.upgrade();
+                match saved {
+                    Ok(saved) => {
+                        app.set_me(saved);
+                        if let Some(prefs) = prefs {
+                            prefs.toast("Saved.");
+                        }
+                    }
+                    Err(e) => {
+                        let text = format::sentence(&format!("{e:#}"));
+                        match prefs {
+                            Some(prefs) => prefs.toast(&text),
+                            None => app.toast(&text),
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    fn toast(&self, text: &str) {
+        self.dialog
+            .add_toast(adw::Toast::new(&glib::markup_escape_text(text)));
+    }
+}
