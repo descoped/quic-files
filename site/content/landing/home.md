@@ -17,6 +17,20 @@ secondary-href: "/docs/"
 
 ![The QuicFiles window: a link to Trip photos.zip with its QR code, a download at 62%, and who may open it](/images/app-link.png)
 
+## Download
+
+### Mac
+
+<div class="download"><a class="download-button os-mac" href="https://github.com/descoped/quic-files/releases/latest#macos">Download for Mac</a><br><span class="download-note">macOS 26 or later, Apple silicon</span></div>
+
+### Windows
+
+<div class="download"><a class="download-button os-windows" href="https://github.com/descoped/quic-files/releases/latest#windows-x64">Download for Windows</a><br><span class="download-note">Intel, AMD and Arm</span></div>
+
+### Linux
+
+<div class="download"><span class="download-split"><a class="download-button os-linux" href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">Download for Linux</a><details class="download-arch"><summary aria-label="Choose the processor"></summary><span class="download-arch-menu"><a href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">x86_64<span>Intel and AMD</span></a><a href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">arm64<span>Arm, such as a Raspberry Pi</span></a></span></details></span><br><span class="download-note">Intel and AMD; Arm in the menu</span></div>
+
 ## Send a file in three steps
 
 No account, no tracking, and no logs on our side: QuicFiles has no server of its own.
@@ -27,25 +41,37 @@ Choose a file, a few files or a whole folder.
 
 ### Share
 
-QuicFiles makes a private link, with a key of its own inside.
+QuicFiles makes a [sealed link](#what-is-a-sealed-link): a private link with its own key inside.
 
 ### Send
 
 Paste the link into a message to the recipient. They open it in their browser, and the file is theirs.
 
-## Download
+## What is a sealed link?
 
-### Mac
+A web link with the key to your file built into it. The file is locked before it leaves your computer, and only the
+recipient's browser can unlock it.
 
-<p class="download"><a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#macos">Download for Mac</a><br><span class="download-note">macOS 26 or later, Apple silicon</span></p>
+### Locked on your computer
 
-### Windows
+QuicFiles locks the file with a key made for this one link, and puts the key in the link itself.
 
-<p class="download"><a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#windows-x64">Download for Windows</a><br><span class="download-note">Intel, AMD and Arm</span></p>
+### Carried, never opened
 
-### Linux
+On the way, the file passes through Cloudflare's network, locked. The key is in the part of the link after the `#`,
+which browsers never send to anyone, so nobody in between can open it.
 
-<p class="download"><a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">x86_64</a> <a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">arm64</a><br><span class="download-note">Intel, AMD and Arm</span></p>
+### Opened in their browser
+
+The recipient opens the link, and their browser unlocks the file and saves it. When the link stops, nothing is left
+behind.
+
+## Check it is really them
+
+When someone connects, you both see the same six digits. Read them to each other: if they match, it is them, and
+the files go. If not, nothing is sent.
+
+![The code to compare, 479 723, with the buttons Codes Match, Send and Not the Same](/images/app-code.png)
 
 ## Your files stay yours
 
@@ -63,6 +89,12 @@ it is gone.
 Every file gets its own key, and only the person you give it to holds it. Not even the networks it crosses can see
 inside.
 
+## Always at hand
+
+QuicFiles lives in your menu bar. Drop a file on it, copy the link, and see each download as it happens.
+
+![The QuicFiles menu in the menu bar: a drop area and two shared links with their progress](/images/app-menu.png)
+
 ## Near or far
 
 ### Across the room
@@ -77,16 +109,3 @@ Send a link to anyone. They open it in their browser, with nothing to install, a
 ### To your own devices
 
 A home server, a NAS or a router can fetch a file too, with one command you paste in.
-
-## Check it is really them
-
-When someone connects, you both see the same six digits. Read them to each other: if they match, it is them, and
-the files go. If not, nothing is sent.
-
-![The code to compare, 479 723, with the buttons Codes Match, Send and Not the Same](/images/app-code.png)
-
-## Always at hand
-
-QuicFiles lives in your menu bar. Drop a file on it, copy the link, and see each download as it happens.
-
-![The QuicFiles menu in the menu bar: a drop area and two shared links with their progress](/images/app-menu.png)

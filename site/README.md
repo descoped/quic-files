@@ -40,7 +40,9 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
 - Every code block is coloured by its language when the site is built, with Shiki in GitHub's light and dark themes,
   and has a button that copies it (`components/code-copy.tsx`); of a `console` block it copies the commands only. On
   the landing page, a comment `<!-- label: ... -->` before a block names it.
-- **Download buttons.** A link to `https://github.com/descoped/quic-files/releases/latest#<platform>` (`macos`,
+- **Download buttons.** Each has its system's logo (`os-mac`, `os-windows`, `os-linux` in its class; Apple and Linux
+  from Simple Icons, CC0). Linux is one button with a segment on its right for the processor (`download-split`):
+  x86_64 by default, arm64 in its menu. A link to `https://github.com/descoped/quic-files/releases/latest#<platform>` (`macos`,
   `windows-x64`, `linux-x86_64`, `linux-arm64`) with the class `download-button` is a button. Before the build,
   `scripts/download-link.mjs` asks GitHub for the latest published release and writes the file of each platform to
   `generated/download.json`; `lib/download.ts` then points each button at its file. Without a release, or offline, a
@@ -60,7 +62,7 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
   Slint's royalty-free license asks of the Windows and Linux app (its section 2 (b)); keep it while that app uses
   Slint.
 - **The landing page's layout.** On a wide screen the sections take turns: the hero half and half, the three steps
-  in thirds, the downloads in a panel in the middle with the three platforms side by side, then one third beside two
+  in thirds, the downloads in the middle with the three platforms side by side (no frame), then one third beside two
   thirds, the wider side swapping from section to section (`app/globals.css`, "The landing page's proportions"). Each
   row has the class `row-<the section's id>`, so a section can have a look of its own. On a phone every section is
   one column.

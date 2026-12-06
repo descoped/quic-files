@@ -10,7 +10,7 @@ QuicFiles is free, and there is no account to make.
 
 ## Mac
 
-<p class="download"><a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#macos">Download for Mac</a><br><span class="download-note">macOS 26 or later on Apple silicon</span></p>
+<div class="download"><a class="download-button os-mac" href="https://github.com/descoped/quic-files/releases/latest#macos">Download for Mac</a><br><span class="download-note">macOS 26 or later on Apple silicon</span></div>
 
 Open the download and drag QuicFiles to Applications. It opens without a warning: Apple has checked it. Everything it
 needs is inside it, so there is nothing else to install.
@@ -28,7 +28,9 @@ Security ▸ Local Network**, turn QuicFiles on, then quit and reopen QuicFiles.
 
 ## Windows and Linux
 
-<p class="download"><a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#windows-x64">Windows</a> <a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">Linux x86_64</a> <a class="download-button" href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">Linux arm64</a><br><span class="download-note">The Windows version also runs on Windows on Arm</span></p>
+<div class="download"><a class="download-button os-windows" href="https://github.com/descoped/quic-files/releases/latest#windows-x64">Download for Windows</a><br><span class="download-note">Intel, AMD and Arm</span></div>
+
+<div class="download"><span class="download-split"><a class="download-button os-linux" href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">Download for Linux</a><details class="download-arch"><summary aria-label="Choose the processor"></summary><span class="download-arch-menu"><a href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">x86_64<span>Intel and AMD</span></a><a href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">arm64<span>Arm, such as a Raspberry Pi</span></a></span></details></span><br><span class="download-note">Intel and AMD; Arm in the menu</span></div>
 
 Unpack the download into a folder of its own, and open **quicfiles-app**. Keep the files of the download together:
 the app needs the others beside it.
