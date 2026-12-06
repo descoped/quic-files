@@ -128,6 +128,8 @@ pub struct App {
     send_path: RefCell<Option<PathBuf>>,
     send_kind: Cell<SendKind>,
     receive_dir: RefCell<Option<PathBuf>>,
+    /// A transfer key is on its way to the service: it works once, so Connect waits for the answer.
+    receiving: Cell<bool>,
     recipient_ids: RefCell<Vec<Option<String>>>,
     contacts_drawn: RefCell<Option<Vec<state::ContactRow>>>,
     prefs: RefCell<Option<Rc<prefs::Prefs>>>,
@@ -148,6 +150,7 @@ impl App {
             send_path: RefCell::default(),
             send_kind: Cell::new(SendKind::Direct),
             receive_dir: RefCell::default(),
+            receiving: Cell::new(false),
             recipient_ids: RefCell::new(vec![None]),
             contacts_drawn: RefCell::default(),
             prefs: RefCell::default(),
@@ -226,9 +229,11 @@ impl App {
         *self.status.borrow_mut() = (text, connected);
     }
 
+    /// What the service says about this computer. Open Preferences follow only its reach: the fields
+    /// stay as the owner is typing them, and are filled when the dialog opens and after Save.
     fn set_me(&self, me: MeInfo) {
         if let Some(prefs) = self.prefs.borrow().as_ref() {
-            prefs.show(&me);
+            prefs.set_reach(me.reachable_from_internet);
         }
         *self.me.borrow_mut() = Some(me);
     }
@@ -461,7 +466,9 @@ impl App {
     fn update_receive_button(&self) {
         let receive = &self.ui.receive;
         receive.button.set_sensitive(
-            !receive.transfer_key.text().trim().is_empty() && self.receive_dir.borrow().is_some(),
+            !self.receiving.get()
+                && !receive.transfer_key.text().trim().is_empty()
+                && self.receive_dir.borrow().is_some(),
         );
     }
 
@@ -561,18 +568,26 @@ impl App {
         let Some(dest) = self.receive_dir.borrow().clone() else {
             return;
         };
-        if transfer_key.is_empty() {
+        if transfer_key.is_empty() || self.receiving.replace(true) {
             return;
         }
-        self.act(
+        self.update_receive_button();
+        self.act_then(
             move |client| async move {
                 client
                     .receive_direct(&ReceiveDirect { transfer_key, dest })
                     .await
             },
-            |app, _| {
-                app.ui.receive.transfer_key.set_text("");
-                app.show_page(Page::Transfers, true);
+            |app, result| {
+                app.receiving.set(false);
+                match result {
+                    Ok(_) => {
+                        app.ui.receive.transfer_key.set_text("");
+                        app.show_page(Page::Transfers, true);
+                    }
+                    Err(e) => app.toast(&format::sentence(&format!("{e:#}"))),
+                }
+                app.update_receive_button();
             },
         );
     }
@@ -739,7 +754,16 @@ impl App {
         }
         prefs.set_status(&self.status.borrow().0);
         // What the service has now: the command line may have changed it.
-        self.act(|c| async move { c.me().await }, |app, me| app.set_me(me));
+        let fresh = Rc::downgrade(&prefs);
+        self.act(
+            |c| async move { c.me().await },
+            move |app, me| {
+                if let Some(prefs) = fresh.upgrade() {
+                    prefs.show_unless_edited(&me);
+                }
+                app.set_me(me);
+            },
+        );
         let weak = Rc::downgrade(self);
         prefs.dialog.connect_closed(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -799,6 +823,8 @@ impl App {
         gapp.set_accels_for_action("app.quit", &["<Control>q"]);
         gapp.set_accels_for_action("window.close", &["<Control>w"]);
         gapp.set_accels_for_action("win.choose-file", &["<Control>o"]);
+        // set_help_overlay adds the action only; GTK binds Ctrl+? itself only for a help-overlay.ui resource.
+        gapp.set_accels_for_action("win.show-help-overlay", &["<Control>question"]);
         for (i, page) in Page::ALL.into_iter().enumerate() {
             gapp.set_accels_for_action(
                 &format!("win.page::{}", page.id()),

@@ -10,6 +10,9 @@ use quicfiles_core::api::MeInfo;
 use super::{App, widgets};
 use crate::format;
 
+/// The rows of Preferences as they read: name, port, public address and folder.
+type Typed = (String, String, String, Option<PathBuf>);
+
 pub struct Prefs {
     pub dialog: adw::PreferencesDialog,
     name: adw::EntryRow,
@@ -19,6 +22,8 @@ pub struct Prefs {
     port: adw::EntryRow,
     public: adw::EntryRow,
     status: adw::ActionRow,
+    /// The rows as last filled from the service, to tell whether the owner has changed them.
+    shown: RefCell<Option<Typed>>,
 }
 
 impl Prefs {
@@ -108,6 +113,7 @@ impl Prefs {
             port,
             public,
             status,
+            shown: RefCell::default(),
         });
 
         let weak_app = Rc::downgrade(app);
@@ -150,6 +156,27 @@ impl Prefs {
             .set_text(&me.public.map(|ip| ip.to_string()).unwrap_or_default());
         self.set_dir(me.receive_dir.clone());
         self.set_reach(me.reachable_from_internet);
+        self.shown.replace(Some(self.typed()));
+    }
+
+    /// Fills the rows again, unless the owner has changed one since they were filled.
+    pub fn show_unless_edited(&self, me: &MeInfo) {
+        let edited = self.shown.borrow().as_ref() != Some(&self.typed());
+        if edited {
+            self.set_reach(me.reachable_from_internet);
+        } else {
+            self.show(me);
+        }
+    }
+
+    /// The rows as they read now.
+    fn typed(&self) -> Typed {
+        (
+            self.name.text().into(),
+            self.port.text().into(),
+            self.public.text().into(),
+            self.dir_path.borrow().clone(),
+        )
     }
 
     pub fn set_reach(&self, reachable: Option<bool>) {
@@ -175,7 +202,9 @@ impl Prefs {
                 .port
                 .text()
                 .trim()
-                .parse()
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port >= 1024)
                 .context("the port is a number from 1024 to 65535")?,
             public: match public.trim() {
                 "" => None,
@@ -205,10 +234,11 @@ impl Prefs {
                 let prefs = weak.upgrade();
                 match saved {
                     Ok(saved) => {
-                        app.set_me(saved);
-                        if let Some(prefs) = prefs {
+                        if let Some(prefs) = &prefs {
+                            prefs.show(&saved);
                             prefs.toast("Saved.");
                         }
+                        app.set_me(saved);
                     }
                     Err(e) => {
                         let text = format::sentence(&format!("{e:#}"));

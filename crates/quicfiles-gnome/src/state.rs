@@ -102,7 +102,7 @@ impl SendKind {
     pub fn about(self) -> &'static str {
         match self {
             SendKind::Direct => {
-                "The recipient needs QuicFiles on their Mac or PC, on the same network. To a contact it \
+                "The recipient needs QuicFiles on their computer, on the same network. To a contact it \
                  goes without a transfer key or a code; to anyone else you give a one-off transfer key \
                  and compare a code."
             }
@@ -161,6 +161,11 @@ pub enum Effect {
     },
     /// Ask the service again whether it can be reached from the internet.
     RefreshReach,
+}
+
+/// The question a transfer or pairing in this state asks, as kept in [`Data::asked`].
+fn asked_key(id: &str, state: impl std::fmt::Debug) -> String {
+    format!("{id}/{state:?}")
 }
 
 /// What the service has said.
@@ -267,11 +272,7 @@ impl Data {
                     transfer.state,
                     TransferState::ConfirmCode | TransferState::Offered
                 );
-                if asks
-                    && self
-                        .asked
-                        .insert(format!("{}{:?}", transfer.id, transfer.state))
-                {
+                if asks && self.asked.insert(asked_key(&transfer.id, transfer.state)) {
                     effects.push(Effect::Show(Page::Transfers));
                     effects.extend(transfer_notification(&transfer));
                 } else if !asks && before != Some(transfer.state) {
@@ -279,6 +280,9 @@ impl Data {
                 }
                 if transfer.state.is_finished() {
                     self.speeds.remove(&transfer.id);
+                    for state in [TransferState::ConfirmCode, TransferState::Offered] {
+                        self.asked.remove(&asked_key(&transfer.id, state));
+                    }
                 }
                 self.transfers.insert(transfer.id.clone(), transfer);
             }
@@ -297,6 +301,8 @@ impl Data {
             Event::PairingUpdated { pairing } => match pairing.state {
                 PairingState::Done | PairingState::Failed | PairingState::Cancelled => {
                     self.pairings.remove(&pairing.id);
+                    self.asked
+                        .remove(&asked_key(&pairing.id, PairingState::ConfirmCode));
                     if pairing.state != PairingState::Cancelled
                         && let Some(message) = pairing.message
                     {
@@ -305,9 +311,7 @@ impl Data {
                 }
                 _ => {
                     if pairing.state == PairingState::ConfirmCode
-                        && self
-                            .asked
-                            .insert(format!("{}{:?}", pairing.id, pairing.state))
+                        && self.asked.insert(asked_key(&pairing.id, pairing.state))
                     {
                         effects.push(Effect::Show(Page::Contacts));
                         effects.push(Effect::Notify {
@@ -949,6 +953,23 @@ pub(crate) mod tests {
             d.apply(Event::TransferUpdated { transfer: asking })
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn questions_are_forgotten_when_their_transfer_finishes() {
+        let mut d = Data::default();
+        let asking = transfer("q1", Direction::Send, TransferState::ConfirmCode);
+        d.apply(Event::TransferUpdated {
+            transfer: asking.clone(),
+        });
+        assert_eq!(d.asked.len(), 1);
+        d.apply(Event::TransferUpdated {
+            transfer: TransferInfo {
+                state: TransferState::Done,
+                ..asking
+            },
+        });
+        assert!(d.asked.is_empty());
     }
 
     #[test]
