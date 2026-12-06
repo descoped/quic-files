@@ -197,7 +197,6 @@ jobs:
       # A signed attestation for each file: GitHub's Sigstore proves it was built here, by this workflow.
       id-token: write
       attestations: write
-      artifact-metadata: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -221,7 +220,7 @@ jobs:
           (cd assets && sha256sum -- * > SHA256SUMS)
 
       # Proof of where each file comes from: anyone can check a download with
-      # gh attestation verify <file> -R descoped/quic-files
+      # gh attestation verify <file> -R descoped/quic-files --signer-workflow descoped/quic-files/.github/workflows/release.yml
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
         with:
           subject-checksums: assets/SHA256SUMS
@@ -240,11 +239,12 @@ jobs:
 
           ## Check your download
 
-          Every file below was built and signed by this repository's release workflow. To check one, with the
-          [GitHub CLI](https://cli.github.com):
+          Every file listed under SHA-256 below was built and signed by this repository's release workflow. To check
+          one, with the [GitHub CLI](https://cli.github.com):
 
           ```sh
-          gh attestation verify <file> -R descoped/quic-files
+          gh attestation verify <file> -R descoped/quic-files \
+            --signer-workflow descoped/quic-files/.github/workflows/release.yml
           ```
           TEXT
             printf '\n## SHA-256\n\n```\n'
