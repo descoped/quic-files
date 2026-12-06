@@ -38,6 +38,7 @@ struct FolderChooser: View {
                     .listStyle(.bordered)
                     .alternatingRowBackgrounds()
                     .frame(height: height)
+                    .preference(key: FolderListShown.self, value: height)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -58,6 +59,14 @@ struct FolderChooser: View {
             return "All \(total) file\(total == 1 ? "" : "s") · \(Format.bytes(root.size))"
         }
         return "\(selection.chosenFiles) of \(total) files · \(Format.bytes(selection.chosenSize))"
+    }
+}
+
+/// The height of the file list on screen; 0 while there is none (reading the folder, an empty folder, a file).
+struct FolderListShown: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
