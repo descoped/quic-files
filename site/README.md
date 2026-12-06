@@ -56,6 +56,9 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
   row) in them; the app on screen draws it rounded and translucent, which only the screen can draw. Nothing is taken
   from a screen, so nothing of anyone's own can show. On the landing page, the section "In the app" is the picture
   beside the headline, and a picture in a section stands beside its text.
+- **The Slint badge** on the install page (`docs/images/made-with-slint.png`, Slint's own MadeWithSlint-logo-light.png) is the credit
+  Slint's royalty-free license asks of the Windows and Linux app (its section 2 (b)); keep it while that app uses
+  Slint.
 - **The landing page's layout.** On a wide screen the sections take turns: the hero half and half, the three steps
   in thirds, the downloads in a panel in the middle with the three platforms side by side, then one third beside two
   thirds, the wider side swapping from section to section (`app/globals.css`, "The landing page's proportions"). Each

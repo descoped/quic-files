@@ -39,4 +39,8 @@ the app needs the others beside it.
 - **To update,** download the new version and replace the old files with it. The Windows and Linux app does not yet
   update itself.
 
+The Windows and Linux app is made with [Slint](https://slint.dev).
+
+[![Made with Slint](images/made-with-slint.png)](https://slint.dev)
+
 Every version is also on [GitHub](https://github.com/descoped/quic-files/releases).
