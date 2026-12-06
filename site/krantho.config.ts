@@ -38,7 +38,7 @@ export default defineKranthoConfig({
             applicationCategory: 'UtilitiesApplication',
             // macos-app/project.yml (deploymentTarget, ARCHS) and the release workflow's archives
             operatingSystem: 'macOS 26 or later on Apple silicon, Windows, Linux',
-            license: 'https://opensource.org/license/mit',
+            license: 'https://www.apache.org/licenses/LICENSE-2.0',
             author: { '@type': 'Organization', name: 'Descoped', url: 'https://descoped.io' },
           },
         },

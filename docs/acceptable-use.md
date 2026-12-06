@@ -32,5 +32,5 @@ takes [reports](https://abuse.cloudflare.com/) of unlawful content on its networ
 
 ## No warranty
 
-QuicFiles is free software under the [MIT License](../LICENSE), provided as is, without warranty of any kind. Descoped
+QuicFiles is free software under the [Apache License 2.0](../LICENSE), provided as is, without warranty of any kind. Descoped
 runs no server for it and holds none of your files.
