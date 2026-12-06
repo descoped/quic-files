@@ -330,3 +330,9 @@ The feed and the downloads are read from GitHub without signing in, so the repos
 the first release.
 
 The release can still be made on a Mac instead: `just app-release`, then `just app-publish`.
+
+## License
+
+QuicFiles is open source under the [Apache License 2.0](LICENSE). The name QuicFiles and its icon are Descoped's
+trademarks: a changed version may not use them ([TRADEMARKS.md](TRADEMARKS.md)). The [NOTICE](NOTICE) file, which
+every copy carries with it, says QuicFiles may be used only lawfully.

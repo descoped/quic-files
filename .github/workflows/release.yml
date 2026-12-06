@@ -190,7 +190,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           name="QuicFiles-$version-${{ matrix.archive }}"
           mkdir -p "dist/$name"
-          cp LICENSE "dist/$name/"
+          cp LICENSE NOTICE "dist/$name/"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/quicfiles-app.exe target/release/quicfilesd.exe target/release/quicfiles.exe "dist/$name/"
             (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")

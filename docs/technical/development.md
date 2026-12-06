@@ -6,7 +6,7 @@ order: 10
 
 # Development
 
-QuicFiles is open source under the MIT License, on [GitHub](https://github.com/descoped/quic-files).
+QuicFiles is open source under the Apache License 2.0, on [GitHub](https://github.com/descoped/quic-files).
 
 ## Build
 
