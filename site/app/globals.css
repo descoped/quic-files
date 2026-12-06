@@ -1238,7 +1238,7 @@ a {
 
 /* A platform that is not out yet: the button's look, greyed, and nothing to press */
 .prose .download-button.download-soon {
-  background: var(--color-surface-2, color-mix(in srgb, var(--color-text) 8%, transparent));
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
   color: var(--color-text-muted);
   cursor: default;
   pointer-events: none;

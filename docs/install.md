@@ -30,7 +30,6 @@ Security ▸ Local Network**, turn QuicFiles on, then quit and reopen QuicFiles.
 
 <div class="download"><a class="download-button os-windows" href="https://github.com/descoped/quic-files/releases/latest#windows-x64">Download for Windows</a><br><span class="download-note">Intel, AMD and Arm</span></div>
 
-
 Unpack the download into a folder of its own, and open **quicfiles-app**. Keep the files of the download together:
 the app needs the others beside it.
 
