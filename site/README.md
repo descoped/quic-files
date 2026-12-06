@@ -43,7 +43,7 @@ Every page in `docs/` starts with front matter: `title` (the name in the sidebar
 - **Download buttons.** Each has its system's logo (`os-mac`, `os-windows`, `os-linux` in its class; Apple and Linux
   from Simple Icons, CC0). Linux is one button with a segment on its right for the processor (`download-split`):
   x86_64 by default, arm64 in its menu. A link to `https://github.com/descoped/quic-files/releases/latest#<platform>` (`macos`,
-  `windows-x64`, `linux-x86_64`, `linux-arm64`) with the class `download-button` is a button. Before the build,
+  `windows-x64`, `linux-x86_64`, `linux-arm64`; the Linux ones get the x86_64 and aarch64 Flatpak) with the class `download-button` is a button. Before the build,
   `scripts/download-link.mjs` asks GitHub for the latest published release and writes the file of each platform to
   `generated/download.json`; `lib/download.ts` then points each button at its file. Without a release, or offline, a
   button leads to the release page.

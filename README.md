@@ -317,9 +317,13 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   update the sharing service still running is the old one; the app replaces it with its own when nothing is
   shared, sent, received or paired. The workflow runs `macos-app/scripts/release.sh`, the same script as
   `just app-release`.
-- **Windows and Linux** get archives with the app, the service and the command line: Windows x64 (built on
-  Windows with MSVC, the C runtime linked in; it also runs on Windows on Arm), Linux x86_64 and Linux arm64.
-  No installer and no update check yet; links also need `cloudflared` on the PATH.
+- **Windows** gets an archive with the app, the service and the command line: Windows x64 (built on Windows
+  with MSVC, the C runtime linked in; it also runs on Windows on Arm). No installer and no update check yet;
+  links also need `cloudflared` on the PATH.
+- **Linux** gets the GNOME app as a Flatpak bundle, x86_64 and aarch64 (`packaging/flatpak`, built in
+  Flathub's GNOME SDK container, the same build as `just flatpak-build`). It holds the app, the service, the
+  command line and `cloudflared`; opened, it fetches GNOME's runtime from Flathub. Updates come from Flathub
+  once QuicFiles is listed there.
 
 Each release:
 
@@ -328,7 +332,8 @@ Each release:
 2. Optionally, a dry run: Actions > Release > Run workflow builds and signs everything without publishing
    (tick "notarise" to send it to Apple too); what it built is kept as the run's artifacts.
 3. On `main`, run `just release-tag`: the last version check, then it tags `v<version>` and pushes the tag.
-4. The workflow makes a **draft** release with the disk image, the feed, the archives and their SHA-256 sums.
+4. The workflow makes a **draft** release with the disk image, the feed, the Windows archive, the Flatpaks and
+   their SHA-256 sums.
    Installed copies see nothing yet. Try the downloads, then press Publish on GitHub. (If a run fails after
    the draft was made, delete the draft before running it again: a tag has one release.)
 

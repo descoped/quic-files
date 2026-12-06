@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=QuicFiles
+Comment=Send files to people you know, privately
+Icon=io.descoped.QuicFiles
+Exec=quicfiles-gnome
+Terminal=false
+Categories=GTK;GNOME;Network;FileTransfer;
+# Translators: search words, separated by semicolons
+Keywords=share;send;receive;transfer;file;folder;link;
+StartupNotify=true
+DBusActivatable=true

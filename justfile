@@ -39,6 +39,21 @@ desktop-build:
         cp /target/x86_64-pc-windows-gnu/release/*.exe /out/windows/'
     ls -la dist/linux dist/windows
 
+# The GNOME app as a Flatpak (packaging/flatpak), built in Docker with GNOME's runtime from Flathub, then a
+# bundle to install on a Linux machine: dist/QuicFiles.flatpak (`flatpak install --user dist/QuicFiles.flatpak`).
+# The runtime, the SDK and the crates are kept in Docker volumes between runs.
+flatpak-build:
+    docker build -q -t quicfiles-flatpak -f docker/flatpak.Dockerfile docker
+    mkdir -p dist
+    docker run --rm --privileged -v "$PWD":/src -v quicfiles-flatpak:/var/lib/flatpak \
+        -v quicfiles-flatpak-cache:/cache -w /src quicfiles-flatpak bash -ec '\
+        flatpak-builder --system --install-deps-from=flathub --force-clean --disable-rofiles-fuse \
+            --state-dir=/cache/state --repo=/cache/repo /cache/build packaging/flatpak/io.descoped.QuicFiles.yml; \
+        flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo /cache/repo dist/QuicFiles.flatpak io.descoped.QuicFiles; \
+        appstreamcli validate --no-net packaging/linux/io.descoped.QuicFiles.metainfo.xml; \
+        desktop-file-validate packaging/linux/io.descoped.QuicFiles.desktop'
+    ls -la dist/QuicFiles.flatpak
+
 # Run the Slint app here, against a service of its own (it starts quicfilesd from beside itself)
 desktop-run:
     cargo build -p quicfiles-app -p quicfilesd
