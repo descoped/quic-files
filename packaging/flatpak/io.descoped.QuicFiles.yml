@@ -62,5 +62,5 @@ modules:
     sources:
       - type: dir
         path: ../..
-        skip: [target, site, macos-app, dist, build-dir, .flatpak-builder]
+        skip: [.git, .claude, target, site, macos-app, dist, build-dir, .flatpak-builder]
       - cargo-sources.json
