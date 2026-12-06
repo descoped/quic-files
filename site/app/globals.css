@@ -1109,3 +1109,10 @@ a {
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   }
 }
+
+/* The Slint badge on the install page (docs/install.md): the credit Slint's royalty-free license asks for, at a modest
+   size */
+.prose img[src*='made-with-slint'] {
+  height: auto;
+  width: 10rem;
+}
