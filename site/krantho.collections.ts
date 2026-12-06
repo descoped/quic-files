@@ -34,12 +34,13 @@ const landing = defineCollection({
   // 'In the app' is the picture beside the hero, not a row of its own (app/page.tsx)
   sections: [
     'In the app',
-    'Send a file in three steps',
     'Download',
-    'Your files stay yours',
+    'Send a file in three steps',
+    'What is a sealed link?',
     'Check it is really them',
-    'Near or far',
+    'Your files stay yours',
     'Always at hand',
+    'Near or far',
   ],
   archetype: defineDocumentArchetype({
     id: 'site/landing',
