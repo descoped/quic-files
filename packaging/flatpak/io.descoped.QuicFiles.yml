@@ -1,0 +1,66 @@
+# QuicFiles for GNOME as a Flatpak: the GNOME app, the sharing service, the command line and cloudflared.
+#
+#   just flatpak-build      (in Docker, from the repository; dist/QuicFiles.flatpak)
+#
+# The crates come from cargo-sources.json (cargo-sources.py, run again when Cargo.lock changes), so the build
+# runs offline. For Flathub, the quicfiles module's `dir` source becomes the repository's git URL at a tag.
+id: io.descoped.QuicFiles
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: quicfiles-gnome
+
+finish-args:
+  # The window, on Wayland, or X11 where there is no Wayland
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # Links (through Cloudflare) and direct transfers (on the local network)
+  - --share=network
+  # The machine's key, kept in the system keyring (GNOME Keyring), as outside the sandbox
+  - --talk-name=org.freedesktop.secrets
+  # Received files go to Downloads unless the owner picks another folder (through the file chooser portal)
+  - --filesystem=xdg-download
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+
+modules:
+  - name: cloudflared
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 cloudflared /app/bin/cloudflared
+    sources:
+      - type: file
+        only-arches: [x86_64]
+        url: https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64
+        sha256: 55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+        dest-filename: cloudflared
+      - type: file
+        only-arches: [aarch64]
+        url: https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64
+        sha256: 113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373
+        dest-filename: cloudflared
+
+  - name: quicfiles
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/quicfiles/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo --offline build --release --locked -p quicfiles-gnome -p quicfilesd -p quicfiles
+      - install -Dm755 -t /app/bin target/release/quicfiles-gnome target/release/quicfilesd target/release/quicfiles
+      - install -Dm644 packaging/linux/io.descoped.QuicFiles.desktop -t /app/share/applications
+      - install -Dm644 packaging/linux/io.descoped.QuicFiles.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 packaging/linux/io.descoped.QuicFiles.service -t /app/share/dbus-1/services
+      - cp -r packaging/linux/icons /app/share/
+      - install -Dm644 -t /app/share/licenses/io.descoped.QuicFiles LICENSE NOTICE
+    sources:
+      - type: dir
+        path: ../..
+        skip: [target, site, macos-app, dist, build-dir, .flatpak-builder]
+      - cargo-sources.json
