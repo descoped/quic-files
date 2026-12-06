@@ -5,8 +5,8 @@ name: Release
 #   macos    the Mac app, through macos-app/scripts/release.sh (the same script as `just app-release`):
 #            the last version check, a Developer ID build, notarised and stapled, in a disk image that is
 #            notarised and stapled too, and the signed update feed (appcast.xml).
-#   desktop  the Windows and Linux app with the service and the command line beside it, as archives:
-#            Windows x64 (it also runs on Windows on Arm), Linux x86_64 and Linux arm64.
+#   desktop  the Windows app with the service and the command line beside it: Windows x64 (it also
+#            runs on Windows on Arm). Linux follows later, as the GNOME app's Flatpak.
 #   publish  a draft GitHub release with all of them, the release notes and their SHA-256 sums.
 #
 # A pushed tag v<version> (the version in Cargo.toml) makes a release. It stays a draft: installed copies
@@ -146,13 +146,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Ubuntu 22.04: a binary linked against its glibc (2.35) also runs on newer distributions.
-          - name: Linux x86_64
-            runner: ubuntu-22.04
-            archive: linux-x86_64
-          - name: Linux arm64
-            runner: ubuntu-22.04-arm
-            archive: linux-arm64
           # x64 runs on Windows on Arm too, under its emulation. The C runtime is linked in, so the programs
           # start on a Windows without the Visual C++ runtime installed.
           - name: Windows x64
@@ -166,15 +159,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install the Slint app's system libraries
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake pkg-config \
-            libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev
 
       - name: Build the app, the service and the command line
         env:
@@ -191,21 +175,14 @@ jobs:
           name="QuicFiles-$version-${{ matrix.archive }}"
           mkdir -p "dist/$name"
           cp LICENSE NOTICE "dist/$name/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/quicfiles-app.exe target/release/quicfilesd.exe target/release/quicfiles.exe "dist/$name/"
-            (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
-          else
-            cp target/release/quicfiles-app target/release/quicfilesd target/release/quicfiles "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
-          fi
+          cp target/release/quicfiles-app.exe target/release/quicfilesd.exe target/release/quicfiles.exe "dist/$name/"
+          (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
           ls -la dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ matrix.archive }}
-          path: |
-            dist/*.zip
-            dist/*.tar.gz
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 14
 

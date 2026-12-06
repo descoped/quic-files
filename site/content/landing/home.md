@@ -2,8 +2,8 @@
 title: "QuicFiles — share files with no accounts and no tracking"
 description: >-
   Share files with no accounts and no tracking. Every file gets its own key, nothing is stored in a cloud, and nobody
-  in between can look inside. Free for Mac, Windows and Linux.
-eyebrow: "Free and open source · Mac, Windows and Linux"
+  in between can look inside. Free for Mac and Windows, with Linux on the way.
+eyebrow: "Free and open source · Mac and Windows, Linux soon"
 headline: "Share files. No accounts. No tracking."
 subline: >-
   Every file you send gets its own key. Only the person you give it to can open it, and nothing is stored on the way.
@@ -29,7 +29,7 @@ secondary-href: "/docs/"
 
 ### Linux
 
-<div class="download"><span class="download-split"><a class="download-button os-linux" href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">Download for Linux</a><details class="download-arch"><summary aria-label="Choose the processor"></summary><span class="download-arch-menu"><a href="https://github.com/descoped/quic-files/releases/latest#linux-x86_64">x86_64<span>Intel and AMD</span></a><a href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">arm64<span>Arm, such as a Raspberry Pi</span></a></span></details></span><br><span class="download-note">Intel and AMD; Arm in the menu</span></div>
+<div class="download"><span class="download-button os-linux download-soon">Coming soon</span><br><span class="download-note">As a GNOME app</span></div>
 
 ## Send a file in three steps
 

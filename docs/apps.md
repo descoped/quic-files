@@ -51,6 +51,8 @@ of a folder (a folder goes whole), and renaming a contact.
 
 ## On Linux
 
+QuicFiles for Linux is coming soon; this is how it will work.
+
 QuicFiles on Linux is made for GNOME. Its pages are in a sidebar: **Send**, **Receive**, **Transfers**, **Contacts**
 and **Links**. In a narrow window the sidebar and the page take turns. It follows your light or dark style and your
 accent colour.
