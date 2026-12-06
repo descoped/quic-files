@@ -48,8 +48,12 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   (`crates/quicfiles-gnome`, Rust, GTK 4 and libadwaita: a GNOME app) are the same app for the other two
   systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the checksum,
   one more download and one more day) and settings. Each starts `quicfilesd` from beside itself, and stops
-  it when its window closes unless links are running, files are on their way or an invite waits. The Linux
-  app follows GNOME's style (light or dark, the accent colour), keeps its settings in Preferences, opens
+  it when its window closes unless links are running, files are on their way or an invite waits. On
+  Windows an installer (Velopack) puts the app, the service, the command line and `cloudflared` in the user's
+  own folder, with a Start menu shortcut and an uninstaller, and the app updates itself as the Mac app does:
+  it looks once a day (and on Check for Updates… in Settings), downloads a new version and offers Install and
+  Restart; it stops the service for the update only when nothing is shared or on its way, else it waits. The
+  Linux app follows GNOME's style (light or dark, the accent colour), keeps its settings in Preferences, opens
   files and folders through the desktop's portals, and sends a notification when a download starts or
   ends, or a code waits to be compared, while its window is not in front. The Slint app still builds for
   Linux too. Not there yet in either: email access for a link, choosing some files of a folder (a folder
@@ -295,9 +299,10 @@ just gnome-shots    # draw the GNOME app's pages to PNGs, light and dark, wide a
 ```
 
 `just desktop-build` cross-compiles the Windows build with mingw-w64; the release workflow builds it on Windows
-itself. Neither has been run on Windows yet; the Linux build was run under a virtual display in Docker, paired
-with a second daemon and sent to and from it. Neither is packaged as an installer: put the three programs in
-one folder, with `cloudflared` on the PATH for links.
+itself and packs it into the installer with Velopack's `vpk`. Neither has been run on Windows yet; the Linux
+build was run under a virtual display in Docker, paired with a second daemon and sent to and from it. A build
+in `dist/` is not installed and does not update itself: put the three programs in one folder, with
+`cloudflared` beside them or on the PATH for links.
 
 A new link can take up to a minute before it opens: DNS servers learn the name of a new tunnel slowly, and
 one asked too early remembers "no such site" for a minute.
@@ -317,9 +322,19 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   update the sharing service still running is the old one; the app replaces it with its own when nothing is
   shared, sent, received or paired. The workflow runs `macos-app/scripts/release.sh`, the same script as
   `just app-release`.
-- **Windows** gets an archive with the app, the service and the command line: Windows x64 (built on Windows
-  with MSVC, the C runtime linked in; it also runs on Windows on Arm). No installer and no update check yet;
-  links also need `cloudflared` on the PATH.
+- **Windows** x64 (built on Windows with MSVC, the C runtime linked in; it also runs on Windows on Arm) is
+  packed by [Velopack](https://velopack.io) with the app, the service, the command line and Cloudflare's own
+  `cloudflared` (pinned to a version and its SHA-256, its licence beside it). `QuicFiles-windows-x64-Setup.exe`
+  installs it for the user, with no administrator, a Start menu shortcut and an uninstaller;
+  `QuicFiles-windows-x64-Portable.zip` runs from any folder. Installed copies read `releases.win.json` from the
+  latest published release (never a draft or a prerelease) and download the full package it names,
+  `QuicFiles-<version>-full.nupkg`. The installer's name carries no version, so
+  `releases/latest/download/QuicFiles-windows-x64-Setup.exe` is always the newest. Nothing is signed with a
+  certificate yet, so Windows warns before the installer first runs (More info, then Run anyway). Unlike the
+  Mac's, a Windows update is not signed: Velopack checks the package against the SHA-256 in
+  `releases.win.json`, and both come from the same release, so whoever could publish a release on this
+  repository could ship an update. The build attestations prove where a file came from, but the updater does
+  not check them yet; signing the packages, or checking the attestation, comes later.
 - **Linux** is not in the release yet: the GNOME app (`crates/quicfiles-gnome`) follows as a Flatpak.
 
 Each release:
@@ -329,7 +344,8 @@ Each release:
 2. Optionally, a dry run: Actions > Release > Run workflow builds and signs everything without publishing
    (tick "notarise" to send it to Apple too); what it built is kept as the run's artifacts.
 3. On `main`, run `just release-tag`: the last version check, then it tags `v<version>` and pushes the tag.
-4. The workflow makes a **draft** release with the disk image, the feed, the Windows download and their SHA-256 sums.
+4. The workflow makes a **draft** release with the disk image and its feed, the Windows installer, its update
+   package and feed, and their SHA-256 sums.
    Installed copies see nothing yet. Try the downloads, then press Publish on GitHub. (If a run fails after
    the draft was made, delete the draft before running it again: a tag has one release.)
 

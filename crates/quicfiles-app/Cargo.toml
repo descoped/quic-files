@@ -18,5 +18,12 @@ slint = "1.19.1"
 rfd = "0.18.0"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 
+# Installing and updating on Windows (Velopack): only the Windows build carries it. `public-utils` for its
+# wait on a process to end. Its downloads go over rustls, given ring as the rest of QuicFiles uses.
+[target.'cfg(windows)'.dependencies]
+velopack = { version = "1.2.161", features = ["public-utils"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
 [build-dependencies]
 slint-build = "1.19.1"
+winresource = "0.1.34"

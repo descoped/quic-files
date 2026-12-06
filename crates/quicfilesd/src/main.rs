@@ -257,7 +257,16 @@ async fn create(State(app): State<Arc<App>>, Json(req): Json<CreateShare>) -> Re
         Ok(dir) => dir,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     };
-    match engine::start(req, id.clone(), scratch, app.events.clone(), &app.stop_all).await {
+    match engine::start(
+        req,
+        id.clone(),
+        scratch,
+        app.events.clone(),
+        &app.stop_all,
+        &app.tasks,
+    )
+    .await
+    {
         Ok((running, task)) => {
             app.shares().insert(id.clone(), running.clone());
             let app2 = app.clone();

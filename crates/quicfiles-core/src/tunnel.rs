@@ -13,6 +13,10 @@ use tokio::{
     process::{Child, Command},
 };
 
+/// Windows' process creation flag for a console program that gets no console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Starts `cloudflared` with a quick tunnel to `local` and returns the public https URL it prints. With
 /// `allow` set, Cloudflare lets only those email addresses through, after a one-time PIN sent to them.
 /// The tunnel closes when the returned child is dropped.
@@ -27,6 +31,10 @@ pub async fn open(local: SocketAddr, allow: &[String]) -> Result<(String, Child)
     if !allow.is_empty() {
         cmd.args(["--allowed-mail", &allow.join(",")]);
     }
+    // cloudflared is a console program, and the service runs without a console on Windows: without this,
+    // Windows opens a console window for it with every link.
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
