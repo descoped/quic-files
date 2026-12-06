@@ -31,6 +31,9 @@ targets:
       - path: ../LICENSE
         type: file
         buildPhase: resources
+      - path: ../NOTICE
+        type: file
+        buildPhase: resources
     configFiles:
       Debug: Developer.xcconfig
       Release: Developer.xcconfig
