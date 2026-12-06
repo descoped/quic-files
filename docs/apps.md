@@ -49,6 +49,21 @@ Pair once with someone you send to often, and after that files go between you wi
 On Windows and Linux, a few things are not there yet: limiting a link to certain email addresses, choosing some files
 of a folder (a folder goes whole), and renaming a contact.
 
+## On Linux
+
+QuicFiles on Linux is made for GNOME. Its pages are in a sidebar: **Send**, **Receive**, **Transfers**, **Contacts**
+and **Links**. In a narrow window the sidebar and the page take turns. It follows your light or dark style and your
+accent colour.
+
+- **Preferences** are in the main menu (Ctrl+,): the name others see for this computer, the folder files from your
+  contacts go to, and the port for direct connections.
+- **Notifications** tell you when a download of a link starts and finishes, when a transfer is done, and when a
+  code waits to be compared, while the QuicFiles window is not in front.
+- **Paste** fills in a transfer key or an invite from what you copied. QuicFiles looks at what you copied only when
+  you press it.
+- **Shortcuts:** Choose a File to Send Ctrl+O, Preferences Ctrl+, and the pages Alt+1 to Alt+5. Ctrl+? shows them
+  all.
+
 ## Settings
 
 - **General:** open at login, the menu bar icon, notifications, asking before you quit while sharing, and updates.

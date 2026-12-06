@@ -1,0 +1,1203 @@
+//! The GNOME app: the window, its actions, and the service behind it.
+
+mod cards;
+mod prefs;
+mod widgets;
+mod window;
+
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+
+use adw::prelude::*;
+use anyhow::Result;
+use gtk::{gdk, gio, glib};
+use quicfiles_client::Client;
+use quicfiles_core::api::{
+    ChangeShare, ContactInfo, CreateShare, Event, MeInfo, PairingInfo, ReceiveDirect, SendDirect,
+    ShareInfo, TransferInfo,
+};
+use tokio::sync::mpsc;
+
+use crate::{
+    format,
+    state::{self, Data, Effect, Page, SendKind},
+};
+use window::Ui;
+
+pub const APP_ID: &str = "io.descoped.QuicFiles";
+
+/// Libadwaita's own colours, by name: the count of questions waiting, in the sidebar.
+const CSS: &str = ".badge { background-color: @accent_bg_color; color: @accent_fg_color; \
+     border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; }";
+
+/// What the service's side says to the window.
+enum Msg {
+    /// A line about the service, and whether it is connected.
+    Status(String, bool),
+    /// Everything it has, on (re)connecting.
+    Loaded(Box<Loaded>),
+    Event(Box<Event>),
+}
+
+struct Loaded {
+    shares: Vec<ShareInfo>,
+    transfers: Vec<TransferInfo>,
+    contacts: Vec<ContactInfo>,
+    pairings: Vec<PairingInfo>,
+    me: MeInfo,
+}
+
+pub fn run() -> std::process::ExitCode {
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("QuicFiles cannot start: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let gapp = adw::Application::builder().application_id(APP_ID).build();
+    // Only the first QuicFiles builds a window; a second one started hands over to it and ends.
+    let shown: Rc<RefCell<Option<Rc<App>>>> = Rc::default();
+    let handle = rt.handle().clone();
+    gapp.connect_startup(|_| {
+        let css = gtk::CssProvider::new();
+        css.load_from_string(CSS);
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    });
+    gapp.connect_activate(glib::clone!(
+        #[strong]
+        shown,
+        move |gapp| {
+            if let Some(app) = shown.borrow().as_ref() {
+                app.ui.window.present();
+                return;
+            }
+            let app = App::new(gapp, handle.clone());
+            app.ui.window.present();
+            *shown.borrow_mut() = Some(app);
+        }
+    ));
+    let code = gapp.run();
+
+    // Closing the window stops the service too, unless links are running, files are on their way or an
+    // invite waits: those go on, and the window finds them again when it opens.
+    if let Some(app) = shown.borrow_mut().take() {
+        if let Some(task) = app.follow.borrow_mut().take() {
+            task.abort();
+        }
+        if let Some(client) = app.client()
+            && !app.data.borrow().busy()
+        {
+            let stopped = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await
+            });
+            match stopped {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("The sharing service did not stop: {e:#}"),
+                Err(_) => eprintln!("The sharing service did not stop in time."),
+            }
+        }
+    }
+    if code == glib::ExitCode::SUCCESS {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
+pub struct App {
+    rt: tokio::runtime::Handle,
+    gapp: adw::Application,
+    ui: Ui,
+    client: Arc<RwLock<Option<Client>>>,
+    follow: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    data: RefCell<Data>,
+    me: RefCell<Option<MeInfo>>,
+    status: RefCell<(String, bool)>,
+    send_path: RefCell<Option<PathBuf>>,
+    send_kind: Cell<SendKind>,
+    receive_dir: RefCell<Option<PathBuf>>,
+    /// A transfer key is on its way to the service: it works once, so Connect waits for the answer.
+    receiving: Cell<bool>,
+    recipient_ids: RefCell<Vec<Option<String>>>,
+    contacts_drawn: RefCell<Option<Vec<state::ContactRow>>>,
+    prefs: RefCell<Option<Rc<prefs::Prefs>>>,
+}
+
+impl App {
+    fn new(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
+        let ui = window::build(gapp);
+        let app = Rc::new(App {
+            rt,
+            gapp: gapp.clone(),
+            ui,
+            client: Arc::default(),
+            follow: RefCell::default(),
+            data: RefCell::default(),
+            me: RefCell::default(),
+            status: RefCell::new(("Starting the sharing service…".into(), false)),
+            send_path: RefCell::default(),
+            send_kind: Cell::new(SendKind::Direct),
+            receive_dir: RefCell::default(),
+            receiving: Cell::new(false),
+            recipient_ids: RefCell::new(vec![None]),
+            contacts_drawn: RefCell::default(),
+            prefs: RefCell::default(),
+        });
+        app.install_actions();
+        app.connect_widgets();
+        app.set_send_kind(SendKind::Direct);
+        app.set_send_path(None);
+        app.show_page(Page::Send, false);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        *app.follow.borrow_mut() = Some(app.rt.spawn(follow(app.client.clone(), tx)));
+        let weak = Rc::downgrade(&app);
+        glib::spawn_future_local(async move {
+            while let Some(msg) = rx.recv().await {
+                let Some(app) = weak.upgrade() else { break };
+                app.handle(msg);
+            }
+        });
+        app
+    }
+
+    fn client(&self) -> Option<Client> {
+        self.client.read().expect("client lock").clone()
+    }
+
+    // ------------------------------------------------------------------ the service
+
+    fn handle(self: &Rc<Self>, msg: Msg) {
+        match msg {
+            Msg::Status(text, connected) => self.set_status(text, connected),
+            Msg::Loaded(loaded) => {
+                let Loaded {
+                    shares,
+                    transfers,
+                    contacts,
+                    pairings,
+                    me,
+                } = *loaded;
+                self.data
+                    .borrow_mut()
+                    .load(shares, transfers, contacts, pairings);
+                if self.receive_dir.borrow().is_none() {
+                    self.set_receive_dir(me.receive_dir.clone());
+                }
+                self.set_me(me);
+                self.render();
+            }
+            Msg::Event(event) => {
+                let effects = self.data.borrow_mut().apply(*event);
+                for effect in effects {
+                    match effect {
+                        Effect::Notice(text) => self.toast(&text),
+                        Effect::Show(page) => self.show_page(page, true),
+                        Effect::Notify { id, title, body } => self.notify(&id, &title, &body),
+                        Effect::RefreshReach => self.refresh_reach(),
+                    }
+                }
+                self.render();
+            }
+        }
+    }
+
+    fn set_status(&self, text: String, connected: bool) {
+        self.ui.status.set_label(&text);
+        self.ui.status_icon.set_icon_name(Some(if connected {
+            "network-wired-symbolic"
+        } else {
+            "network-wired-acquiring-symbolic"
+        }));
+        self.ui.banner.set_title(&glib::markup_escape_text(&text));
+        self.ui.banner.set_revealed(!connected);
+        if let Some(prefs) = self.prefs.borrow().as_ref() {
+            prefs.set_status(&text);
+        }
+        *self.status.borrow_mut() = (text, connected);
+    }
+
+    /// What the service says about this computer. Open Preferences follow only its reach: the fields
+    /// stay as the owner is typing them, and are filled when the dialog opens and after Save.
+    fn set_me(&self, me: MeInfo) {
+        if let Some(prefs) = self.prefs.borrow().as_ref() {
+            prefs.set_reach(me.reachable_from_internet);
+        }
+        *self.me.borrow_mut() = Some(me);
+    }
+
+    /// Asks the service again whether it can be reached from the internet, for Preferences.
+    fn refresh_reach(self: &Rc<Self>) {
+        self.act(
+            |c| async move { c.me().await },
+            |app, me| {
+                let mut known = app.me.borrow_mut();
+                if let Some(known) = known.as_mut() {
+                    known.reachable_from_internet = me.reachable_from_internet;
+                }
+                if let Some(prefs) = app.prefs.borrow().as_ref() {
+                    prefs.set_reach(me.reachable_from_internet);
+                }
+            },
+        );
+    }
+
+    /// Runs `work` with the service on the Tokio runtime, then `then` with its answer here; an error is
+    /// shown as a toast.
+    fn act<T, F>(
+        self: &Rc<Self>,
+        work: impl FnOnce(Client) -> F + Send + 'static,
+        then: impl FnOnce(&Rc<App>, T) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = Result<T>> + Send + 'static,
+    {
+        self.act_then(work, move |app, result| match result {
+            Ok(value) => then(app, value),
+            Err(e) => app.toast(&format::sentence(&format!("{e:#}"))),
+        });
+    }
+
+    /// Like `act`, with the error for `then` to show where it belongs.
+    fn act_then<T, F>(
+        self: &Rc<Self>,
+        work: impl FnOnce(Client) -> F + Send + 'static,
+        then: impl FnOnce(&Rc<App>, Result<T>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = Result<T>> + Send + 'static,
+    {
+        let client = self.client();
+        let task = self.rt.spawn(async move {
+            match client {
+                Some(client) => work(client).await,
+                None => Err(anyhow::anyhow!(
+                    "the sharing service is not running yet; try again in a moment"
+                )),
+            }
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = match task.await {
+                Ok(result) => result,
+                Err(e) => Err(anyhow::anyhow!(
+                    "the request to the sharing service failed: {e}"
+                )),
+            };
+            if let Some(app) = weak.upgrade() {
+                then(&app, result);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    /// Draws everything from `data`.
+    fn render(&self) {
+        let d = self.data.borrow();
+        let ui = &self.ui;
+
+        let transfers = d.transfer_rows();
+        ui.transfers.cards.set(&transfers);
+        ui.transfers
+            .stack
+            .set_visible_child_name(if transfers.is_empty() {
+                "empty"
+            } else {
+                "list"
+            });
+        self.set_badge(Page::Transfers, d.transfers_asking());
+
+        ui.contacts.pairings.set(&d.pairing_rows());
+        self.set_badge(Page::Contacts, d.pairings_asking());
+        let contacts = d.contact_rows();
+        if self.contacts_drawn.borrow().as_ref() != Some(&contacts) {
+            self.draw_contacts(&contacts);
+            *self.contacts_drawn.borrow_mut() = Some(contacts);
+        }
+
+        let recipients = d.recipients();
+        let ids: Vec<Option<String>> = recipients.iter().map(|(_, id)| id.clone()).collect();
+        if *self.recipient_ids.borrow() != ids {
+            let chosen = self
+                .recipient_ids
+                .borrow()
+                .get(ui.send.to.selected() as usize)
+                .cloned()
+                .flatten();
+            let names: Vec<&str> = recipients.iter().map(|(name, _)| name.as_str()).collect();
+            let list = &ui.send.recipients;
+            list.splice(0, list.n_items(), &names);
+            // The contact chosen stays chosen, wherever it is now.
+            let index = ids.iter().position(|id| *id == chosen && chosen.is_some());
+            ui.send
+                .to
+                .set_selected(index.and_then(|i| u32::try_from(i).ok()).unwrap_or(0));
+            *self.recipient_ids.borrow_mut() = ids;
+        }
+
+        let links = d.link_rows();
+        ui.links.cards.set(&links);
+        ui.links
+            .stack
+            .set_visible_child_name(if links.is_empty() { "empty" } else { "list" });
+    }
+
+    fn set_badge(&self, page: Page, count: usize) {
+        if let Some(badge) = self.ui.badges.get(&page) {
+            badge.set_label(&count.to_string());
+            badge.set_visible(count > 0);
+            badge.set_tooltip_text(Some(&format!("{count} waiting for your answer")));
+        }
+    }
+
+    fn draw_contacts(&self, contacts: &[state::ContactRow]) {
+        let list = &self.ui.contacts.contacts;
+        list.remove_all();
+        if contacts.is_empty() {
+            let none = adw::ActionRow::builder().title("No contacts yet.").build();
+            none.add_css_class("dim-label");
+            list.append(&none);
+        }
+        for c in contacts {
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&c.name))
+                .subtitle(&c.seen)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+            row.add_suffix(&widgets::icon_button(
+                "user-trash-symbolic",
+                "Remove",
+                "win.contact-remove",
+                (c.id.as_str(), c.name.as_str()).to_variant(),
+            ));
+            list.append(&row);
+        }
+    }
+
+    // ------------------------------------------------------------------ pages
+
+    fn show_page(&self, page: Page, reveal: bool) {
+        let ui = &self.ui;
+        ui.stack.set_visible_child_name(page.id());
+        ui.content.set_title(page.title());
+        ui.clear_finished.set_visible(page == Page::Transfers);
+        if let Some((_, row)) = ui.sidebar_rows.iter().find(|(p, _)| *p == page) {
+            ui.sidebar.select_row(Some(row));
+        }
+        if reveal {
+            ui.split.set_show_content(true);
+        }
+    }
+
+    fn set_send_path(&self, path: Option<PathBuf>) {
+        let send = &self.ui.send;
+        match &path {
+            Some(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                send.path.set_title(&glib::markup_escape_text(&name));
+                send.path.set_subtitle(&glib::markup_escape_text(
+                    &path
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                ));
+                send.path_icon.set_icon_name(Some(if path.is_dir() {
+                    "folder-symbolic"
+                } else {
+                    "text-x-generic-symbolic"
+                }));
+            }
+            None => {
+                send.path.set_title("Nothing chosen yet");
+                send.path.set_subtitle("");
+            }
+        }
+        send.path.set_visible(path.is_some());
+        *self.send_path.borrow_mut() = path;
+        self.update_send_button();
+    }
+
+    fn set_send_kind(&self, kind: SendKind) {
+        self.send_kind.set(kind);
+        let send = &self.ui.send;
+        let (icon, class) = widgets::privacy_icon(kind.private());
+        send.privacy_icon.set_icon_name(Some(icon));
+        send.privacy_icon.set_css_classes(&[class]);
+        send.privacy.set_title(kind.badge());
+        send.privacy.set_subtitle(kind.about());
+        send.to.set_visible(kind == SendKind::Direct);
+        send.expiry.set_visible(kind != SendKind::Direct);
+        send.downloads.set_visible(kind != SendKind::Direct);
+        send.passphrase.set_visible(kind == SendKind::Link);
+        send.button.set_label(kind.button());
+    }
+
+    fn update_send_button(&self) {
+        let send = &self.ui.send;
+        send.button
+            .set_sensitive(self.send_path.borrow().is_some() && !send.busy.is_visible());
+    }
+
+    fn set_receive_dir(&self, dir: PathBuf) {
+        self.ui
+            .receive
+            .dir
+            .set_subtitle(&glib::markup_escape_text(&dir.display().to_string()));
+        *self.receive_dir.borrow_mut() = Some(dir);
+        self.update_receive_button();
+    }
+
+    fn update_receive_button(&self) {
+        let receive = &self.ui.receive;
+        receive.button.set_sensitive(
+            !self.receiving.get()
+                && !receive.transfer_key.text().trim().is_empty()
+                && self.receive_dir.borrow().is_some(),
+        );
+    }
+
+    // ------------------------------------------------------------------ what the owner does
+
+    fn send(self: &Rc<Self>) {
+        let Some(path) = self.send_path.borrow().clone() else {
+            return;
+        };
+        let send = &self.ui.send;
+        widgets::set_waiting_text(&send.busy, "Listing and checksumming every file…");
+        send.busy.set_visible(true);
+        self.update_send_button();
+        let done = |app: &Rc<App>, page: Option<Page>| {
+            app.ui.send.busy.set_visible(false);
+            if let Some(page) = page {
+                app.set_send_path(None);
+                app.ui.send.passphrase.set_text("");
+                app.show_page(page, true);
+            }
+            app.update_send_button();
+        };
+        match self.send_kind.get() {
+            SendKind::Direct => {
+                let to = self
+                    .recipient_ids
+                    .borrow()
+                    .get(send.to.selected() as usize)
+                    .cloned()
+                    .flatten();
+                self.act_then(
+                    move |client| async move {
+                        client
+                            .send_direct(&SendDirect {
+                                path,
+                                include: Vec::new(),
+                                to,
+                            })
+                            .await
+                    },
+                    move |app, sent| match sent {
+                        Ok(_) => done(app, Some(Page::Transfers)),
+                        Err(e) => {
+                            done(app, None);
+                            app.toast(&format::sentence(&format!("{e:#}")));
+                        }
+                    },
+                );
+            }
+            kind @ (SendKind::Link | SendKind::Network) => {
+                let expires_secs = state::EXPIRIES
+                    .get(send.expiry.selected() as usize)
+                    .map_or(86_400, |(_, secs)| *secs);
+                let max_downloads = u32::try_from(send.downloads.value().round() as i64)
+                    .unwrap_or(1)
+                    .max(1);
+                let network = kind == SendKind::Network;
+                let passphrase =
+                    Some(send.passphrase.text().to_string()).filter(|p| !p.is_empty() && !network);
+                self.act_then(
+                    move |client| async move {
+                        client
+                            .create(&CreateShare {
+                                path,
+                                expires_secs,
+                                max_downloads,
+                                allow: Vec::new(),
+                                passphrase,
+                                local: false,
+                                include: Vec::new(),
+                                open: false,
+                                network,
+                            })
+                            .await
+                    },
+                    move |app, made| match made {
+                        Ok(share) => {
+                            done(app, Some(Page::Links));
+                            if share.curl.is_none() {
+                                // DNS servers learn a new tunnel's name slowly; one asked too early says
+                                // "no such site".
+                                app.toast("A new link can take up to a minute before it opens.");
+                            }
+                        }
+                        Err(e) => {
+                            done(app, None);
+                            app.toast(&format::sentence(&format!("{e:#}")));
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    fn receive(self: &Rc<Self>) {
+        let transfer_key = state::compact(&self.ui.receive.transfer_key.text());
+        let Some(dest) = self.receive_dir.borrow().clone() else {
+            return;
+        };
+        if transfer_key.is_empty() || self.receiving.replace(true) {
+            return;
+        }
+        self.update_receive_button();
+        self.act_then(
+            move |client| async move {
+                client
+                    .receive_direct(&ReceiveDirect { transfer_key, dest })
+                    .await
+            },
+            |app, result| {
+                app.receiving.set(false);
+                match result {
+                    Ok(_) => {
+                        app.ui.receive.transfer_key.set_text("");
+                        app.show_page(Page::Transfers, true);
+                    }
+                    Err(e) => app.toast(&format::sentence(&format!("{e:#}"))),
+                }
+                app.update_receive_button();
+            },
+        );
+    }
+
+    fn join(self: &Rc<Self>) {
+        let invite = state::compact(&self.ui.contacts.join.text());
+        if invite.is_empty() {
+            return;
+        }
+        self.act(
+            move |c| async move { c.join(&invite).await },
+            |app, _| app.ui.contacts.join.set_text(""),
+        );
+    }
+
+    /// Puts the clipboard's text in `entry`: only when the owner presses Paste, never on its own.
+    fn paste_into(self: &Rc<Self>, entry: adw::EntryRow) {
+        let clipboard = self.ui.window.clipboard();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let read = clipboard.read_text_future().await;
+            let Some(app) = weak.upgrade() else { return };
+            match read {
+                Ok(Some(text)) => {
+                    entry.set_text(text.trim());
+                    entry.grab_focus();
+                }
+                // An empty clipboard, or one holding a picture or files, has no text to give.
+                Ok(None) => app.toast("There is no text to paste."),
+                Err(e)
+                    if e.matches(gio::IOErrorEnum::NotFound)
+                        || e.matches(gio::IOErrorEnum::NotSupported) =>
+                {
+                    app.toast("There is no text to paste.")
+                }
+                Err(e) => app.toast(&format!("Could not paste: {e}.")),
+            }
+        });
+    }
+
+    fn copy(&self, text: &str) {
+        self.ui.window.clipboard().set_text(text);
+        self.toast("Copied.");
+    }
+
+    /// Opens what a transfer saved: a folder in Files, else Files at the file.
+    fn open_folder(self: &Rc<Self>, path: &Path) {
+        let file = gio::File::for_path(path);
+        let launcher = gtk::FileLauncher::new(Some(&file));
+        let window = self.ui.window.clone();
+        let is_dir = path.is_dir();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let opened = if is_dir {
+                launcher.launch_future(Some(&window)).await
+            } else {
+                launcher.open_containing_folder_future(Some(&window)).await
+            };
+            if let (Err(e), Some(app)) = (opened, weak.upgrade()) {
+                app.toast(&format!("Could not open the folder: {e}."));
+            }
+        });
+    }
+
+    /// Asks for a file or folder with the system's chooser (through the portal, in a sandbox too).
+    fn choose(
+        self: &Rc<Self>,
+        folder: bool,
+        title: &str,
+        then: impl FnOnce(&Rc<App>, PathBuf) + 'static,
+    ) {
+        let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+        let window = self.ui.window.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let chosen = if folder {
+                dialog.select_folder_future(Some(&window)).await
+            } else {
+                dialog.open_future(Some(&window)).await
+            };
+            let Some(app) = weak.upgrade() else { return };
+            match chosen {
+                Ok(file) => match file.path() {
+                    Some(path) => then(&app, path),
+                    None => app.toast("QuicFiles can only use a file on this computer."),
+                },
+                Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
+                Err(e) => app.toast(&format!("Could not choose: {e}.")),
+            }
+        });
+    }
+
+    /// Asks before something that cannot be undone; `then` runs on yes.
+    fn confirm(
+        self: &Rc<Self>,
+        heading: &str,
+        body: &str,
+        verb: &str,
+        then: impl FnOnce(&Rc<App>) + 'static,
+    ) {
+        let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+        dialog.add_responses(&[("cancel", "_Cancel"), ("yes", verb)]);
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        let window = self.ui.window.clone();
+        glib::spawn_future_local(async move {
+            let response = dialog.choose_future(Some(&window)).await;
+            if response == "yes"
+                && let Some(app) = weak.upgrade()
+            {
+                then(&app);
+            }
+        });
+    }
+
+    /// A short line over the window for a while. A long one gives the start, and the whole on Details.
+    fn toast(&self, text: &str) {
+        const SHORT: usize = 90;
+        let toast = if text.chars().count() <= SHORT {
+            adw::Toast::new(&glib::markup_escape_text(text))
+        } else {
+            let start: String = text.chars().take(SHORT - 10).collect();
+            let toast =
+                adw::Toast::new(&glib::markup_escape_text(&format!("{}…", start.trim_end())));
+            toast.set_button_label(Some("Details"));
+            let window = self.ui.window.clone();
+            let whole = text.to_owned();
+            toast.connect_button_clicked(move |_| {
+                let dialog = adw::AlertDialog::new(None, Some(&whole));
+                dialog.add_response("close", "_Close");
+                dialog.present(Some(&window));
+            });
+            toast
+        };
+        toast.set_timeout(if text.chars().count() <= SHORT { 4 } else { 8 });
+        self.ui.toasts.add_toast(toast);
+    }
+
+    /// A desktop notification, only when the window is not in front.
+    fn notify(&self, id: &str, title: &str, body: &str) {
+        if self.ui.window.is_active() {
+            return;
+        }
+        let notification = gio::Notification::new(title);
+        notification.set_body(Some(body));
+        let page = if id.starts_with("link-") {
+            Page::Links
+        } else if id.starts_with("pairing-") {
+            Page::Contacts
+        } else {
+            Page::Transfers
+        };
+        notification
+            .set_default_action_and_target_value("app.show-page", Some(&page.id().to_variant()));
+        self.gapp.send_notification(Some(id), &notification);
+    }
+
+    fn open_preferences(self: &Rc<Self>) {
+        let prefs = prefs::Prefs::new(self);
+        if let Some(me) = self.me.borrow().as_ref() {
+            prefs.show(me);
+        }
+        prefs.set_status(&self.status.borrow().0);
+        // What the service has now: the command line may have changed it.
+        let fresh = Rc::downgrade(&prefs);
+        self.act(
+            |c| async move { c.me().await },
+            move |app, me| {
+                if let Some(prefs) = fresh.upgrade() {
+                    prefs.show_unless_edited(&me);
+                }
+                app.set_me(me);
+            },
+        );
+        let weak = Rc::downgrade(self);
+        prefs.dialog.connect_closed(move |_| {
+            if let Some(app) = weak.upgrade() {
+                *app.prefs.borrow_mut() = None;
+            }
+        });
+        prefs.dialog.present(Some(&self.ui.window));
+        *self.prefs.borrow_mut() = Some(prefs);
+    }
+
+    fn about(&self) {
+        // The app's own icon once it is installed; a generic one until then.
+        let installed = gdk::Display::default()
+            .is_some_and(|d| gtk::IconTheme::for_display(&d).has_icon(APP_ID));
+        let about = adw::AboutDialog::builder()
+            .application_name("QuicFiles")
+            .application_icon(if installed {
+                APP_ID
+            } else {
+                "document-send-symbolic"
+            })
+            .developer_name("Descoped")
+            .version(env!("CARGO_PKG_VERSION"))
+            .license_type(gtk::License::Apache20)
+            .website("https://quicfiles.app")
+            .issue_url("https://github.com/descoped/quic-files/issues")
+            .copyright("© 2026 Descoped")
+            .comments(
+                "A safe, privacy-first file exchange: send a file or folder straight to another \
+                 QuicFiles, or share a sealed link.",
+            )
+            .build();
+        about.present(Some(&self.ui.window));
+    }
+
+    // ------------------------------------------------------------------ wiring
+
+    fn install_actions(self: &Rc<Self>) {
+        let window = &self.ui.window;
+        let gapp = &self.gapp;
+        let string = Some(glib::VariantTy::STRING);
+        let answer = glib::VariantTy::new("(sb)").ok();
+        let pair = glib::VariantTy::new("(ss)").ok();
+
+        add(gapp, self, "preferences", None, |app, _| {
+            app.open_preferences()
+        });
+        add(gapp, self, "about", None, |app, _| app.about());
+        add(gapp, self, "quit", None, |app, _| app.ui.window.close());
+        add(gapp, self, "show-page", string, |app, v| {
+            if let Some(page) = v.and_then(|v| v.str()).and_then(Page::from_id) {
+                app.show_page(page, true);
+                app.ui.window.present();
+            }
+        });
+        gapp.set_accels_for_action("app.preferences", &["<Control>comma"]);
+        gapp.set_accels_for_action("app.quit", &["<Control>q"]);
+        gapp.set_accels_for_action("window.close", &["<Control>w"]);
+        gapp.set_accels_for_action("win.choose-file", &["<Control>o"]);
+        // set_help_overlay adds the action only; GTK binds Ctrl+? itself only for a help-overlay.ui resource.
+        gapp.set_accels_for_action("win.show-help-overlay", &["<Control>question"]);
+        for (i, page) in Page::ALL.into_iter().enumerate() {
+            gapp.set_accels_for_action(
+                &format!("win.page::{}", page.id()),
+                &[&format!("<Alt>{}", i + 1)],
+            );
+        }
+
+        add(window, self, "page", string, |app, v| {
+            if let Some(page) = v.and_then(|v| v.str()).and_then(Page::from_id) {
+                app.show_page(page, true);
+            }
+        });
+        add(window, self, "choose-file", None, |app, _| {
+            app.choose(false, "Choose a File to Send", |app, path| {
+                app.set_send_path(Some(path));
+                app.show_page(Page::Send, true);
+            });
+        });
+        add(window, self, "choose-folder", None, |app, _| {
+            app.choose(true, "Choose a Folder to Send", |app, path| {
+                app.set_send_path(Some(path));
+            });
+        });
+        add(window, self, "send", None, |app, _| app.send());
+        add(window, self, "copy", string, |app, v| {
+            if let Some(text) = v.and_then(|v| v.str()) {
+                app.copy(text);
+            }
+        });
+        add(window, self, "open-folder", string, |app, v| {
+            if let Some(path) = v.and_then(|v| v.str()) {
+                app.open_folder(Path::new(path));
+            }
+        });
+        add(window, self, "transfer-answer", answer, |app, v| {
+            if let Some((id, accept)) = v.and_then(|v| v.get::<(String, bool)>()) {
+                app.act(
+                    move |c| async move { c.answer_transfer(&id, accept).await },
+                    |_, ()| {},
+                );
+            }
+        });
+        add(window, self, "transfer-cancel", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.get::<String>()) {
+                app.act(
+                    move |c| async move { c.cancel_transfer(&id).await },
+                    |_, ()| {},
+                );
+            }
+        });
+        add(window, self, "transfer-forget", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.str()) {
+                app.data.borrow_mut().forget(id);
+                app.render();
+            }
+        });
+        add(window, self, "clear-finished", None, |app, _| {
+            app.data.borrow_mut().clear_finished();
+            app.render();
+        });
+        add(window, self, "pairing-answer", answer, |app, v| {
+            if let Some((id, accept)) = v.and_then(|v| v.get::<(String, bool)>()) {
+                app.act(
+                    move |c| async move { c.answer_pairing(&id, accept).await },
+                    |_, ()| {},
+                );
+            }
+        });
+        add(window, self, "pairing-cancel", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.get::<String>()) {
+                app.act(
+                    move |c| async move { c.cancel_pairing(&id).await },
+                    |_, ()| {},
+                );
+            }
+        });
+        add(window, self, "contact-remove", pair, |app, v| {
+            if let Some((id, name)) = v.and_then(|v| v.get::<(String, String)>()) {
+                app.confirm(
+                    &format!("Remove {name}?"),
+                    "Files from them are no longer offered to you, and sending to them needs a \
+                     transfer key and a code again. You can pair again at any time.",
+                    "_Remove",
+                    move |app| {
+                        app.act(
+                            move |c| async move { c.remove_contact(&id).await },
+                            |_, ()| {},
+                        );
+                    },
+                );
+            }
+        });
+        add(window, self, "link-stop", pair, |app, v| {
+            if let Some((id, name)) = v.and_then(|v| v.get::<(String, String)>()) {
+                app.confirm(
+                    &format!("Stop the link for {name}?"),
+                    "Nobody can download it after this, also not a download that has started.",
+                    "_Stop Link",
+                    move |app| {
+                        app.act(move |c| async move { c.stop(&id).await }, |_, ()| {});
+                    },
+                );
+            }
+        });
+        add(window, self, "link-more-downloads", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.get::<String>()) {
+                let more = ChangeShare {
+                    add_downloads: 1,
+                    extend_secs: 0,
+                };
+                app.act(
+                    move |c| async move { c.change(&id, &more).await },
+                    |app, _| app.toast("One more download allowed."),
+                );
+            }
+        });
+        add(window, self, "link-more-time", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.get::<String>()) {
+                let more = ChangeShare {
+                    add_downloads: 0,
+                    extend_secs: 86_400,
+                };
+                app.act(
+                    move |c| async move { c.change(&id, &more).await },
+                    |app, _| app.toast("The link works one more day."),
+                );
+            }
+        });
+        if let Some(help) = window::shortcuts() {
+            window.set_help_overlay(Some(&help));
+        }
+    }
+
+    fn connect_widgets(self: &Rc<Self>) {
+        let ui = &self.ui;
+        let weak = Rc::downgrade(self);
+
+        ui.sidebar.connect_row_activated(glib::clone!(
+            #[strong]
+            weak,
+            move |_, row| {
+                let Some(app) = weak.upgrade() else { return };
+                if let Some((page, _)) = app.ui.sidebar_rows.iter().find(|(_, r)| r == row) {
+                    app.show_page(*page, true);
+                }
+            }
+        ));
+
+        for (kind, check) in &ui.send.kinds {
+            let kind = *kind;
+            check.connect_toggled(glib::clone!(
+                #[strong]
+                weak,
+                move |check| {
+                    if check.is_active()
+                        && let Some(app) = weak.upgrade()
+                    {
+                        app.set_send_kind(kind);
+                    }
+                }
+            ));
+        }
+
+        // A file or folder dropped anywhere on the window is what to send.
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        drop.connect_drop(glib::clone!(
+            #[strong]
+            weak,
+            move |_, value, _, _| {
+                let Some(app) = weak.upgrade() else {
+                    return false;
+                };
+                let path = value
+                    .get::<gdk::FileList>()
+                    .ok()
+                    .and_then(|files| files.files().first().and_then(|f| f.path()));
+                match path {
+                    Some(path) => {
+                        app.set_send_path(Some(path));
+                        app.show_page(Page::Send, true);
+                        true
+                    }
+                    None => {
+                        app.toast("QuicFiles can only send a file or folder on this computer.");
+                        false
+                    }
+                }
+            }
+        ));
+        ui.toasts.add_controller(drop);
+
+        let receive = &ui.receive;
+        receive.transfer_key.connect_changed(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_receive_button();
+                }
+            }
+        ));
+        receive.transfer_key.connect_entry_activated(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.receive();
+                }
+            }
+        ));
+        receive.paste.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.paste_into(app.ui.receive.transfer_key.clone());
+                }
+            }
+        ));
+        receive.change_dir.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.choose(true, "Choose Where to Save", |app, path| {
+                        app.set_receive_dir(path);
+                    });
+                }
+            }
+        ));
+        receive.button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.receive();
+                }
+            }
+        ));
+
+        let contacts = &ui.contacts;
+        contacts.invite.connect_activated(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.act(|c| async move { c.invite().await }, |_, _| {});
+                }
+            }
+        ));
+        contacts.join.connect_entry_activated(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.join();
+                }
+            }
+        ));
+        contacts.join.connect_apply(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.join();
+                }
+            }
+        ));
+        contacts.paste.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.paste_into(app.ui.contacts.join.clone());
+                }
+            }
+        ));
+    }
+}
+
+/// Adds an action to `map` that calls `f` with the app, holding the app weakly.
+fn add(
+    map: &impl IsA<gio::ActionMap>,
+    app: &Rc<App>,
+    name: &str,
+    parameter: Option<&glib::VariantTy>,
+    f: impl Fn(&Rc<App>, Option<&glib::Variant>) + 'static,
+) {
+    let action = gio::SimpleAction::new(name, parameter);
+    let weak: Weak<App> = Rc::downgrade(app);
+    action.connect_activate(move |_, v| {
+        if let Some(app) = weak.upgrade() {
+            f(&app, v);
+        }
+    });
+    map.add_action(&action);
+}
+
+/// Connects to the service (starting it), loads what it has and follows its events; again when it stops.
+/// Runs on the Tokio runtime; what it learns goes to the window through `tx`.
+async fn follow(shared: Arc<RwLock<Option<Client>>>, tx: mpsc::UnboundedSender<Msg>) {
+    let say = |text: String, connected: bool| tx.send(Msg::Status(text, connected)).is_ok();
+    loop {
+        if !say("Starting the sharing service…".into(), false) {
+            return;
+        }
+        let client = match Client::connect(true).await {
+            Ok(Some(client)) => client,
+            Ok(None) => continue,
+            Err(e) => {
+                say(format::sentence(&format!("{e:#}")), false);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+        };
+        // Events first, so nothing that happens while the lists load is missed.
+        let loaded = async {
+            let events = client.events().await?;
+            let (shares, transfers, contacts, pairings, me) = tokio::try_join!(
+                client.list(),
+                client.transfers(),
+                client.contacts(),
+                client.pairings(),
+                client.me(),
+            )?;
+            anyhow::Ok((
+                events,
+                Loaded {
+                    shares,
+                    transfers,
+                    contacts,
+                    pairings,
+                    me,
+                },
+            ))
+        };
+        let (mut events, loaded) = match loaded.await {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                say(format::sentence(&format!("{e:#}")), false);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+        };
+        *shared.write().expect("client lock") = Some(client);
+        if tx.send(Msg::Loaded(Box::new(loaded))).is_err() {
+            return;
+        }
+        say("Connected to the sharing service.".into(), true);
+        loop {
+            match events.next().await {
+                Ok(Some(event)) => {
+                    if tx.send(Msg::Event(Box::new(event))).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    say(
+                        format::sentence(&format!("the service's events stopped: {e:#}")),
+                        false,
+                    );
+                    break;
+                }
+            }
+        }
+        *shared.write().expect("client lock") = None;
+        if !say(
+            "The sharing service stopped; starting it again…".into(),
+            false,
+        ) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
