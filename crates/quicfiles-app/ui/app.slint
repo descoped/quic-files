@@ -493,6 +493,7 @@ component Page inherits ScrollView {
 
 export component AppWindow inherits Window {
     title: "QuicFiles";
+    icon: @image-url("icon.png");
     preferred-width: 940px;
     preferred-height: 680px;
     min-width: 720px;
@@ -529,6 +530,18 @@ export component AppWindow inherits Window {
     in-out property <string> me-dir;
     in property <string> me-reach;
 
+    // Updates (Windows, installed with the installer): this app's version, whether this copy updates itself,
+    // the line in Settings, a look under way, the version downloaded and ready (empty when none), and the
+    // owner's choices about it.
+    in property <string> app-version;
+    in property <bool> can-update;
+    in property <string> update-status;
+    in property <bool> update-checking;
+    in property <string> update-ready;
+    in-out property <bool> update-hidden;
+    in property <bool> update-waiting;
+    in property <bool> update-installing;
+
     callback choose-file();
     callback choose-folder();
     callback send();
@@ -551,6 +564,9 @@ export component AppWindow inherits Window {
     callback more-time(string);
     callback choose-me-dir();
     callback save-me();
+    callback check-for-updates();
+    callback install-update();
+    callback dont-wait-for-update();
 
     HorizontalLayout {
         Rectangle {
@@ -622,6 +638,43 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
+            if root.update-ready != "" && (!root.update-hidden || root.update-waiting || root.update-installing): Rectangle {
+                background: Palette.accent-background.with-alpha(0.18);
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        text: root.update-installing ? "Installing QuicFiles " + root.update-ready + "… It opens again when it is done." : root.update-waiting ? "QuicFiles " + root.update-ready + " will be installed once nothing is shared or on its way: links still running, files still on their way and invites still waiting are left to finish. QuicFiles then opens again." : "QuicFiles " + root.update-ready + " is ready to install. QuicFiles closes for a moment and opens again.";
+                    }
+                    if !root.update-waiting && !root.update-installing: Button {
+                        text: "Install and Restart";
+                        primary: true;
+                        clicked => {
+                            root.install-update();
+                        }
+                    }
+                    if !root.update-waiting && !root.update-installing: Button {
+                        text: "Later";
+                        clicked => {
+                            root.update-hidden = true;
+                        }
+                    }
+                    if root.update-waiting && !root.update-installing: Button {
+                        text: "Not Now";
+                        clicked => {
+                            root.dont-wait-for-update();
+                            root.update-hidden = true;
+                        }
+                    }
+                }
+            }
+
             if root.notice != "": Rectangle {
                 background: Look.orange.with-alpha(0.18);
                 height: 36px;
@@ -1084,6 +1137,49 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.save-me();
                         }
+                    }
+                }
+                Card {
+                    Text {
+                        text: "Updates";
+                        font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "This app";
+                            width: 120px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "QuicFiles " + root.app-version;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.can-update: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: "Check for Updates…";
+                            enabled: !root.update-checking && !root.update-installing;
+                            clicked => {
+                                root.check-for-updates();
+                            }
+                        }
+                        if root.update-ready != "" && !root.update-waiting && !root.update-installing: Button {
+                            text: "Install and Restart";
+                            primary: true;
+                            clicked => {
+                                root.install-update();
+                            }
+                        }
+                    }
+                    if root.update-status != "": Text {
+                        text: root.update-status;
+                        wrap: word-wrap;
+                    }
+                    if root.can-update: Secondary {
+                        text: "Once a day QuicFiles looks for a new version. It asks before installing one, and installs it only when nothing is shared or on its way: the sharing service stops for the update and starts again with QuicFiles.";
                     }
                 }
             }

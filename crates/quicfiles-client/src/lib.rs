@@ -369,6 +369,11 @@ fn spawn_daemon() -> Result<()> {
         &mut command,
         DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
     );
+    // It works in its own folder, not in the one it was started from: Windows keeps a folder that is a
+    // running program's working folder from being moved or removed, and the installer replaces the app's
+    // folder on an update (cloudflared, started by the service, would hold it as well).
+    #[cfg(windows)]
+    command.current_dir(control::home_dir()?);
     command.spawn().context("cannot start quicfilesd")?;
     Ok(())
 }

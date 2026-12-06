@@ -89,7 +89,7 @@ fn trim(path: &std::path::Path) -> Result<()> {
     let tmp = path.with_extension("log.trim");
     fs::write(&tmp, &tail[start..])?;
     #[cfg(windows)]
-    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(path);
     fs::rename(&tmp, path)?;
     Ok(())
 }

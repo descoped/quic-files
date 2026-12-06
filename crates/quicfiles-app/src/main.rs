@@ -8,13 +8,17 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod format;
+mod updates;
 
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -51,9 +55,16 @@ struct App {
     client: RwLock<Option<Client>>,
     data: Mutex<Data>,
     notice_seq: Mutex<u64>,
+    #[cfg(windows)]
+    updates: updates::Updates,
+    /// An update is being installed: the service was stopped for it and is not started again.
+    updating: AtomicBool,
 }
 
 fn main() -> Result<()> {
+    // First: the installer and the updater start this program to tell it of an install, an update or an
+    // uninstall, and it exits here when they do.
+    updates::startup();
     let rt = tokio::runtime::Runtime::new()?;
     let ui = AppWindow::new()?;
     let app = Arc::new(App {
@@ -62,26 +73,38 @@ fn main() -> Result<()> {
         client: RwLock::default(),
         data: Mutex::default(),
         notice_seq: Mutex::default(),
+        #[cfg(windows)]
+        updates: updates::Updates::new(),
+        updating: AtomicBool::new(false),
     });
     wire(&ui, &app);
     rt.spawn(follow(app.clone()));
+    app.start_updates();
     ui.run()?;
-    // Closing the window stops the service too, unless links are running, files are on their way or an
-    // invite waits: those go on, and the window finds them again when it opens.
-    if let Some(client) = app.client() {
-        let busy = {
-            let d = app.data.lock().expect("data lock");
-            !d.shares.is_empty()
-                || d.transfers.values().any(|t| !t.state.is_finished())
-                || d.pairings.values().any(|p| !p.state.is_finished())
-        };
-        if !busy {
-            let _ = rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await
-            });
-        }
-    }
+    closed(&app, &rt);
+    // Work still under way (a download of an update, say) is not waited for: the updater waits for this
+    // program to exit before it installs.
+    rt.shutdown_timeout(Duration::from_secs(1));
     Ok(())
+}
+
+/// The window closed. It stops the service too, unless links are running, files are on their way or an
+/// invite waits: those go on, and the window finds them again when it opens.
+fn closed(app: &Arc<App>, rt: &tokio::runtime::Runtime) {
+    // An update being installed has stopped the service already; a busy one goes on.
+    if app.updating.load(Ordering::Acquire) || app.busy() {
+        return;
+    }
+    // An update the owner chose to install once nothing was busy is installed now, and stops the service.
+    #[cfg(windows)]
+    if app.install_on_quit(rt) {
+        return;
+    }
+    if let Some(client) = app.client() {
+        let _ = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await
+        });
+    }
 }
 
 /// Connects to the service (starting it), loads what it has and follows its events; again when it stops.
@@ -115,8 +138,15 @@ async fn follow(app: Arc<App>) {
         app.status("Connected to the sharing service.");
         while let Ok(Some(event)) = events.next().await {
             app.apply(event);
+            // An update waiting for the service goes ahead once nothing is shared or on its way.
+            #[cfg(windows)]
+            app.install_when_idle();
         }
         *app.client.write().expect("client lock") = None;
+        // An update stops the service on purpose; it is started again only if the update does not go ahead.
+        while app.updating.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         app.status("The sharing service stopped; starting it again…");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -125,6 +155,14 @@ async fn follow(app: Arc<App>) {
 impl App {
     fn client(&self) -> Option<Client> {
         self.client.read().expect("client lock").clone()
+    }
+
+    /// Links are running, files are on their way or an invite waits: the service must go on.
+    fn busy(&self) -> bool {
+        let d = self.data.lock().expect("data lock");
+        !d.shares.is_empty()
+            || d.transfers.values().any(|t| !t.state.is_finished())
+            || d.pairings.values().any(|p| !p.state.is_finished())
     }
 
     fn status(&self, text: &str) {
@@ -850,6 +888,16 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             Ok(())
         });
     });
+
+    #[cfg(windows)]
+    {
+        let this = app.clone();
+        ui.on_check_for_updates(move || this.check_for_updates(true));
+        let this = app.clone();
+        ui.on_install_update(move || this.install_update());
+        let this = app.clone();
+        ui.on_dont_wait_for_update(move || this.dont_wait_for_update());
+    }
 
     ui.set_page(PAGE_SEND);
 }

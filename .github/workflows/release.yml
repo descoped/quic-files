@@ -5,8 +5,10 @@ name: Release
 #   macos    the Mac app, through macos-app/scripts/release.sh (the same script as `just app-release`):
 #            the last version check, a Developer ID build, notarised and stapled, in a disk image that is
 #            notarised and stapled too, and the signed update feed (appcast.xml).
-#   desktop  the Windows app with the service and the command line beside it: Windows x64 (it also
-#            runs on Windows on Arm). Linux follows later, as the GNOME app's Flatpak.
+#   windows  QuicFiles for Windows x64 (it also runs on Windows on Arm) with cloudflared, packed by Velopack:
+#            the installer (QuicFiles-windows-x64-Setup.exe), a portable zip, the full update package and the
+#            update feed (releases.win.json) that installed copies read from the latest published release.
+#            Linux follows later, as the GNOME app's Flatpak.
 #   publish  a draft GitHub release with all of them, the release notes and their SHA-256 sums.
 #
 # A pushed tag v<version> (the version in Cargo.toml) makes a release. It stays a draft: installed copies
@@ -138,58 +140,95 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/sparkle.key" "$RUNNER_TEMP/developer-id.p12"
 
-  desktop:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+  windows:
+    name: Windows x64
+    # Built on Windows itself with MSVC. x64 runs on Windows on Arm too, under its emulation.
+    runs-on: windows-2025
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # x64 runs on Windows on Arm too, under its emulation. The C runtime is linked in, so the programs
-          # start on a Windows without the Visual C++ runtime installed.
-          - name: Windows x64
-            runner: windows-2025
-            archive: windows-x64
-            rustflags: -C target-feature=+crt-static
     defaults:
       run:
         shell: bash
+    env:
+      # Velopack's packer: the same version as the velopack crate in crates/quicfiles-app/Cargo.toml.
+      VPK_VERSION: 1.2.161
+      # Cloudflare's own cloudflared for Windows, carried beside the service so that links work with nothing
+      # else installed: a pinned version, and the SHA-256 Cloudflare publishes with it.
+      CLOUDFLARED_VERSION: 2026.12.0
+      CLOUDFLARED_SHA256: d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba
+      CLOUDFLARED_LICENSE_SHA256: 58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
+      # The C runtime is linked in, so the programs start on a Windows without the Visual C++ runtime installed.
       - name: Build the app, the service and the command line
         env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
+          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -euo pipefail
           rustup show active-toolchain
           cargo build --release --locked -p quicfiles-app -p quicfilesd -p quicfiles
 
-      - name: Pack them
+      # The service finds cloudflared.exe beside itself; its licence (Apache 2.0) goes along.
+      - name: Fetch cloudflared and its licence
+        run: |
+          set -euo pipefail
+          mkdir -p dist/app
+          curl -fsSL -o dist/app/cloudflared.exe \
+            "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/cloudflared-windows-amd64.exe"
+          curl -fsSL -o dist/app/cloudflared-LICENSE \
+            "https://raw.githubusercontent.com/cloudflare/cloudflared/$CLOUDFLARED_VERSION/LICENSE"
+          printf '%s  %s\n' "$CLOUDFLARED_SHA256" dist/app/cloudflared.exe \
+            "$CLOUDFLARED_LICENSE_SHA256" dist/app/cloudflared-LICENSE | sha256sum -c -
+
+      - name: Install vpk
+        run: |
+          set -euo pipefail
+          dotnet --list-sdks
+          dotnet tool install vpk --version "$VPK_VERSION" --tool-path "$RUNNER_TEMP/vpk"
+          echo "$RUNNER_TEMP/vpk" >> "$GITHUB_PATH"
+
+      # A per-user install (no administrator) in %LocalAppData%\QuicFiles, with a Start menu shortcut and an
+      # uninstaller, and the app's icon on the installer. Not signed: Windows warns before the installer
+      # first runs (More info > Run anyway). No delta packages: an update downloads the full package.
+      - name: Pack the installer, the update and the feed (Velopack)
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          name="QuicFiles-$version-${{ matrix.archive }}"
-          mkdir -p "dist/$name"
-          cp LICENSE NOTICE "dist/$name/"
-          cp target/release/quicfiles-app.exe target/release/quicfilesd.exe target/release/quicfiles.exe "dist/$name/"
-          (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
-          ls -la dist
+          cp target/release/quicfiles-app.exe target/release/quicfilesd.exe target/release/quicfiles.exe \
+            LICENSE NOTICE dist/app/
+          notes=()
+          if [ -s "macos-app/release-notes/$version.md" ]; then
+            notes=(--releaseNotes "macos-app/release-notes/$version.md")
+          fi
+          vpk pack --packId QuicFiles --packVersion "$version" --packTitle QuicFiles --packAuthors Descoped \
+            --packDir dist/app --mainExe quicfiles-app.exe --runtime win-x64 \
+            --icon crates/quicfiles-app/windows/quicfiles.ico \
+            --shortcuts StartMenuRoot --delta None --outputDir dist/velopack "${notes[@]}"
+          ls -la dist/velopack
+          # Names without the version, so that releases/latest/download/<name> is always the newest; the
+          # package keeps its own name, which the feed gives.
+          mkdir -p dist/windows
+          mv dist/velopack/QuicFiles-win-Setup.exe dist/windows/QuicFiles-windows-x64-Setup.exe
+          mv dist/velopack/QuicFiles-win-Portable.zip dist/windows/QuicFiles-windows-x64-Portable.zip
+          mv "dist/velopack/QuicFiles-$version-full.nupkg" dist/velopack/releases.win.json dist/windows/
+          # The feed offers this version, as the full package beside it.
+          jq -e --arg v "$version" --arg f "QuicFiles-$version-full.nupkg" \
+            '.Assets | any(.Version == $v and .Type == "Full" and .FileName == $f)' dist/windows/releases.win.json
+          ls -la dist/windows
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ${{ matrix.archive }}
-          path: dist/*.zip
+          name: windows-x64
+          path: dist/windows/*
           if-no-files-found: error
           retention-days: 14
 
   publish:
     name: Draft the GitHub release
     if: github.event_name == 'push'
-    needs: [macos, desktop]
+    needs: [macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -217,6 +256,11 @@ jobs:
           rm -f assets/notary-*.log
           [ -f "assets/QuicFiles-$version.dmg" ] || { echo "::error::no notarised disk image for $version"; exit 1; }
           [ -f assets/appcast.xml ] || { echo "::error::no update feed"; exit 1; }
+          for f in QuicFiles-windows-x64-Setup.exe "QuicFiles-$version-full.nupkg" releases.win.json; do
+            [ -f "assets/$f" ] || { echo "::error::no $f for Windows"; exit 1; }
+          done
+          jq -e --arg v "$version" '.Assets | any(.Version == $v and .Type == "Full")' assets/releases.win.json \
+            >/dev/null || { echo "::error::the Windows update feed does not offer $version"; exit 1; }
           (cd assets && sha256sum -- * > SHA256SUMS)
 
       # Proof of where each file comes from: anyone can check a download with
