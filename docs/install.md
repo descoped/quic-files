@@ -66,7 +66,8 @@ QuicFiles for Linux is a GNOME app. Everything it needs is inside, including wha
   $ flatpak install --user QuicFiles-*-x86_64.flatpak
   ```
 
-  The first time, this also fetches GNOME's runtime from Flathub. In the Flatpak, the command line is
+  On an Arm computer the file ends in `aarch64.flatpak`. The first time, this also fetches GNOME's runtime from
+  Flathub. In the Flatpak, the command line is
   `flatpak run --command=quicfiles io.descoped.QuicFiles`, and it can share files from your Downloads folder, or
   any file you choose in the app.
 - **QuicFiles for Linux does not update itself yet.** For a new version, download it here and install it the same
