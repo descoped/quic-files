@@ -63,7 +63,7 @@ flatpak-build:
 
 # The GNOME app as a .deb for Ubuntu 24.04+ and Debian 13+, built in Docker for this machine's architecture
 # (arm64 on a Mac with Apple silicon): dist/QuicFiles-<version>-<arch>.deb, with Cloudflare's cloudflared checked
-# against the SHA-256 the release workflow pins too.
+# against the SHA-256 the release workflow pins too (and packaging/flatpak/io.descoped.QuicFiles.yml).
 deb-build:
     docker build -q -t quicfiles-deb -f docker/deb.Dockerfile docker
     docker run --rm -v "$PWD":/src -v quicfiles-cargo:/root/.cargo/registry -v quicfiles-deb-target:/target \

@@ -246,7 +246,8 @@ jobs:
             runner: ubuntu-24.04-arm
             cloudflared_sha256: 113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373
     env:
-      # Cloudflare's own cloudflared, carried beside the service: the same version as the Windows and Flatpak builds
+      # Cloudflare's own cloudflared, carried beside the service. The same pin is in three places: here (with
+      # the matrix's SHA-256), the justfile's deb-build and packaging/flatpak/io.descoped.QuicFiles.yml.
       CLOUDFLARED_VERSION: 2026.12.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -255,6 +256,7 @@ jobs:
 
       - name: Install GTK, libadwaita and the Debian tools
         run: |
+          rustup show active-toolchain
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev dpkg-dev \
             desktop-file-utils appstream
@@ -283,6 +285,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y -q ./dist/QuicFiles-*-${{ matrix.arch }}.deb
+          # The bundled cloudflared runs on this architecture (a link itself would need Cloudflare)
+          /usr/lib/quicfiles/cloudflared --version
           quicfiles status || true
           echo hello > "$RUNNER_TEMP/hello.txt"
           # send stays to follow the download: stopped after a while, the share runs on in the service
@@ -336,6 +340,16 @@ jobs:
           cache-key: flatpak-builder-${{ github.sha }}
           upload-artifact: false
 
+      # Installed as a user would, and run: the programs are where the manifest says, and start
+      - name: Install the bundle and run it
+        env:
+          BUNDLE: ${{ steps.name.outputs.bundle }}
+        run: |
+          set -euo pipefail
+          flatpak install --user --noninteractive --bundle "$BUNDLE"
+          flatpak run --command=quicfiles io.descoped.QuicFiles --version
+          flatpak run --command=sh io.descoped.QuicFiles -c 'ls /app/bin && /app/bin/cloudflared --version'
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flatpak-${{ matrix.arch }}
@@ -384,6 +398,9 @@ jobs:
             "QuicFiles-$version-x86_64.flatpak" "QuicFiles-$version-aarch64.flatpak"; do
             [ -f "assets/$f" ] || { echo "::error::no $f for Linux"; exit 1; }
           done
+          # GNOME Software and Discover show the version from the AppStream data
+          grep -q "<release version=\"$version\"" packaging/linux/io.descoped.QuicFiles.metainfo.xml \
+            || { echo "::error::the AppStream data has no <release> for $version"; exit 1; }
           (cd assets && sha256sum -- * > SHA256SUMS)
 
       # Proof of where each file comes from: anyone can check a download with

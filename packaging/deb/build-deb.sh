@@ -62,7 +62,7 @@ EOF
 work=$(mktemp -d)
 mkdir -p "$work/debian"
 printf 'Source: quicfiles\n\nPackage: quicfiles\nArchitecture: any\n' > "$work/debian/control"
-depends=$(cd "$work" && dpkg-shlibdeps -O "$lib/quicfiles-gnome" "$lib/quicfilesd" "$lib/quicfiles" 2>/dev/null \
+depends=$(cd "$work" && dpkg-shlibdeps -O "$lib/quicfiles-gnome" "$lib/quicfilesd" "$lib/quicfiles" \
   | sed -n 's/^shlibs:Depends=//p')
 rm -rf "$work"
 [ -n "$depends" ] || { echo "dpkg-shlibdeps found no libraries" >&2; exit 1; }

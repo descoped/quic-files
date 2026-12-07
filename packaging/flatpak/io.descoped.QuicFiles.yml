@@ -29,6 +29,7 @@ build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
 
 modules:
+  # The same pin is in .github/workflows/release.yml (the deb job) and the justfile's deb-build.
   - name: cloudflared
     buildsystem: simple
     build-commands:
