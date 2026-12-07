@@ -24,7 +24,7 @@ use crate::render::say;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Share a file or folder from your Mac with a private, temporary link"
+    about = "Share a file or folder from your computer with a private, temporary link"
 )]
 struct Cli {
     #[command(subcommand)]

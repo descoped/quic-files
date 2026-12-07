@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.descoped.QuicFiles</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+
+  <name>QuicFiles</name>
+  <summary>Send files to people you know, privately</summary>
+  <developer id="io.descoped">
+    <name>Descoped</name>
+  </developer>
+
+  <description>
+    <p>
+      QuicFiles sends files to people you know. No account, no tracking, and nothing kept in a cloud: every file you
+      send has its own key, and only the person you give it to can open it.
+    </p>
+    <p>Three ways to send:</p>
+    <ul>
+      <li>A link, to anyone: the recipient opens it in their browser, wherever they are, with nothing to install</li>
+      <li>Directly, to someone on the same network: the files go straight from your computer to theirs, after you both
+        compare a six-digit code</li>
+      <li>To a device of your own, such as a home server or a NAS, with one command you paste in</li>
+    </ul>
+    <p>
+      Pair once with a contact, and after that files go between you without a transfer key or a code.
+    </p>
+    <p>
+      QuicFiles is for lawful use only. It keeps your files private, but does not make anyone anonymous.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.descoped.QuicFiles.desktop</launchable>
+  <provides>
+    <binary>quicfiles-gnome</binary>
+  </provides>
+
+  <url type="homepage">https://quicfiles.app</url>
+  <url type="help">https://quicfiles.app/docs/</url>
+  <url type="bugtracker">https://github.com/descoped/quic-files/issues</url>
+  <url type="vcs-browser">https://github.com/descoped/quic-files</url>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#8fb8f0</color>
+    <color type="primary" scheme_preference="dark">#1b3f7a</color>
+  </branding>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.3.0" date="2026-12-06">
+      <description>
+        <p>The first version for GNOME.</p>
+      </description>
+    </release>
+  </releases>
+</component>

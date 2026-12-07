@@ -12,8 +12,11 @@ const release = `^https://github\\.com/descoped/quic-files/releases/download/v${
 const platforms: Record<string, RegExp> = {
   macos: new RegExp(`${base}\\.dmg$`),
   'windows-x64': new RegExp(`${release}QuicFiles-windows-x64-Setup\\.exe$`),
-  'linux-x86_64': new RegExp(`${base}-linux-x86_64\\.tar\\.gz$`),
-  'linux-arm64': new RegExp(`${base}-linux-arm64\\.tar\\.gz$`),
+  // Ubuntu and Debian, then every other distribution
+  'linux-amd64': new RegExp(`${base}-amd64\\.deb$`),
+  'linux-arm64': new RegExp(`${base}-arm64\\.deb$`),
+  'linux-flatpak-x86_64': new RegExp(`${base}-x86_64\\.flatpak$`),
+  'linux-flatpak-aarch64': new RegExp(`${base}-aarch64\\.flatpak$`),
 }
 
 // generated/download.json, read once per build; without it (the script did not run) no button changes

@@ -1,6 +1,6 @@
 [package]
 name = "quicfiles"
-description = "Share a file or folder from your Mac with a private, temporary link"
+description = "Share a file or folder from your computer with a private, temporary link"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
