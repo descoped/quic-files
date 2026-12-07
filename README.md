@@ -335,7 +335,14 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   `releases.win.json`, and both come from the same release, so whoever could publish a release on this
   repository could ship an update. The build attestations prove where a file came from, but the updater does
   not check them yet; signing the packages, or checking the attestation, comes later.
-- **Linux** is not in the release yet: the GNOME app (`crates/quicfiles-gnome`) follows as a Flatpak.
+- **Linux** is the GNOME app (`crates/quicfiles-gnome`) with the service, the command line and Cloudflare's
+  `cloudflared` (the same pinned version and SHA-256), in two packages for x64 and Arm:
+  `QuicFiles-<version>-amd64.deb` and `-arm64.deb` for Ubuntu 24.04+ and Debian 13+ (built on Ubuntu 24.04 by
+  `packaging/deb/build-deb.sh`, installed and tried on the runner before it is kept), and
+  `QuicFiles-<version>-x86_64.flatpak` and `-aarch64.flatpak` for every other distribution (`packaging/flatpak`;
+  installing it fetches GNOME's runtime from Flathub). `just deb-build` and `just flatpak-build` make the same
+  locally in Docker. Linux copies do not update themselves, and nothing goes to an app store or an apt repository
+  yet: a new version is downloaded like the first.
 
 Each release:
 

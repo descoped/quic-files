@@ -46,6 +46,38 @@ desktop-run:
 
 # ---------------------------------------------------------------- GNOME app (Linux)
 
+# The GNOME app as a Flatpak (packaging/flatpak), built in Docker with GNOME's runtime from Flathub, then a
+# bundle to install on a Linux machine: dist/QuicFiles.flatpak (`flatpak install --user dist/QuicFiles.flatpak`).
+# The runtime, the SDK and the crates are kept in Docker volumes between runs.
+flatpak-build:
+    docker build -q -t quicfiles-flatpak -f docker/flatpak.Dockerfile docker
+    mkdir -p dist
+    docker run --rm --privileged -v "$PWD":/src -v quicfiles-flatpak:/var/lib/flatpak \
+        -v quicfiles-flatpak-cache:/cache -w /src quicfiles-flatpak bash -ec '\
+        flatpak-builder --system --install-deps-from=flathub --force-clean --disable-rofiles-fuse \
+            --state-dir=/cache/state --repo=/cache/repo /cache/build packaging/flatpak/io.descoped.QuicFiles.yml; \
+        flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo /cache/repo dist/QuicFiles.flatpak io.descoped.QuicFiles; \
+        appstreamcli validate --no-net packaging/linux/io.descoped.QuicFiles.metainfo.xml; \
+        desktop-file-validate packaging/linux/io.descoped.QuicFiles.desktop'
+    ls -la dist/QuicFiles.flatpak
+
+# The GNOME app as a .deb for Ubuntu 24.04+ and Debian 13+, built in Docker for this machine's architecture
+# (arm64 on a Mac with Apple silicon): dist/QuicFiles-<version>-<arch>.deb, with Cloudflare's cloudflared checked
+# against the SHA-256 the release workflow pins too (and packaging/flatpak/io.descoped.QuicFiles.yml).
+deb-build:
+    docker build -q -t quicfiles-deb -f docker/deb.Dockerfile docker
+    docker run --rm -v "$PWD":/src -v quicfiles-cargo:/root/.cargo/registry -v quicfiles-deb-target:/target \
+        -e CARGO_TARGET_DIR=/target -w /src quicfiles-deb bash -ec '\
+        case $(dpkg --print-architecture) in \
+          amd64) a=amd64; sum=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef ;; \
+          arm64) a=arm64; sum=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373 ;; esac; \
+        curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-$a"; \
+        echo "$sum  /tmp/cloudflared" | sha256sum -c -; \
+        desktop-file-validate packaging/linux/io.descoped.QuicFiles.desktop; \
+        appstreamcli validate --no-net packaging/linux/io.descoped.QuicFiles.metainfo.xml; \
+        packaging/deb/build-deb.sh /tmp/cloudflared'
+
+
 # The GNOME app for Linux (GTK 4 and libadwaita) with the service, built, checked and tested in Docker (Fedora)
 gnome-build:
     docker build -q -t quicfiles-gnome -f crates/quicfiles-gnome/Containerfile crates/quicfiles-gnome

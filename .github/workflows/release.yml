@@ -8,7 +8,12 @@ name: Release
 #   windows  QuicFiles for Windows x64 (it also runs on Windows on Arm) with cloudflared, packed by Velopack:
 #            the installer (QuicFiles-windows-x64-Setup.exe), a portable zip, the full update package and the
 #            update feed (releases.win.json) that installed copies read from the latest published release.
-#            Linux follows later, as the GNOME app's Flatpak.
+#   deb      the GNOME app for Ubuntu 24.04+ and Debian 13+, with the service, the command line and cloudflared:
+#            QuicFiles-<version>-amd64.deb and -arm64.deb (packaging/deb/build-deb.sh), built on Ubuntu 24.04.
+#   flatpak  the same as a Flatpak bundle for every other distribution, x86_64 and aarch64 (packaging/flatpak),
+#            built in Flathub's GNOME SDK container; installing it fetches the GNOME runtime from Flathub.
+#            Linux copies do not update themselves: a new version is downloaded like the first. Nothing goes
+#            to an app store (Flathub, the Snap Store) or an apt repository yet.
 #   publish  a draft GitHub release with all of them, the release notes and their SHA-256 sums.
 #
 # A pushed tag v<version> (the version in Cargo.toml) makes a release. It stays a draft: installed copies
@@ -225,10 +230,137 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  deb:
+    name: Linux ${{ matrix.arch }} (.deb)
+    # Ubuntu 24.04 is the oldest it is for (GTK 4.14, libadwaita 1.5): built there, it runs there and later.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            cloudflared_sha256: 55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            cloudflared_sha256: 113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373
+    env:
+      # Cloudflare's own cloudflared, carried beside the service. The same pin is in three places: here (with
+      # the matrix's SHA-256), the justfile's deb-build and packaging/flatpak/io.descoped.QuicFiles.yml.
+      CLOUDFLARED_VERSION: 2026.12.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install GTK, libadwaita and the Debian tools
+        run: |
+          rustup show active-toolchain
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev dpkg-dev \
+            desktop-file-utils appstream
+
+      - name: Check the desktop entry and the AppStream data
+        run: |
+          desktop-file-validate packaging/linux/io.descoped.QuicFiles.desktop
+          appstreamcli validate --no-net packaging/linux/io.descoped.QuicFiles.metainfo.xml
+
+      - name: Fetch cloudflared
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHA256: ${{ matrix.cloudflared_sha256 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/cloudflared" \
+            "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/cloudflared-linux-$ARCH"
+          echo "$SHA256  $RUNNER_TEMP/cloudflared" | sha256sum -c -
+
+      - name: Build and pack
+        run: packaging/deb/build-deb.sh "$RUNNER_TEMP/cloudflared"
+
+      # Installed on this clean runner as a user would: apt fetches what it needs, and the command line starts
+      # the service from beside its real path.
+      - name: Install it and start the service
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -q ./dist/QuicFiles-*-${{ matrix.arch }}.deb
+          # The bundled cloudflared runs on this architecture (a link itself would need Cloudflare)
+          /usr/lib/quicfiles/cloudflared --version
+          quicfiles status || true
+          echo hello > "$RUNNER_TEMP/hello.txt"
+          # send stays to follow the download: stopped after a while, the share runs on in the service
+          status=0
+          timeout 20 quicfiles send --local "$RUNNER_TEMP/hello.txt" || status=$?
+          [ "$status" -eq 124 ] || { echo "::error::quicfiles send failed ($status)"; exit 1; }
+          quicfiles list | grep -q hello.txt || { echo "::error::the share is not running"; exit 1; }
+          quicfiles quit
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/QuicFiles-*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  flatpak:
+    name: Linux ${{ matrix.arch }} (Flatpak)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # flatpak-builder sandboxes every build step, so the container runs privileged.
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the bundle
+        id: name
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "bundle=QuicFiles-$version-${{ matrix.arch }}.flatpak" >> "$GITHUB_OUTPUT"
+
+      # The bundle names Flathub as the place for the GNOME runtime (--runtime-repo).
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40  # master, 2025-04-24
+        with:
+          manifest-path: packaging/flatpak/io.descoped.QuicFiles.yml
+          bundle: ${{ steps.name.outputs.bundle }}
+          arch: ${{ matrix.arch }}
+          cache-key: flatpak-builder-${{ github.sha }}
+          upload-artifact: false
+
+      # Installed as a user would, and run: the programs are where the manifest says, and start
+      - name: Install the bundle and run it
+        env:
+          BUNDLE: ${{ steps.name.outputs.bundle }}
+        run: |
+          set -euo pipefail
+          flatpak install --user --noninteractive --bundle "$BUNDLE"
+          flatpak run --command=quicfiles io.descoped.QuicFiles --version
+          flatpak run --command=sh io.descoped.QuicFiles -c 'ls /app/bin && /app/bin/cloudflared --version'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: ${{ steps.name.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Draft the GitHub release
     if: github.event_name == 'push'
-    needs: [macos, windows]
+    needs: [macos, windows, deb, flatpak]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -262,6 +394,13 @@ jobs:
           done
           jq -e --arg v "$version" '.Assets | any(.Version == $v and .Type == "Full")' assets/releases.win.json \
             >/dev/null || { echo "::error::the Windows update feed does not offer $version"; exit 1; }
+          for f in "QuicFiles-$version-amd64.deb" "QuicFiles-$version-arm64.deb" \
+            "QuicFiles-$version-x86_64.flatpak" "QuicFiles-$version-aarch64.flatpak"; do
+            [ -f "assets/$f" ] || { echo "::error::no $f for Linux"; exit 1; }
+          done
+          # GNOME Software and Discover show the version from the AppStream data
+          grep -q "<release version=\"$version\"" packaging/linux/io.descoped.QuicFiles.metainfo.xml \
+            || { echo "::error::the AppStream data has no <release> for $version"; exit 1; }
           (cd assets && sha256sum -- * > SHA256SUMS)
 
       # Proof of where each file comes from: anyone can check a download with
