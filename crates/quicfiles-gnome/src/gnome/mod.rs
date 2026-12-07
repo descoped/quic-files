@@ -148,7 +148,7 @@ impl App {
             me: RefCell::default(),
             status: RefCell::new(("Starting the sharing service…".into(), false)),
             send_path: RefCell::default(),
-            send_kind: Cell::new(SendKind::Direct),
+            send_kind: Cell::new(SendKind::Link),
             receive_dir: RefCell::default(),
             receiving: Cell::new(false),
             recipient_ids: RefCell::new(vec![None]),
@@ -157,7 +157,7 @@ impl App {
         });
         app.install_actions();
         app.connect_widgets();
-        app.set_send_kind(SendKind::Direct);
+        app.set_send_kind(SendKind::Link);
         app.set_send_path(None);
         app.show_page(Page::Send, false);
 

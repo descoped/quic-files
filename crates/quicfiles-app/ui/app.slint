@@ -509,7 +509,7 @@ export component AppWindow inherits Window {
     in property <bool> busy;
 
     in-out property <string> send-path;
-    in-out property <SendKind> send-kind: SendKind.direct;
+    in-out property <SendKind> send-kind: SendKind.link;
     in property <[string]> recipients;
     in-out property <int> recipient-index: 0;
     in-out property <int> link-expiry-index: 1;

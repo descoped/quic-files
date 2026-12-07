@@ -292,7 +292,7 @@ fn send_page() -> SendPage {
     ] {
         let check = gtk::CheckButton::builder()
             .valign(gtk::Align::Center)
-            .active(kind == SendKind::Direct)
+            .active(kind == SendKind::Link)
             .build();
         if let Some(first) = &first {
             check.set_group(Some(first));
