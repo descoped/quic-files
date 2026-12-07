@@ -57,9 +57,13 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
-    <release version="0.3.0" date="2026-12-06">
+    <release version="0.3.1" date="2026-12-07">
       <description>
-        <p>The first version for GNOME.</p>
+        <p>The first version for Linux.</p>
+        <ul>
+          <li>A new share starts as a link</li>
+          <li>What a link means is shown as information, not as a warning</li>
+        </ul>
       </description>
     </release>
   </releases>
