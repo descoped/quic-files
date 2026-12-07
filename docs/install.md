@@ -1,6 +1,6 @@
 ---
 title: "Install"
-description: "Download QuicFiles for Mac or Windows, with Linux coming soon. Free, with no account to make."
+description: "Download QuicFiles for Mac, Windows or Linux. Free, with no account to make."
 order: 1
 ---
 
@@ -48,6 +48,30 @@ The Windows app is made with [Slint](https://slint.dev).
 
 ## Linux
 
-QuicFiles for Linux, a GNOME app, is coming soon.
+<div class="download"><span class="download-split"><a class="download-button os-linux" href="https://github.com/descoped/quic-files/releases/latest#linux-amd64">Download for Linux</a><details class="download-arch"><summary aria-label="Choose the processor or the package"></summary><span class="download-arch-menu"><a href="https://github.com/descoped/quic-files/releases/latest#linux-amd64">.deb, Intel and AMD<span>Ubuntu 24.04, Debian 13 or later</span></a><a href="https://github.com/descoped/quic-files/releases/latest#linux-arm64">.deb, Arm<span>Ubuntu 24.04, Debian 13 or later</span></a><a href="https://github.com/descoped/quic-files/releases/latest#linux-flatpak-x86_64">Flatpak, Intel and AMD<span>Fedora and other distributions</span></a><a href="https://github.com/descoped/quic-files/releases/latest#linux-flatpak-aarch64">Flatpak, Arm<span>Fedora and other distributions</span></a></span></details></span><br><span class="download-note">Ubuntu and Debian; Arm and Flatpak in the menu</span></div>
+
+QuicFiles for Linux is a GNOME app. Everything it needs is inside, including what sending links takes.
+
+- **Ubuntu 24.04 or later, Debian 13 or later** (and Linux Mint, Pop!_OS, KDE neon and others built on them): take
+  the **.deb**. Open it and choose **Install**, or in a terminal, in the folder you downloaded it to:
+
+  ```console
+  $ sudo apt install ./QuicFiles-*-amd64.deb
+  ```
+
+  On an Arm computer, take the Arm .deb from the button's menu (`arm64` in its name).
+- **Fedora and other distributions:** take the **Flatpak** from the button's menu. Open it in GNOME Software, or:
+
+  ```console
+  $ flatpak install --user QuicFiles-*-x86_64.flatpak
+  ```
+
+  On an Arm computer the file ends in `aarch64.flatpak`. The first time, this also fetches GNOME's runtime from
+  Flathub. In the Flatpak, the command line is
+  `flatpak run --command=quicfiles io.descoped.QuicFiles`, and it can share files from your Downloads folder, or
+  any file you choose in the app.
+- **QuicFiles for Linux does not update itself yet.** For a new version, download it here and install it the same
+  way. Your contacts and settings stay.
+- **To uninstall:** `sudo apt remove quicfiles`, or `flatpak uninstall io.descoped.QuicFiles`.
 
 Every version is also on [GitHub](https://github.com/descoped/quic-files/releases).
