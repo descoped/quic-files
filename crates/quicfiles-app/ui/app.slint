@@ -65,6 +65,9 @@ export struct LinkRow {
 
 global Look {
     out property <color> green: #2e9d52;
+    // Information: what someone should know, nothing wrong
+    out property <color> blue: #2f6fd6;
+    // A warning: something to think twice about
     out property <color> orange: #d9822b;
     out property <length> radius: 8px;
 }
@@ -117,7 +120,7 @@ component DirectBadge inherits Badge {
 }
 
 component LinkBadge inherits Badge {
-    tint: Look.orange;
+    tint: Look.blue;
     text: "Link through Cloudflare, end-to-end encrypted: Cloudflare carries the file but cannot read it. It sees your IP address and the recipient's, and anyone with the whole link can open it.";
 }
 
@@ -263,7 +266,7 @@ component TransferCard inherits Card {
             text: "They open QuicFiles, choose Receive and paste it. It works once, and only while QuicFiles runs here. Whoever has it can ask for the files, so you compare a code before anything is sent; only the contact you send to needs none.";
         }
         if !root.t.reachable: Badge {
-            tint: Look.orange;
+            tint: Look.blue;
             text: "Only computers on this network can connect: QuicFiles opens no port in the router. For someone elsewhere, share a sealed link instead.";
         }
         Waiting {
@@ -506,7 +509,7 @@ export component AppWindow inherits Window {
     in property <bool> busy;
 
     in-out property <string> send-path;
-    in-out property <SendKind> send-kind: SendKind.direct;
+    in-out property <SendKind> send-kind: SendKind.link;
     in property <[string]> recipients;
     in-out property <int> recipient-index: 0;
     in-out property <int> link-expiry-index: 1;
@@ -717,15 +720,6 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: start;
                     Button {
-                        text: "Direct";
-                        primary: root.send-kind == SendKind.direct;
-                        accessible-checkable: true;
-                        accessible-checked: root.send-kind == SendKind.direct;
-                        clicked => {
-                            root.send-kind = SendKind.direct;
-                        }
-                    }
-                    Button {
                         text: "Link";
                         primary: root.send-kind == SendKind.link;
                         accessible-checkable: true;
@@ -741,6 +735,15 @@ export component AppWindow inherits Window {
                         accessible-checked: root.send-kind == SendKind.network;
                         clicked => {
                             root.send-kind = SendKind.network;
+                        }
+                    }
+                    Button {
+                        text: "Direct";
+                        primary: root.send-kind == SendKind.direct;
+                        accessible-checkable: true;
+                        accessible-checked: root.send-kind == SendKind.direct;
+                        clicked => {
+                            root.send-kind = SendKind.direct;
                         }
                     }
                 }

@@ -94,7 +94,7 @@ impl SendKind {
         }
     }
 
-    /// Whether nothing passes through a server: shown green, else orange.
+    /// Whether nothing passes through a server: shown green, else blue (information).
     pub fn private(self) -> bool {
         self != SendKind::Link
     }
@@ -643,7 +643,7 @@ impl LinkKind {
         }
     }
 
-    /// Whether nothing passes through a server: shown green, else orange.
+    /// Whether nothing passes through a server: shown green, else blue (information).
     pub fn private(self) -> bool {
         matches!(self, LinkKind::Network | LinkKind::Local)
     }

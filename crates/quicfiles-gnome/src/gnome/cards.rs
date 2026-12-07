@@ -176,8 +176,8 @@ impl TransferCard {
                 ));
                 if !t.reachable {
                     body.append(&widgets::hint(
-                        "dialog-warning-symbolic",
-                        "warning",
+                        "dialog-information-symbolic",
+                        "accent",
                         state::NOT_REACHABLE,
                     ));
                 }
