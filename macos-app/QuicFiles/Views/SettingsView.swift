@@ -226,8 +226,6 @@ private struct ServiceSettings: View {
 enum AppSettings {
     static let showMenuBarIcon = "showMenuBarIcon"
     static let askOnQuit = "askOnQuit"
-    /// `ShareMode` of the last new share.
-    static let shareMode = "shareMode"
     static let receiveFolder = "receiveFolder"
 }
 

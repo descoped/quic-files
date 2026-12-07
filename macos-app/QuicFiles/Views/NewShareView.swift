@@ -86,7 +86,7 @@ enum ShareMode: String, CaseIterable {
 private struct ShareOptionsForm: View {
     @Environment(ShareStore.self) private var store
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(AppSettings.shareMode) private var mode = ShareMode.link.rawValue
+    @State private var mode = ShareMode.link.rawValue // every new share starts as a link
     /// The contact it goes to; empty for a transfer key.
     @State private var recipient = ""
     let item: URL
