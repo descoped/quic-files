@@ -278,16 +278,16 @@ fn send_page() -> SendPage {
     let mut first: Option<gtk::CheckButton> = None;
     for (kind, subtitle) in [
         (
-            SendKind::Direct,
-            "To QuicFiles on this network, with nobody in between",
-        ),
-        (
             SendKind::Link,
             "For anyone with a browser, through Cloudflare",
         ),
         (
             SendKind::Network,
             "For a device on this network with only curl",
+        ),
+        (
+            SendKind::Direct,
+            "To QuicFiles on this network, with nobody in between",
         ),
     ] {
         let check = gtk::CheckButton::builder()

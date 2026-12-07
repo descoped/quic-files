@@ -56,7 +56,7 @@ pub fn waiting(label: &str) -> gtk::Box {
     row
 }
 
-/// An icon in a state colour (`success`, `warning`, `error`, `dim-label`) and a line beside it.
+/// An icon in a state colour (`success`, `accent`, `warning`, `error`, `dim-label`) and a line beside it.
 pub fn hint(icon: &str, class: &str, label: &str) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let image = gtk::Image::from_icon_name(icon);
@@ -72,10 +72,11 @@ pub fn hint(icon: &str, class: &str, label: &str) -> gtk::Box {
 
 /// The icon and its colour for a way of sharing: green when nothing passes through a server.
 pub fn privacy_icon(private: bool) -> (&'static str, &'static str) {
+    // A link is end-to-end encrypted too: what Cloudflare sees is information, not a warning
     if private {
         ("channel-secure-symbolic", "success")
     } else {
-        ("channel-insecure-symbolic", "warning")
+        ("dialog-information-symbolic", "accent")
     }
 }
 

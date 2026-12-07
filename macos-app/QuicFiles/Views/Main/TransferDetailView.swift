@@ -198,7 +198,7 @@ private struct TransferKeyBox: View {
                         Text("Only Macs and PCs on this network can connect (home, office or company VPN): QuicFiles "
                             + "opens no port in the router. For someone elsewhere, share a sealed link.")
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "info.circle.fill").foregroundStyle(.blue)
                     }
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)

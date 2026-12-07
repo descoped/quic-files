@@ -74,12 +74,12 @@ enum FilePicker {
     }
 }
 
-/// How a new share goes: straight to another QuicFiles on this network, as a link anyone with a browser can
-/// open, or over HTTPS on this network to a device with only curl (a router, a NAS).
+/// How a new share goes: as a link anyone with a browser can open, over HTTPS on this network to a device with
+/// only curl (a router, a NAS), or straight to another QuicFiles on this network.
 enum ShareMode: String, CaseIterable {
-    case direct
     case link
     case network
+    case direct
 }
 
 /// The options of a new share, remembered between shares.
@@ -184,13 +184,13 @@ private struct ShareOptionsForm: View {
         }
     }
 
-    /// The choice between the two ways, each with what it means for privacy.
+    /// The choice between the three ways, each with what it means for privacy.
     @ViewBuilder
     private var modePicker: some View {
         Picker("How", selection: $mode) {
-            Label("Directly to QuicFiles", systemImage: "lock.fill").tag(ShareMode.direct.rawValue)
             Label("As a Download Link", systemImage: "link").tag(ShareMode.link.rawValue)
             Label("With curl", systemImage: "terminal").tag(ShareMode.network.rawValue)
+            Label("Directly to QuicFiles", systemImage: "lock.fill").tag(ShareMode.direct.rawValue)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
@@ -218,7 +218,7 @@ private struct ShareOptionsForm: View {
                 Text("End-to-end encrypted: Cloudflare carries the file but cannot read it. It does see your IP "
                     + "address and the recipient's. Anyone with the whole link can open it in a browser.")
             } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Image(systemName: "info.circle.fill").foregroundStyle(.blue)
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
