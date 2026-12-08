@@ -155,7 +155,7 @@ jobs:
         shell: bash
     env:
       # Velopack's packer: the same version as the velopack crate in crates/quicfiles-app/Cargo.toml.
-      VPK_VERSION: 1.2.161
+      VPK_VERSION: 1.3.39-g8d2844f
       # Cloudflare's own cloudflared for Windows, carried beside the service so that links work with nothing
       # else installed: a pinned version, and the SHA-256 Cloudflare publishes with it.
       CLOUDFLARED_VERSION: 2026.12.0

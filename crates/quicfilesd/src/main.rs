@@ -454,21 +454,12 @@ async fn log_events(mut rx: broadcast::Receiver<Event>) {
         };
         let line = match &event {
             Event::ShareStarted { share } => format!(
-                "{} started: {} ({}), {} download(s), access: {}{}",
+                "{} started: {} ({}), {} download(s), access: {}",
                 share.id,
                 share.name,
                 human_size(share.len),
                 share.max_downloads,
-                if share.allow.is_empty() {
-                    "link".to_owned()
-                } else {
-                    share.allow.join(", ")
-                },
-                if share.passphrase {
-                    " + passphrase"
-                } else {
-                    ""
-                }
+                share_access_summary(share.allow.len(), share.passphrase)
             ),
             Event::DownloadStarted {
                 id,
@@ -545,6 +536,19 @@ async fn log_events(mut rx: broadcast::Receiver<Event>) {
     }
 }
 
+/// Describes how a share is restricted for the log, without logging recipient email addresses or secrets.
+fn share_access_summary(allowed_count: usize, protected: bool) -> String {
+    let mut summary = match allowed_count {
+        0 => "link".to_owned(),
+        1 => "1 allowed email".to_owned(),
+        n => format!("{n} allowed emails"),
+    };
+    if protected {
+        summary.push_str(" + passphrase");
+    }
+    summary
+}
+
 fn log(msg: impl std::fmt::Display) {
     eprintln!(
         "{} {msg}",
@@ -582,5 +586,21 @@ async fn stop_signal() {
         _ = term.recv() => {}
         _ = int.recv() => {}
         _ = hup.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_access_log_omits_emails_and_secrets() {
+        assert_eq!(share_access_summary(0, false), "link");
+        assert_eq!(share_access_summary(0, true), "link + passphrase");
+        assert_eq!(share_access_summary(1, false), "1 allowed email");
+        assert_eq!(
+            share_access_summary(2, true),
+            "2 allowed emails + passphrase"
+        );
     }
 }
