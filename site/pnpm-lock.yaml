@@ -186,7 +186,7 @@ importers:
   .:
     dependencies:
       '@krantho/config':
-        specifier: ^1.1.4
+        specifier: ^1.1.5
         version: 1.1.5
       '@krantho/schema':
         specifier: ^1.1.5

@@ -12,7 +12,7 @@
     "check-links": "node scripts/check-links.mjs"
   },
   "dependencies": {
-    "@krantho/config": "^1.1.4",
+    "@krantho/config": "^1.1.5",
     "@krantho/schema": "^1.1.5",
     "@krantho/seo": "^1.1.5",
     "@krantho/static": "^1.1.5",

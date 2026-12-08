@@ -59,7 +59,7 @@
       ]
     },
     {
-      "description": "The .deb packages target Ubuntu 24.04+ and Debian 13+ (oldest supported baseline), so docker/deb.Dockerfile and the .deb jobs in release.yml stay on Ubuntu 24.04",
+      "description": "Keep Ubuntu pinned at 24.04 across docker/deb.Dockerfile and all Ubuntu runners in release.yml to match the oldest supported .deb baseline (Ubuntu 24.04+ and Debian 13+)",
       "matchFileNames": ["docker/deb.Dockerfile", ".github/workflows/release.yml"],
       "matchPackageNames": ["ubuntu"],
       "enabled": false
