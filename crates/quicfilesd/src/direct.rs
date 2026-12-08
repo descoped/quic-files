@@ -248,6 +248,7 @@ impl Direct {
         if new.port < 1024 {
             bail!("the port must be 1024 or above");
         }
+        util::validate_local_path(&new.receive_dir)?;
         if !new.receive_dir.is_dir() {
             bail!("{} is not a folder", new.receive_dir.display());
         }
@@ -488,6 +489,7 @@ impl Direct {
     /// or if the contact cannot be reached, it waits, in the background, for the recipient to come with the
     /// transfer key.
     pub async fn send(self: &Arc<Self>, req: SendDirect) -> Result<TransferInfo> {
+        util::validate_local_path(&req.path)?;
         let to = req.to.as_deref().map(|id| self.contact(id)).transpose()?;
         let node = self.node().await?;
         // Only the contact it is sent to is let in without a code (`push` trusts it): anyone else who comes
@@ -561,6 +563,7 @@ impl Direct {
     /// Starts connecting to the sender in the transfer key; the transfer goes on in the background.
     pub async fn receive(self: &Arc<Self>, req: ReceiveDirect) -> Result<TransferInfo> {
         let transfer_key: TransferKey = req.transfer_key.parse()?;
+        util::validate_local_path(&req.dest)?;
         if !req.dest.is_dir() {
             bail!("{} is not a folder", req.dest.display());
         }
@@ -1196,5 +1199,37 @@ mod tests {
             ..direct.me_info()
         };
         assert_eq!(direct.set_me(renamed).await.unwrap().public, older);
+    }
+
+    #[tokio::test]
+    async fn relative_and_parent_dir_paths_are_rejected() {
+        let home = tempfile::tempdir().unwrap();
+        let (events, _) = broadcast::channel(16);
+        let direct = Direct::new(
+            home.path().to_owned(),
+            false,
+            events,
+            CancellationToken::new(),
+            TaskTracker::new(),
+        )
+        .unwrap();
+        let bad_paths = [
+            PathBuf::from("relative/folder"),
+            home.path().join(".."),
+            home.path().join("sub/../other"),
+        ];
+        for bad in &bad_paths {
+            let me = MeInfo {
+                receive_dir: bad.clone(),
+                ..direct.me_info()
+            };
+            assert!(direct.set_me(me).await.is_err(), "{}", bad.display());
+            let req = SendDirect {
+                path: bad.clone(),
+                include: Vec::new(),
+                to: None,
+            };
+            assert!(direct.send(req).await.is_err(), "{}", bad.display());
+        }
     }
 }

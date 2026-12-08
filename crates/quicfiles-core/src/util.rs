@@ -79,6 +79,21 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Checks that a local path sent to the daemon is absolute and has no `..` components, so nothing is
+/// resolved against the daemon's working directory or climbs out of the path the caller meant.
+pub fn validate_local_path(path: &std::path::Path) -> Result<()> {
+    if !path.is_absolute() {
+        anyhow::bail!("the path must be absolute: {}", path.display());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        anyhow::bail!("the path must not contain '..': {}", path.display());
+    }
+    Ok(())
+}
+
 /// An address the whole internet can route to: not private, not link-local, not loopback.
 pub fn is_public(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -119,5 +134,14 @@ mod tests {
         assert_eq!(human_size(512), "512 bytes");
         assert_eq!(human_size(3_000_000), "3.0 MB");
         assert_eq!(human_size(1_500_000_000), "1.5 GB");
+    }
+
+    #[test]
+    fn local_path_must_be_absolute_without_parent_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        assert!(validate_local_path(&file).is_ok());
+        assert!(validate_local_path(std::path::Path::new("relative/report.pdf")).is_err());
+        assert!(validate_local_path(&dir.path().join("../other.pdf")).is_err());
     }
 }

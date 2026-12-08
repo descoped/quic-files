@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn the_description_opens_with_the_key_only() {
-        let seal = Seal::from_key([9; 32]);
+        let seal = Seal::new().unwrap();
         let meta = Meta {
             name: "Trip photos.zip".into(),
             size: 5,

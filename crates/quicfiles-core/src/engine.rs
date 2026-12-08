@@ -22,7 +22,7 @@ use crate::{
     server::{self, Sealed, Share},
     source::{self, Source},
     tunnel,
-    util::{now_secs, random_hex},
+    util::{now_secs, random_hex, validate_local_path},
 };
 
 /// The longest a link may live.
@@ -119,9 +119,7 @@ impl RunningShare {
 pub const MAX_DOWNLOADS: u32 = 1000;
 
 pub fn validate(req: &CreateShare) -> Result<()> {
-    if !req.path.is_absolute() {
-        bail!("the path must be absolute: {}", req.path.display());
-    }
+    validate_local_path(&req.path)?;
     if req.max_downloads == 0 || req.max_downloads > MAX_DOWNLOADS {
         bail!("the download limit must be between 1 and {MAX_DOWNLOADS}");
     }
