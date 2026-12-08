@@ -79,7 +79,7 @@ impl Seal {
         getrandom::fill(&mut nonce).map_err(|e| anyhow!("no system randomness: {e}"))?;
         let sealed = self
             .cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg, aad })
+            .encrypt(&Nonce::from(nonce), Payload { msg, aad })
             .map_err(|_| anyhow!("cannot seal"))?;
         let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
         out.extend_from_slice(&nonce);
@@ -91,8 +91,9 @@ impl Seal {
     #[cfg(test)]
     fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
         let (nonce, msg) = sealed.split_at(NONCE_LEN);
+        let nonce = Nonce::try_from(nonce).map_err(|_| anyhow!("bad nonce length"))?;
         self.cipher
-            .decrypt(Nonce::from_slice(nonce), Payload { msg, aad })
+            .decrypt(&nonce, Payload { msg, aad })
             .map_err(|_| anyhow!("does not open"))
     }
 }

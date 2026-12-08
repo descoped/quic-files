@@ -57,6 +57,12 @@
       "prBodyNotes": [
         "Keep `VPK_VERSION` in `.github/workflows/release.yml` aligned with `velopack` in `crates/quicfiles-app/Cargo.toml`, regenerate `packaging/flatpak/cargo-sources.json`, and verify with a Windows dry run of `release.yml`."
       ]
+    },
+    {
+      "description": "Keep Ubuntu pinned at 24.04 across docker/deb.Dockerfile and all Ubuntu runners in release.yml to match the oldest supported .deb baseline (Ubuntu 24.04+ and Debian 13+)",
+      "matchFileNames": ["docker/deb.Dockerfile", ".github/workflows/release.yml"],
+      "matchPackageNames": ["ubuntu"],
+      "enabled": false
     }
   ]
 }
