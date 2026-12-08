@@ -1,0 +1,62 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Manual: Renovate lists what could be updated on the Dependency Dashboard issue and opens no branch and no pull request until a box is ticked there. Nothing is merged automatically.",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "dependencyDashboardApproval": true,
+  "semanticCommits": "disabled",
+  "labels": ["dependencies"],
+  "prHourlyLimit": 0,
+  "vulnerabilityAlerts": {
+    "description": "A fix for a GitHub security alert waits for a tick on the dashboard like every other update; without this line Renovate opens such a pull request at once, whatever the setting above says",
+    "dependencyDashboardApproval": true,
+    "labels": ["dependencies", "security"]
+  },
+  "packageRules": [
+    {
+      "description": "The site's pnpm installs nothing published less than a day ago (minimumReleaseAge in site/pnpm-workspace.yaml), so a PR opened sooner fails the Pages build: change both together. krantho is excluded there and here: its releases are used the day they come out. A list of only negated patterns matches every other package; Renovate refuses * next to other patterns",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["!@krantho/**"],
+      "minimumReleaseAge": "1 day"
+    },
+    {
+      "description": "Site updates in a pull request of their own, so they trigger only pages.yml and not the Rust CodeQL scan or claude.yml",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "site non-major dependencies",
+      "groupSlug": "site-minor-patch"
+    },
+    {
+      "description": "One pull request for minor and patch updates of dependencies at 1.0 or later (outside site/ and velopack)",
+      "matchManagers": ["cargo", "github-actions", "dockerfile"],
+      "matchPackageNames": ["!velopack"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^v?0\\./",
+      "groupName": "all non-major dependencies",
+      "groupSlug": "all-minor-patch"
+    },
+    {
+      "description": "Below 1.0 only patch updates join that pull request. Cargo treats 0.x to 0.y as a breaking change, so each of those gets a pull request of its own, as a major update does",
+      "matchManagers": ["cargo", "github-actions", "dockerfile"],
+      "matchPackageNames": ["!velopack"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": "/^v?0\\./",
+      "groupName": "all non-major dependencies",
+      "groupSlug": "all-minor-patch"
+    },
+    {
+      "description": "The Flatpak build runs offline from packaging/flatpak/cargo-sources.json, which must stay in sync with Cargo.lock",
+      "matchManagers": ["cargo"],
+      "prBodyNotes": [
+        "Before merging: run `just check`, and regenerate `packaging/flatpak/cargo-sources.json` with `python3 packaging/flatpak/cargo-sources.py Cargo.lock packaging/flatpak/cargo-sources.json`."
+      ]
+    },
+    {
+      "description": "velopack is paired with VPK_VERSION in .github/workflows/release.yml and only built on Windows, so every update gets a pull request of its own",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["velopack"],
+      "prBodyNotes": [
+        "Keep `VPK_VERSION` in `.github/workflows/release.yml` aligned with `velopack` in `crates/quicfiles-app/Cargo.toml`, regenerate `packaging/flatpak/cargo-sources.json`, and verify with a Windows dry run of `release.yml`."
+      ]
+    }
+  ]
+}
