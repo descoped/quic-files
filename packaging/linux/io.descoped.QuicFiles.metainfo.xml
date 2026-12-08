@@ -57,6 +57,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.3.3" date="2026-12-08">
+      <description>
+        <p>Maintenance release updating core libraries.</p>
+        <ul>
+          <li>Linux Secret Service keystore now runs in pure Rust without OpenSSL or libdbus C dependencies</li>
+          <li>Updated encryption, file walking, and system libraries</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.2" date="2026-12-08">
       <description>
         <p>Security and privacy hardening.</p>
