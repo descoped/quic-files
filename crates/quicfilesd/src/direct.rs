@@ -1213,6 +1213,13 @@ mod tests {
             TaskTracker::new(),
         )
         .unwrap();
+        let sender = quicfiles_secure::SecretKey::generate();
+        let transfer_key = TransferKey {
+            sender: sender.public(),
+            addrs: vec!["198.51.100.1:47123".parse().unwrap()],
+            token: sender.to_bytes()[..16].try_into().unwrap(),
+        }
+        .to_string();
         let bad_paths = [
             PathBuf::from("relative/folder"),
             home.path().join(".."),
@@ -1230,6 +1237,16 @@ mod tests {
                 to: None,
             };
             assert!(direct.send(req).await.is_err(), "{}", bad.display());
+            let recv = ReceiveDirect {
+                transfer_key: transfer_key.clone(),
+                dest: bad.clone(),
+            };
+            let err = direct.receive(recv).await.unwrap_err().to_string();
+            assert!(
+                err.contains("absolute") || err.contains("'..'"),
+                "unexpected error for {}: {err}",
+                bad.display()
+            );
         }
     }
 }
