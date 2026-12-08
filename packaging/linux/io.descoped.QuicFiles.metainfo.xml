@@ -57,6 +57,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.3.2" date="2026-12-08">
+      <description>
+        <p>Security and privacy hardening.</p>
+        <ul>
+          <li>Allowed email addresses for a link are no longer written to the local service log</li>
+          <li>Stricter checks on local paths accepted by the sharing service</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-07">
       <description>
         <p>The first version for Linux.</p>
