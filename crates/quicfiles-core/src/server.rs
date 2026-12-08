@@ -1009,9 +1009,10 @@ mod tests {
             aead::{Aead, KeyInit, Payload},
         };
         let (nonce, msg) = sealed.split_at(sealed::NONCE_LEN);
+        let nonce = Nonce::try_from(nonce).expect("12-byte nonce");
         Aes256Gcm::new_from_slice(key)
             .unwrap()
-            .decrypt(Nonce::from_slice(nonce), Payload { msg, aad })
+            .decrypt(&nonce, Payload { msg, aad })
             .expect("opens with the link's key")
     }
 

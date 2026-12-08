@@ -126,7 +126,7 @@ fn chosen_bytes(dir: &Path, chosen: &Chosen) -> Result<u64> {
 fn walk<'a>(
     dir: &'a Path,
     chosen: &'a Chosen,
-) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> + 'a {
+) -> impl Iterator<Item = std::result::Result<walkdir::DirEntry, walkdir::Error>> + 'a {
     WalkDir::new(dir)
         .sort_by_file_name()
         .into_iter()
@@ -175,7 +175,8 @@ fn zip_folder(dir: &Path, top: &str, chosen: &Chosen, out: &File) -> Result<usiz
             // (On Windows a link needs privilege or Developer Mode, and this is not checked.)
             #[cfg(unix)]
             {
-                use std::os::unix::fs::MetadataExt;
+                use std::os::unix::fs::MetadataExt as _;
+                use walkdir::os::unix::MetadataExt as _;
                 let opened = file.metadata()?;
                 if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
                     anyhow::bail!(

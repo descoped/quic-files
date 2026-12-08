@@ -12,7 +12,8 @@ fs4.workspace = true
 getrandom.workspace = true
 # Without the default "portmapper": QuicFiles never asks the router to open a port.
 iroh = { version = "1.6.0", default-features = false, features = ["fast-apple-datapath", "tls-ring"] }
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+# Default `v1` feature uses macOS Keychain, Windows Credential Manager, and Linux Secret Service (pure-Rust zbus + crypto-rust).
+keyring = "4"
 quicfiles-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

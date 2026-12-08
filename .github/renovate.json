@@ -57,6 +57,12 @@
       "prBodyNotes": [
         "Keep `VPK_VERSION` in `.github/workflows/release.yml` aligned with `velopack` in `crates/quicfiles-app/Cargo.toml`, regenerate `packaging/flatpak/cargo-sources.json`, and verify with a Windows dry run of `release.yml`."
       ]
+    },
+    {
+      "description": "The .deb packages target Ubuntu 24.04+ and Debian 13+ (oldest supported baseline), so docker/deb.Dockerfile and the .deb jobs in release.yml stay on Ubuntu 24.04",
+      "matchFileNames": ["docker/deb.Dockerfile", ".github/workflows/release.yml"],
+      "matchPackageNames": ["ubuntu"],
+      "enabled": false
     }
   ]
 }
