@@ -25,9 +25,22 @@ struct QuicFilesApp: App {
             MenuView()
                 .environment(delegate.store)
         } label: {
-            Image(systemName: delegate.store.isTransferring ? "paperplane.fill" : "paperplane")
-                .accessibilityLabel("QuicFiles")
+            MenuBarLabel(store: delegate.store)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// The icon in the menu bar; registers the main window opener as soon as the app launches.
+private struct MenuBarLabel: View {
+    let store: ShareStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: store.isTransferring ? "paperplane.fill" : "paperplane")
+            .accessibilityLabel("QuicFiles")
+            .onAppear {
+                AppDelegate.registerOpenMainWindow { openWindow(id: MainWindowID.value) }
+            }
     }
 }

@@ -58,8 +58,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeWindows()
     }
 
+    /// Closing the last window leaves the app in the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !isTesting, !hasOpenAppWindow {
+        if !isTesting, !hasOpenAppWindow() {
             Self.activateForWindow()
             Self.openMainWindow?()
         }
@@ -119,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return stopServiceAndTerminate(sender)
         default:
             let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
-            if !hasOpenAppWindow, !showMenuBarIcon {
+            if !hasOpenAppWindow(), !showMenuBarIcon {
                 Self.activateForWindow()
                 Self.openMainWindow?()
             }
@@ -151,33 +156,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
             return
         }
-        // Defer one turn so the closing window is no longer marked visible when `hasOpenAppWindow` checks it.
-        Task { @MainActor [weak self] in
-            self?.syncActivationPolicy()
-        }
+        syncActivationPolicy(closing: window)
     }
 
     @objc private func windowDidActivate(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
             return
         }
-        syncActivationPolicy()
+        syncActivationPolicy(closing: nil)
     }
 
-    private var hasOpenAppWindow: Bool {
-        NSApp.windows.contains { Self.isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+    private func hasOpenAppWindow(closing: NSWindow? = nil) -> Bool {
+        NSApp.windows.contains { window in
+            window !== closing && Self.isAppWindow(window) && (window.isVisible || window.isMiniaturized)
+        }
     }
 
     private static func isAppWindow(_ window: NSWindow) -> Bool {
         !(window is NSPanel) && window.level == .normal && window.styleMask.contains(.titled)
     }
 
-    private func syncActivationPolicy() {
+    private func syncActivationPolicy(closing: NSWindow?) {
         guard !isTesting, !isTerminating else {
             return
         }
         let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
-        switch WindowLifecycle.state(hasOpenWindow: hasOpenAppWindow, showMenuBarIcon: showMenuBarIcon) {
+        switch WindowLifecycle.state(hasOpenWindow: hasOpenAppWindow(closing: closing), showMenuBarIcon: showMenuBarIcon) {
         case .regular:
             if NSApp.activationPolicy() != .regular {
                 NSApp.setActivationPolicy(.regular)
@@ -188,7 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.setActivationPolicy(.accessory)
             }
         case .terminate:
-            NSApp.terminate(nil)
+            // Defer termination past the current window-close callback so AppKit finishes closing first.
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
         }
     }
 
