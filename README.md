@@ -42,8 +42,10 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   (`Contents/Helpers`), so it needs nothing installed, and starts the daemon when none runs. A window with
   a sidebar (new share, shares running now, ended shares) and the chosen share beside it; File ▸ New
   Share… (⌘N); a Share menu (Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫); Settings (⌘,); a menu
-  bar icon; notifications when a download starts and finishes. Quitting while files are shared asks
-  whether to keep sharing: shares run on in the daemon, and the app shows them again when it opens.
+  bar icon; notifications when a download starts and finishes. Closing the window hides QuicFiles from the
+  Dock and Force Quit while keeping the menu bar icon (or quits if the menu bar icon is off). Quitting stops
+  the daemon when nothing is shared; while files are shared it asks whether to keep sharing, and Quit and Stop
+  Service (⌥⌘Q) stops both at once.
 - **QuicFiles for Windows** (`crates/quicfiles-app`, Rust and Slint) and **QuicFiles for Linux**
   (`crates/quicfiles-gnome`, Rust, GTK 4 and libadwaita: a GNOME app) are the same app for the other two
   systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the checksum,

@@ -30,8 +30,10 @@ The sidebar lists what you are sharing now and what has ended. Choose one to see
 for a phone, how far each download has come, and who opened it. You can stop a share at any time, or give a link one
 more download or more time.
 
-Closing the window does not stop your shares: they keep going in the background, and are there again when you open
-QuicFiles. Quitting while files are shared asks whether to keep sharing.
+Closing the window does not stop your shares: on a Mac, QuicFiles moves to the menu bar (leaving the Dock and Force
+Quit) while shares keep going in the background, and opens again from the menu bar icon or Applications. Quitting stops
+the sharing service when nothing is shared; while files are shared it asks whether to keep sharing, and **Quit and Stop
+Service** (⌥⌘Q) shuts down both the app and the service at once.
 
 ## Contacts
 

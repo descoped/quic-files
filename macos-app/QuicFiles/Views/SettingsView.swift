@@ -13,6 +13,7 @@ struct SettingsView: View {
         }
         .frame(width: 480)
         .scenePadding()
+        .onAppear { AppDelegate.activateForWindow() }
     }
 }
 
@@ -34,7 +35,11 @@ private struct GeneralSettings: View {
             Toggle("Show in the menu bar", isOn: $showMenuBarIcon)
             Toggle("Notify me when a download starts and finishes", isOn: $store.notificationsOn)
             Toggle("Ask before quitting while files are shared", isOn: $askOnQuit)
-            Text("Shares keep working after QuicFiles quits; the app shows them again when it opens.")
+            Text(
+                "Closing the window keeps QuicFiles in the menu bar, or quits it if the menu bar icon is off. "
+                    + "Quitting stops the sharing service when nothing is shared; active shares keep working unless "
+                    + "you choose Stop Sharing."
+            )
                 .font(.caption)
                 .foregroundStyle(.secondary)
             UpdateSettings()

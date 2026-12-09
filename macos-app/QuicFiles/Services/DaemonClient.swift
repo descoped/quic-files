@@ -193,7 +193,7 @@ nonisolated struct DaemonClient: Sendable {
     }
 
     func shutdown() async throws {
-        _ = try await send(request("POST", "/v1/shutdown"))
+        _ = try await send(request("POST", "/v1/shutdown", timeout: 3))
     }
 
     /// The daemon's events until the connection ends. Each event is one `data:` line of JSON.

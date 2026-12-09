@@ -119,8 +119,8 @@ private struct SettingsMenu: View {
     var body: some View {
         Menu {
             Button("Open QuicFiles") {
+                AppDelegate.activateForWindow()
                 openWindow(id: MainWindowID.value)
-                NSApp.activate()
             }
             SettingsLink { Text("Settings…") }
             Divider()
@@ -129,6 +129,8 @@ private struct SettingsMenu: View {
             Divider()
             Button("Quit QuicFiles") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
+            Button("Quit and Stop Service") { store.quitAndStopSharing() }
+                .keyboardShortcut("q", modifiers: [.command, .option])
         } label: {
             Image(systemName: "gearshape")
         }
@@ -136,6 +138,9 @@ private struct SettingsMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Settings")
+        .onAppear {
+            AppDelegate.registerOpenMainWindow { openWindow(id: MainWindowID.value) }
+        }
     }
 }
 

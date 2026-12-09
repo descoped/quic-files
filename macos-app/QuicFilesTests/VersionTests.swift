@@ -94,4 +94,41 @@ struct VersionTests {
         DaemonLauncher.adoptOldHome(new)
         #expect(FileManager.default.fileExists(atPath: old.path))
     }
+
+    @Test("Closing the last window hides to the menu bar when shown, or quits when hidden")
+    func windowLifecycle() {
+        #expect(WindowLifecycle.state(hasOpenWindow: true, showMenuBarIcon: true) == .regular)
+        #expect(WindowLifecycle.state(hasOpenWindow: true, showMenuBarIcon: false) == .regular)
+        #expect(WindowLifecycle.state(hasOpenWindow: false, showMenuBarIcon: true) == .accessory)
+        #expect(WindowLifecycle.state(hasOpenWindow: false, showMenuBarIcon: false) == .terminate)
+    }
+
+    @Test("Quitting stops an idle service, keeps an unconnected one, asks when busy, and honours decided quits")
+    func quitAction() throws {
+        #expect(
+            QuitAction.decide(connected: true, question: nil, askOnQuit: true, quitDecided: false)
+                == .stopServiceAndQuit
+        )
+        #expect(
+            QuitAction.decide(connected: true, question: nil, askOnQuit: false, quitDecided: false)
+                == .stopServiceAndQuit
+        )
+        #expect(
+            QuitAction.decide(connected: false, question: nil, askOnQuit: true, quitDecided: false)
+                == .quitKeepingService
+        )
+        let expected = try #require(QuitQuestion(links: 1, transfers: 0, pairings: 0))
+        #expect(
+            QuitAction.decide(connected: true, question: expected, askOnQuit: true, quitDecided: false)
+                == .ask(expected)
+        )
+        #expect(
+            QuitAction.decide(connected: true, question: expected, askOnQuit: false, quitDecided: false)
+                == .quitKeepingService
+        )
+        #expect(
+            QuitAction.decide(connected: true, question: nil, askOnQuit: true, quitDecided: true)
+                == .quitKeepingService
+        )
+    }
 }
