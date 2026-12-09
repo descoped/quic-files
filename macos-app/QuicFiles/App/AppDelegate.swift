@@ -56,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         observeWindows()
+        // Sync activation policy once the initial Window scene has mounted (handles login-item and Sparkle relaunches).
+        Task { @MainActor [weak self] in
+            self?.syncActivationPolicy(closing: nil)
+        }
     }
 
     /// Closing the last window leaves the app in the menu bar.

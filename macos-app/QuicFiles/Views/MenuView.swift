@@ -21,9 +21,6 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 400)
-        .onAppear {
-            AppDelegate.registerOpenMainWindow { openWindow(id: MainWindowID.value) }
-        }
     }
 
     private var header: some View {
@@ -49,7 +46,7 @@ struct MenuView: View {
             }
             Spacer()
             if !store.shares.isEmpty {
-                Button("Stop All") { store.stopAll() }
+                Button("Stop All Links") { store.stopAll() }
                     .controlSize(.small)
                     .help("Stop every running link")
             }
@@ -123,11 +120,18 @@ struct MenuView: View {
             }
             .help("Settings")
             .accessibilityLabel("Settings")
-            Button("Quit", systemImage: "power") {
+            Menu {
+                Button("Quit QuicFiles") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q")
+                Button("Quit and Stop Service") { store.quitAndStopSharing() }
+                    .keyboardShortcut("q", modifiers: [.command, .option])
+            } label: {
+                Label("Quit", systemImage: "power")
+            } primaryAction: {
                 NSApp.terminate(nil)
             }
-            .keyboardShortcut("q")
-            .help("Quit QuicFiles")
+            .fixedSize()
+            .help("Quit QuicFiles (click the arrow for Quit and Stop Service)")
         }
     }
 
