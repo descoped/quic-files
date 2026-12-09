@@ -149,4 +149,11 @@ struct VersionTests {
                 == "2 links active · 1 transfer active · 1 invite waiting"
         )
     }
+
+    @Test("Only one instance of QuicFiles is allowed to run at a time")
+    func singleInstance() {
+        #expect(SingleInstance.shouldContinue(currentPID: 100, runningPIDs: []))
+        #expect(SingleInstance.shouldContinue(currentPID: 100, runningPIDs: [100]))
+        #expect(!SingleInstance.shouldContinue(currentPID: 200, runningPIDs: [100, 200]))
+    }
 }

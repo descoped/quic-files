@@ -25,10 +25,13 @@ struct MenuView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: hasActivity ? "paperplane.fill" : "paperplane")
-                .font(.title2)
+            Image(nsImage: MenuBarIcon.image(active: hasActivity))
+                .renderingMode(.template)
+                .interpolation(.high)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 26, height: 22)
                 .foregroundStyle(hasActivity ? Color.accentColor : .secondary)
-                .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("QuicFiles")
