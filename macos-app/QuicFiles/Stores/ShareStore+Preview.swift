@@ -6,6 +6,7 @@ extension ShareStore {
     static func preview() -> ShareStore {
         let store = ShareStore(persistHistory: false)
         store.notificationsOn = false
+        store.direct.client = { throw DaemonError.message("Preview") }
         store.markReadyForPreview()
         let now = UInt64(Date().timeIntervalSince1970)
         let trip = ShareInfo(

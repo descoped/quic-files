@@ -131,4 +131,29 @@ struct VersionTests {
                 == .quitKeepingService
         )
     }
+
+    @Test("The menu bar panel summarises active links, transfers and invites")
+    func menuSummary() {
+        #expect(
+            MenuSummary.line(connection: .connecting, links: 0, transfers: 0, pairings: 0)
+                == "Starting the sharing service…"
+        )
+        #expect(
+            MenuSummary.line(connection: .failed("down"), links: 0, transfers: 0, pairings: 0)
+                == "Sharing service unavailable"
+        )
+        #expect(MenuSummary.line(connection: .ready, links: 0, transfers: 0, pairings: 0) == "Ready to share")
+        #expect(MenuSummary.line(connection: .ready, links: 1, transfers: 0, pairings: 0) == "1 link active")
+        #expect(
+            MenuSummary.line(connection: .ready, links: 2, transfers: 1, pairings: 1)
+                == "2 links active · 1 transfer active · 1 invite waiting"
+        )
+    }
+
+    @Test("Only one instance of QuicFiles is allowed to run at a time")
+    func singleInstance() {
+        #expect(SingleInstance.shouldContinue(currentPID: 100, runningPIDs: []))
+        #expect(SingleInstance.shouldContinue(currentPID: 100, runningPIDs: [100]))
+        #expect(!SingleInstance.shouldContinue(currentPID: 200, runningPIDs: [100, 200]))
+    }
 }

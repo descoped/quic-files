@@ -128,7 +128,29 @@ struct RenderTests {
         )
         try await render(MainWindow(), store: contacts, size: NSSize(width: 900, height: 700),
                          to: "\(dir)/contacts-invite.png", appearance: .aqua)
+    }
 
+    @Test(.enabled(if: dir != nil))
+    func drawsSettings() async throws {
+        let dir = try #require(Self.dir)
+        let store = ShareStore.preview()
+        store.direct.reconcile(
+            contacts: [],
+            pairings: [],
+            me: MeInfo(
+                name: "Alex's MacBook", port: 41000, public: nil,
+                receiveDir: "/Users/me/Downloads", reachableFromInternet: false
+            )
+        )
+        let updates = UpdateStore.forThisApp(isTesting: true)
+        for tab in SettingsTab.allCases {
+            try await render(
+                SettingsView(tab: tab).environment(updates),
+                store: store,
+                to: "\(dir)/settings-\(tab.rawValue).png",
+                appearance: .darkAqua
+            )
+        }
     }
 
     private func render(

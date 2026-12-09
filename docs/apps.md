@@ -42,8 +42,8 @@ Pair once with someone you send to often, and after that files go between you wi
 
 ## Always at hand on a Mac
 
-- **The menu bar.** Drop a file on the QuicFiles icon, copy a link, and see each download as it happens. You can hide
-  the icon in Settings.
+- **The menu bar.** Drop a file on the QuicFiles icon, copy a link, see active downloads, direct transfers and waiting
+  invites, or open Settings and Quit directly from the panel. You can hide the icon in Settings.
 - **The Finder.** Right-click a file and choose **Share with Link**, or drop it on the app's icon.
 - **Notifications** tell you when a download starts and finishes.
 - **Shortcuts:** New Share ⌘N, Receive with a Transfer Key ⌥⌘N, Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫.

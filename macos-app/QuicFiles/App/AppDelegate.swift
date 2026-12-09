@@ -5,6 +5,8 @@ import OSLog
 /// icon, `open -a "QuicFiles" <file>`), and asks before quitting while files are shared.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let log = Logger(subsystem: "io.descoped.quicfiles.app", category: "finder")
+    /// Posted when a second copy of QuicFiles launches so the running instance reopens its window instead.
+    private static let reopenNotification = Notification.Name("io.descoped.quicfiles.app.reopen")
 
     let store: ShareStore = {
         if !AppDelegate.isTesting {
@@ -52,16 +54,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !isTesting else {
             return
         }
+        guard enforceSingleInstance() else {
+            return
+        }
         store.start()
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         observeWindows()
+        observeReopenRequests()
+        // Sync activation policy once the initial Window scene has mounted (handles login-item and Sparkle relaunches).
+        Task { @MainActor [weak self] in
+            self?.syncActivationPolicy(closing: nil)
+        }
+    }
+
+    /// Ensures only one QuicFiles instance runs at a time, even across different bundle paths.
+    private func enforceSingleInstance() -> Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier else {
+            return true
+        }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        let otherPIDs = running.filter { !$0.isTerminated }.map(\.processIdentifier)
+        guard SingleInstance.shouldContinue(currentPID: myPID, runningPIDs: otherPIDs) else {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.reopenNotification, object: bundleID, userInfo: nil, deliverImmediately: true
+            )
+            running.first { $0.processIdentifier != myPID && !$0.isTerminated }?.activate()
+            Self.quitDecided = true
+            isTerminating = true
+            NSApp.terminate(nil)
+            return false
+        }
+        return true
+    }
+
+    private func observeReopenRequests() {
+        guard let bundleID = Bundle.main.bundleIdentifier else {
+            return
+        }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(handleReopenRequest(_:)), name: Self.reopenNotification, object: bundleID
+        )
+    }
+
+    @objc private func handleReopenRequest(_ notification: Notification) {
+        reopenMainWindow()
+    }
+
+    private func reopenMainWindow() {
+        Self.activateForWindow()
+        if !hasOpenAppWindow() {
+            Self.openMainWindow?()
+        }
+    }
+
+    /// Closing the last window leaves the app in the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !isTesting, !hasOpenAppWindow {
-            Self.activateForWindow()
-            Self.openMainWindow?()
+        if !isTesting {
+            reopenMainWindow()
         }
         return true
     }
@@ -119,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return stopServiceAndTerminate(sender)
         default:
             let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
-            if !hasOpenAppWindow, !showMenuBarIcon {
+            if !hasOpenAppWindow(), !showMenuBarIcon {
                 Self.activateForWindow()
                 Self.openMainWindow?()
             }
@@ -151,33 +206,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
             return
         }
-        // Defer one turn so the closing window is no longer marked visible when `hasOpenAppWindow` checks it.
-        Task { @MainActor [weak self] in
-            self?.syncActivationPolicy()
-        }
+        syncActivationPolicy(closing: window)
     }
 
     @objc private func windowDidActivate(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
             return
         }
-        syncActivationPolicy()
+        syncActivationPolicy(closing: nil)
     }
 
-    private var hasOpenAppWindow: Bool {
-        NSApp.windows.contains { Self.isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+    private func hasOpenAppWindow(closing: NSWindow? = nil) -> Bool {
+        NSApp.windows.contains { window in
+            window !== closing && Self.isAppWindow(window) && (window.isVisible || window.isMiniaturized)
+        }
     }
 
     private static func isAppWindow(_ window: NSWindow) -> Bool {
         !(window is NSPanel) && window.level == .normal && window.styleMask.contains(.titled)
     }
 
-    private func syncActivationPolicy() {
+    private func syncActivationPolicy(closing: NSWindow?) {
         guard !isTesting, !isTerminating else {
             return
         }
         let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
-        switch WindowLifecycle.state(hasOpenWindow: hasOpenAppWindow, showMenuBarIcon: showMenuBarIcon) {
+        switch WindowLifecycle.state(hasOpenWindow: hasOpenAppWindow(closing: closing), showMenuBarIcon: showMenuBarIcon) {
         case .regular:
             if NSApp.activationPolicy() != .regular {
                 NSApp.setActivationPolicy(.regular)
@@ -188,7 +242,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.setActivationPolicy(.accessory)
             }
         case .terminate:
-            NSApp.terminate(nil)
+            // Defer termination past the current window-close callback so AppKit finishes closing first.
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
         }
     }
 
@@ -242,6 +299,13 @@ nonisolated enum OldSettings {
         merged[adoptedKey] = true
         defaults.setPersistentDomain(merged, forName: domain)
         defaults.removePersistentDomain(forName: oldDomain)
+    }
+}
+
+/// Whether this process should continue launching given the PIDs already running for the bundle.
+nonisolated enum SingleInstance {
+    static func shouldContinue(currentPID: pid_t, runningPIDs: [pid_t]) -> Bool {
+        !runningPIDs.contains { $0 != currentPID }
     }
 }
 

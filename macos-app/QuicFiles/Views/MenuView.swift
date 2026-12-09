@@ -1,28 +1,58 @@
 import SwiftUI
 
-/// The window under the menu bar icon.
+/// The panel under the menu bar icon: quick sharing, active links/transfers, and direct Open / Settings / Quit actions.
 struct MenuView: View {
     @Environment(ShareStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
     @State private var item: URL?
+
+    private var activeTransfers: [TransferInfo] { store.direct.active }
+    private var activePairings: [PairingInfo] { store.direct.pairings.filter { !$0.state.isFinished } }
+    private var hasActivity: Bool { !store.shares.isEmpty || !activeTransfers.isEmpty || !activePairings.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             connectionBanner
             NewShareView(item: $item) { _ in item = nil }
-            sharesList
-            endedList
+            activityList
+            Divider()
+            footer
         }
         .padding(14)
         .frame(width: 400)
     }
 
     private var header: some View {
-        HStack {
-            Text("QuicFiles")
-                .font(.title3.weight(.semibold))
+        HStack(spacing: 10) {
+            Image(nsImage: MenuBarIcon.image(active: hasActivity))
+                .renderingMode(.template)
+                .interpolation(.high)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 26, height: 22)
+                .foregroundStyle(hasActivity ? Color.accentColor : .secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("QuicFiles")
+                    .font(.headline)
+                Text(
+                    MenuSummary.line(
+                        connection: store.connection,
+                        links: store.shares.count,
+                        transfers: activeTransfers.count,
+                        pairings: activePairings.count
+                    )
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
             Spacer()
-            SettingsMenu()
+            if !store.shares.isEmpty {
+                Button("Stop All Links") { store.stopAll() }
+                    .controlSize(.small)
+                    .help("Stop every running link")
+            }
         }
     }
 
@@ -51,95 +81,207 @@ struct MenuView: View {
     }
 
     @ViewBuilder
-    private var sharesList: some View {
-        if !store.shares.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(store.shares.count == 1 ? "Shared now" : "Shared now (\(store.shares.count))")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(store.shares.reversed()) { share in
-                            ShareRow(share: share)
+    private var activityList: some View {
+        if hasActivity {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(activeTransfers.reversed()) { transfer in
+                        MenuTransferRow(transfer: transfer) {
+                            openMain(.transfer(transfer.id))
                         }
                     }
+                    ForEach(activePairings.reversed()) { pairing in
+                        MenuPairingRow(pairing: pairing) {
+                            openMain(.contacts)
+                        }
+                    }
+                    ForEach(store.shares.reversed()) { share in
+                        ShareRow(share: share)
+                    }
                 }
-                .frame(maxHeight: 420)
-                .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxHeight: 380)
+            .fixedSize(horizontal: false, vertical: true)
         } else if store.connection == .ready {
-            Text(
-                "Nothing is shared. A link works only for the file you pick, and stops working after the download, "
-                    + "the time you set, or when you stop it."
-            )
+            Text("Nothing active. Drop a file above or open QuicFiles.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    @ViewBuilder
-    private var endedList: some View {
-        if !store.ended.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Ended")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Clear") { store.clearEnded() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
-                ForEach(store.ended.prefix(5)) { share in
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(share.name)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(share.reason.sentence)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(share.at, format: .relative(presentation: .named))
-                            .foregroundStyle(.tertiary)
-                            .monospacedDigit()
-                    }
-                    .font(.caption)
-                }
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Button("Open QuicFiles") {
+                openMain(nil)
             }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut("o")
+            Spacer()
+            SettingsLink {
+                Image(systemName: "gearshape")
+            }
+            .help("Settings")
+            .accessibilityLabel("Settings")
+            Menu {
+                Button("Quit QuicFiles") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q")
+                Button("Quit and Stop Service") { store.quitAndStopSharing() }
+                    .keyboardShortcut("q", modifiers: [.command, .option])
+            } label: {
+                Label("Quit", systemImage: "power")
+            } primaryAction: {
+                NSApp.terminate(nil)
+            }
+            .fixedSize()
+            .help("Quit QuicFiles (click the arrow for Quit and Stop Service)")
+        }
+    }
+
+    private func openMain(_ selection: SidebarItem?) {
+        if let selection {
+            store.selection = selection
+        }
+        AppDelegate.activateForWindow()
+        openWindow(id: MainWindowID.value)
+    }
+}
+
+/// One active direct transfer in the menu bar panel.
+private struct MenuTransferRow: View {
+    @Environment(ShareStore.self) private var store
+    let transfer: TransferInfo
+    let open: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: transfer.direction == .send ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                    .foregroundStyle(tint)
+                Text(transfer.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("Open", action: open)
+                    .controlSize(.small)
+                Button(role: .destructive) {
+                    store.direct.cancel(transfer)
+                } label: {
+                    Label("Cancel", systemImage: "xmark.circle")
+                        .labelStyle(.iconOnly)
+                }
+                .controlSize(.small)
+                .help("Cancel this transfer")
+            }
+            if transfer.state == .transferring {
+                ProgressView(value: transfer.fraction)
+                    .controlSize(.small)
+            }
+            Text(statusLine)
+                .font(.caption)
+                .foregroundStyle(transfer.state.needsAnswer ? .orange : .secondary)
+                .monospacedDigit()
+                .lineLimit(2)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var tint: Color {
+        if transfer.state.needsAnswer {
+            return .orange
+        }
+        return transfer.state == .transferring ? .accentColor : .secondary
+    }
+
+    private var statusLine: String {
+        switch transfer.state {
+        case .waiting:
+            return transfer.direction == .send
+                ? "Waiting for \(transfer.peer)"
+                : "Connecting to \(transfer.peer)…"
+        case .confirmCode:
+            let code = transfer.code.map { " (\($0))" } ?? ""
+            return "Confirm the code with \(transfer.peer)\(code)"
+        case .showCode:
+            let code = transfer.code.map { ": \($0)" } ?? ""
+            return "Read the code to \(transfer.peer)\(code)"
+        case .offered:
+            return "\(transfer.peer.capitalizedFirst) wants to send \(Format.bytes(transfer.total))"
+        case .transferring:
+            let pct = Int(transfer.fraction * 100)
+            let speed = store.direct.speed[transfer.id].map { " · \(Format.bytes($0))/s" } ?? ""
+            let verb = transfer.direction == .send ? "Sending" : "Receiving"
+            return "\(verb) · \(pct)% · \(Format.bytes(transfer.done)) of \(Format.bytes(transfer.total))\(speed)"
+        case .done, .failed, .cancelled, .lost:
+            return transfer.message ?? ""
         }
     }
 }
 
-/// The window, settings and quitting, behind the gear.
-private struct SettingsMenu: View {
-    @Environment(ShareStore.self) private var store
-    @Environment(\.openWindow) private var openWindow
+/// One active pairing/invite in the menu bar panel.
+private struct MenuPairingRow: View {
+    let pairing: PairingInfo
+    let open: () -> Void
 
     var body: some View {
-        Menu {
-            Button("Open QuicFiles") {
-                AppDelegate.activateForWindow()
-                openWindow(id: MainWindowID.value)
+        HStack(spacing: 8) {
+            Image(systemName: "person.badge.plus")
+                .foregroundStyle(pairing.state == .confirmCode ? .orange : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pairing.peer ?? (pairing.role == .invite ? "Contact invite" : "Joining contact"))
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Text(statusLine)
+                    .font(.caption)
+                    .foregroundStyle(pairing.state == .confirmCode ? .orange : .secondary)
+                    .lineLimit(1)
             }
-            SettingsLink { Text("Settings…") }
-            Divider()
-            Button("Stop All Shares") { store.stopAll() }
-                .disabled(store.shares.isEmpty)
-            Divider()
-            Button("Quit QuicFiles") { NSApp.terminate(nil) }
-                .keyboardShortcut("q")
-            Button("Quit and Stop Service") { store.quitAndStopSharing() }
-                .keyboardShortcut("q", modifiers: [.command, .option])
-        } label: {
-            Image(systemName: "gearshape")
+            Spacer()
+            Button("Open", action: open)
+                .controlSize(.small)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Settings")
-        .onAppear {
-            AppDelegate.registerOpenMainWindow { openWindow(id: MainWindowID.value) }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var statusLine: String {
+        switch pairing.state {
+        case .waiting:
+            return pairing.role == .invite ? "Waiting for the other person" : "Connecting…"
+        case .confirmCode:
+            let code = pairing.code.map { " (\($0))" } ?? ""
+            return "Confirm the code\(code)"
+        case .showCode:
+            let code = pairing.code.map { ": \($0)" } ?? ""
+            return "Read the code\(code)"
+        case .done, .failed, .cancelled:
+            return pairing.message ?? ""
+        }
+    }
+}
+
+/// The one-line summary shown under the title in the menu bar panel.
+nonisolated enum MenuSummary {
+    static func line(connection: ShareStore.Connection, links: Int, transfers: Int, pairings: Int) -> String {
+        switch connection {
+        case .connecting:
+            return "Starting the sharing service…"
+        case .failed:
+            return "Sharing service unavailable"
+        case .ready:
+            var parts: [String] = []
+            if links > 0 {
+                parts.append(links == 1 ? "1 link active" : "\(links) links active")
+            }
+            if transfers > 0 {
+                parts.append(transfers == 1 ? "1 transfer active" : "\(transfers) transfers active")
+            }
+            if pairings > 0 {
+                parts.append(pairings == 1 ? "1 invite waiting" : "\(pairings) invites waiting")
+            }
+            return parts.isEmpty ? "Ready to share" : parts.joined(separator: " · ")
         }
     }
 }

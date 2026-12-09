@@ -2,17 +2,29 @@ import Network
 import ServiceManagement
 import SwiftUI
 
+enum SettingsTab: String, CaseIterable {
+    case general
+    case newShares
+    case direct
+    case service
+}
+
 /// QuicFiles ▸ Settings (⌘,).
 struct SettingsView: View {
+    @State private var tab: SettingsTab
+
+    init(tab: SettingsTab = .general) {
+        _tab = State(initialValue: tab)
+    }
+
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { GeneralSettings() }
-            Tab("New Shares", systemImage: "link") { NewShareSettings() }
-            Tab("Direct", systemImage: "lock.shield") { DirectSettings() }
-            Tab("Service", systemImage: "server.rack") { ServiceSettings() }
+        TabView(selection: $tab) {
+            Tab("General", systemImage: "gearshape", value: SettingsTab.general) { GeneralSettings() }
+            Tab("New Shares", systemImage: "link", value: SettingsTab.newShares) { NewShareSettings() }
+            Tab("Direct", systemImage: "lock.shield", value: SettingsTab.direct) { DirectSettings() }
+            Tab("Service", systemImage: "server.rack", value: SettingsTab.service) { ServiceSettings() }
         }
-        .frame(width: 480)
-        .scenePadding()
+        .frame(width: 520)
         .onAppear { AppDelegate.activateForWindow() }
     }
 }
@@ -27,23 +39,28 @@ private struct GeneralSettings: View {
     var body: some View {
         @Bindable var store = store
         Form {
-            Toggle("Open at login", isOn: $openAtLogin)
-                .onChange(of: openAtLogin) { _, on in setOpenAtLogin(on) }
-            if let loginError {
-                Text(loginError).foregroundStyle(.red)
+            Section {
+                Toggle("Open at login", isOn: $openAtLogin)
+                    .onChange(of: openAtLogin) { _, on in setOpenAtLogin(on) }
+                if let loginError {
+                    Text(loginError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                Toggle("Show in the menu bar", isOn: $showMenuBarIcon)
+                Toggle("Notify me when a download starts and finishes", isOn: $store.notificationsOn)
+                Toggle("Ask before quitting while files are shared", isOn: $askOnQuit)
+            } footer: {
+                Text(
+                    "Closing the window keeps QuicFiles in the menu bar, or quits it if the menu bar icon is off. "
+                        + "Quitting stops the sharing service when nothing is shared; active shares keep working unless "
+                        + "you choose Stop Sharing."
+                )
             }
-            Toggle("Show in the menu bar", isOn: $showMenuBarIcon)
-            Toggle("Notify me when a download starts and finishes", isOn: $store.notificationsOn)
-            Toggle("Ask before quitting while files are shared", isOn: $askOnQuit)
-            Text(
-                "Closing the window keeps QuicFiles in the menu bar, or quits it if the menu bar icon is off. "
-                    + "Quitting stops the sharing service when nothing is shared; active shares keep working unless "
-                    + "you choose Stop Sharing."
-            )
-                .font(.caption)
-                .foregroundStyle(.secondary)
             UpdateSettings()
         }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func setOpenAtLogin(_ on: Bool) {
@@ -67,14 +84,24 @@ private struct NewShareSettings: View {
 
     var body: some View {
         Form {
-            Picker("Link works for", selection: $expiry) {
-                ForEach(Expiry.allCases) { Text($0.label).tag($0.rawValue) }
+            Section {
+                Picker("Link works for", selection: $expiry) {
+                    ForEach(Expiry.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                LabeledContent("Downloads") {
+                    HStack(spacing: 8) {
+                        Text("\(maxDownloads)")
+                            .monospacedDigit()
+                        Stepper("", value: $maxDownloads, in: 1...100)
+                            .labelsHidden()
+                    }
+                }
+            } footer: {
+                Text("A new share starts with these, and remembers what you choose for the next one.")
             }
-            Stepper("Downloads: \(maxDownloads)", value: $maxDownloads, in: 1...100)
-            Text("A new share starts with these, and remembers what you choose for the next one.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -97,28 +124,34 @@ private struct DirectSettings: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("This Mac, as your contacts know it") {
                 TextField("Name", text: $name, prompt: Text("Alex's MacBook"))
                 LabeledContent("Files from contacts go to") {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(URL(fileURLWithPath: contactsFolder).lastPathComponent)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         Button("Choose…") { choose { contactsFolder = $0 } }
                     }
                 }
                 LabeledContent("Files from a transfer key go to") {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(URL(fileURLWithPath: receiveFolder).lastPathComponent)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         Button("Choose…") { choose { receiveFolder = $0 } }
                     }
                 }
-            } header: {
-                Text("This Mac, as your contacts know it")
             }
             Section {
                 TextField("UDP port", value: $port, format: .number.grouping(.never))
                 TextField("Your public IP address", text: $publicAddress, prompt: Text("Only with a forwarded port"))
                 if !publicOK {
-                    Text("This is not an IP address.").foregroundStyle(.red)
+                    Text("This is not an IP address.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
                 if let reachable = store.direct.me?.reachableFromInternet {
                     Label(
@@ -127,28 +160,33 @@ private struct DirectSettings: View {
                             : "Only Macs and PCs on this network can reach this Mac.",
                         systemImage: reachable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                     )
+                    .font(.callout)
                     .foregroundStyle(reachable ? .green : .orange)
                 }
+            } header: {
+                Text("Network")
             } footer: {
                 Text("Direct transfers have nobody in between and open no port in your router, so they work "
                     + "within this network (home, office or company VPN); anything from outside it is refused. "
                     + "Only if you forward this UDP port in the router yourself and enter your public IP address "
                     + "can machines elsewhere connect. The port stays the same, so contacts find you again.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                if let error {
-                    Text(error).foregroundStyle(.red).font(.callout)
-                } else if saved {
-                    Label("Saved", systemImage: "checkmark").foregroundStyle(.secondary)
+            Section {
+                HStack {
+                    if let error {
+                        Text(error).foregroundStyle(.red).font(.callout)
+                    } else if saved {
+                        Label("Saved", systemImage: "checkmark").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Save", action: save)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!valid || store.direct.me == nil)
                 }
-                Spacer()
-                Button("Save", action: save)
-                    .disabled(!valid || store.direct.me == nil)
             }
         }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
         .task {
             await store.direct.refreshMe()
             load()
@@ -198,32 +236,38 @@ private struct ServiceSettings: View {
 
     var body: some View {
         Form {
-            LabeledContent("Sharing service") {
-                switch store.connection {
-                case .ready: Text("Running\(store.serviceVersion.map { ", version \($0)" } ?? "")")
-                case .connecting: Text("Starting…")
-                case .failed(let message): Text(message).foregroundStyle(.red)
+            Section("Status") {
+                LabeledContent("Sharing service") {
+                    switch store.connection {
+                    case .ready: Text("Running\(store.serviceVersion.map { ", version \($0)" } ?? "")")
+                    case .connecting: Text("Starting…")
+                    case .failed(let message): Text(message).foregroundStyle(.red)
+                    }
                 }
+                LabeledContent("Shared now", value: "\(store.shares.count)")
+                    .monospacedDigit()
+                LabeledContent("History", value: "\(store.ended.count) ended share\(store.ended.count == 1 ? "" : "s")")
             }
-            LabeledContent("Shared now", value: "\(store.shares.count)")
-            LabeledContent("History", value: "\(store.ended.count) ended share\(store.ended.count == 1 ? "" : "s")")
-            HStack {
-                Button("Show the Service's Log") {
-                    NSWorkspace.shared.activateFileViewerSelecting([DaemonClient.logFile])
+            Section {
+                HStack {
+                    Button("Show the Service's Log") {
+                        NSWorkspace.shared.activateFileViewerSelecting([DaemonClient.logFile])
+                    }
+                    Button("Clear History") { store.clearEnded() }
+                        .disabled(store.ended.isEmpty)
+                    Spacer()
+                    Button("Stop All Shares", role: .destructive) { store.stopAll() }
+                        .disabled(store.shares.isEmpty)
                 }
-                Button("Clear History") { store.clearEnded() }
-                    .disabled(store.ended.isEmpty)
-                Spacer()
-                Button("Stop All Shares", role: .destructive) { store.stopAll() }
-                    .disabled(store.shares.isEmpty)
+            } footer: {
+                Text(
+                    "Links go through Cloudflare's free quick tunnels, and network links (for curl) stay on this "
+                        + "network: no account, no port opened on your router."
+                )
             }
-            Text(
-                "Links go through Cloudflare's free quick tunnels, and network links (for curl) stay on this "
-                    + "network: no account, no port opened on your router."
-            )
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -239,7 +283,7 @@ private struct UpdateSettings: View {
     @Environment(UpdateStore.self) private var updates
 
     var body: some View {
-        Section("Updates") {
+        Section {
             LabeledContent("This app", value: AppVersion.title)
             if updates.isAvailable {
                 @Bindable var updates = updates
@@ -256,14 +300,15 @@ private struct UpdateSettings: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+        } header: {
+            Text("Updates")
+        } footer: {
+            if updates.isAvailable {
                 Text("Once a day QuicFiles looks for a new release. It asks before installing one, and the "
                     + "sharing service follows the app when nothing is shared or on its way.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             } else {
                 Text("This copy does not check for updates: only a released copy does.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
     }
