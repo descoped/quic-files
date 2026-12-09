@@ -47,6 +47,12 @@ struct AppCommands: Commands {
             Button("Stop All Shares") { store.stopAll() }
                 .disabled(store.shares.isEmpty)
         }
+        CommandGroup(before: .appTermination) {
+            Button("Quit and Stop Service") {
+                store.quitAndStopSharing()
+            }
+            .keyboardShortcut("q", modifiers: [.command, .option])
+        }
         CommandGroup(replacing: .help) {
             Button("Show the Service's Log") {
                 NSWorkspace.shared.activateFileViewerSelecting([DaemonClient.logFile])
@@ -55,8 +61,8 @@ struct AppCommands: Commands {
     }
 
     private func showMainWindow() {
+        AppDelegate.activateForWindow()
         openWindow(id: MainWindowID.value)
-        NSApp.activate()
     }
 }
 

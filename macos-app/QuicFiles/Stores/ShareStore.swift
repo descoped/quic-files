@@ -264,7 +264,7 @@ final class ShareStore {
     /// Stops every share and the daemon.
     func stopService() async {
         eventsTask?.cancel()
-        try? await client?.shutdown()
+        try? await (client ?? DaemonClient.fromControlFile())?.shutdown()
     }
 
     private func currentClient() async throws -> DaemonClient {

@@ -3,6 +3,7 @@ import SwiftUI
 /// The app's window: new share, the shares running now and the history in the sidebar; the chosen one beside.
 struct MainWindow: View {
     @Environment(ShareStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var store = store
@@ -31,6 +32,10 @@ struct MainWindow: View {
             }
             store.startNewShare(url)
             return true
+        }
+        .onAppear {
+            AppDelegate.activateForWindow()
+            AppDelegate.registerOpenMainWindow { openWindow(id: MainWindowID.value) }
         }
     }
 

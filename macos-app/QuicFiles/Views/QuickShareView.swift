@@ -76,7 +76,7 @@ final class QuickShareWindows: NSObject, NSWindowDelegate {
         window.contentView = host
         window.center()
         open.append(window)
-        NSApp.activate()
+        AppDelegate.activateForWindow()
         window.makeKeyAndOrderFront(nil)
     }
 

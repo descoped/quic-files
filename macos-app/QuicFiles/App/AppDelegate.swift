@@ -21,6 +21,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isTesting: Bool { Self.isTesting }
     /// Set once the owner has chosen how to quit, so the question is not asked twice.
     private static var quitDecided = false
+    /// Reopens the main SwiftUI window when the app is reopened from Spotlight or Applications.
+    private static var openMainWindow: (() -> Void)?
+    /// Set once termination is under way so closing windows do not toggle activation policy or re-terminate.
+    private var isTerminating = false
+
+    /// Registers SwiftUI's `openWindow` action for reopening the main window while running in the menu bar.
+    static func registerOpenMainWindow(_ action: @escaping () -> Void) {
+        openMainWindow = action
+    }
+
+    /// Switches back to a regular Dock app and activates it before showing a window.
+    static func activateForWindow() {
+        guard !isTesting else {
+            return
+        }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.activate()
+    }
 
     /// Quits at once: the owner has already said what happens to the shares.
     static func quitWithoutAsking() {
@@ -35,18 +55,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.start()
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
+        observeWindows()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !isTesting, !hasOpenAppWindow {
+            Self.activateForWindow()
+            Self.openMainWindow?()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let ask = UserDefaults.standard.object(forKey: AppSettings.askOnQuit) as? Bool ?? true
-        let question = QuitQuestion(
-            links: store.shares.count,
-            transfers: store.direct.active.count,
-            pairings: store.direct.pairings.filter { !$0.state.isFinished }.count
-        )
-        guard !Self.quitDecided, !isTesting, ask, let question else {
+        guard !isTesting else {
             return .terminateNow
         }
+        let ask = UserDefaults.standard.object(forKey: AppSettings.askOnQuit) as? Bool ?? true
+        let action = QuitAction.decide(
+            links: store.shares.count,
+            transfers: store.direct.active.count,
+            pairings: store.direct.pairings.filter { !$0.state.isFinished }.count,
+            askOnQuit: ask,
+            quitDecided: Self.quitDecided
+        )
+        switch action {
+        case .quitKeepingService:
+            isTerminating = true
+            return .terminateNow
+        case .stopServiceAndQuit:
+            return stopServiceAndTerminate(sender)
+        case .ask(let question):
+            return askBeforeQuit(question, sender: sender)
+        }
+    }
+
+    private func askBeforeQuit(_ question: QuitQuestion, sender: NSApplication) -> NSApplication.TerminateReply {
+        NSApp.activate()
         let alert = NSAlert()
         alert.messageText = question.title
         alert.informativeText = question.text
@@ -61,15 +109,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         switch answer {
         case .alertFirstButtonReturn:
+            isTerminating = true
             return .terminateNow
         case .alertSecondButtonReturn:
-            Task {
-                await store.stopService()
-                sender.reply(toApplicationShouldTerminate: true)
-            }
-            return .terminateLater
+            return stopServiceAndTerminate(sender)
         default:
             return .terminateCancel
+        }
+    }
+
+    private func stopServiceAndTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        isTerminating = true
+        Task {
+            await store.stopService()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    private func observeWindows() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
+        center.addObserver(
+            self, selector: #selector(windowDidActivate(_:)), name: NSWindow.didBecomeKeyNotification, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(windowDidActivate(_:)), name: NSWindow.didBecomeMainNotification, object: nil
+        )
+    }
+
+    @objc private func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
+            return
+        }
+        Task { @MainActor [weak self] in
+            self?.syncActivationPolicy()
+        }
+    }
+
+    @objc private func windowDidActivate(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
+            return
+        }
+        syncActivationPolicy()
+    }
+
+    private var hasOpenAppWindow: Bool {
+        NSApp.windows.contains { Self.isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+    }
+
+    private static func isAppWindow(_ window: NSWindow) -> Bool {
+        !(window is NSPanel) && window.level == .normal && window.styleMask.contains(.titled)
+    }
+
+    private func syncActivationPolicy() {
+        guard !isTesting, !isTerminating else {
+            return
+        }
+        let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
+        switch WindowLifecycle.state(hasOpenWindow: hasOpenAppWindow, showMenuBarIcon: showMenuBarIcon) {
+        case .regular:
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+                NSApp.activate()
+            }
+        case .accessory:
+            if NSApp.activationPolicy() != .accessory {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        case .terminate:
+            NSApp.terminate(nil)
         }
     }
 
@@ -123,6 +232,49 @@ nonisolated enum OldSettings {
         merged[adoptedKey] = true
         defaults.setPersistentDomain(merged, forName: domain)
         defaults.removePersistentDomain(forName: oldDomain)
+    }
+}
+
+/// How the app appears in the Dock and Force Quit given open windows and the menu bar icon setting.
+nonisolated enum WindowLifecycle: Equatable {
+    /// A real app window is open: show in the Dock and app switcher.
+    case regular
+    /// No app window is open, and the menu bar icon is shown: stay as a menu bar agent (hidden from Dock and Force Quit).
+    case accessory
+    /// No app window is open, and the menu bar icon is hidden: quit the app cleanly.
+    case terminate
+
+    static func state(hasOpenWindow: Bool, showMenuBarIcon: Bool) -> WindowLifecycle {
+        if hasOpenWindow {
+            return .regular
+        }
+        return showMenuBarIcon ? .accessory : .terminate
+    }
+}
+
+/// What quitting does given whether anything is active in the service and whether to ask first.
+nonisolated enum QuitAction: Equatable {
+    /// Nothing is active: stop the sharing service too, then quit cleanly.
+    case stopServiceAndQuit
+    /// Something is active and asking is on: ask whether to keep sharing or stop sharing.
+    case ask(QuitQuestion)
+    /// Something is active and asking is off (or quit was already decided): quit without stopping the service again.
+    case quitKeepingService
+
+    static func decide(
+        links: Int,
+        transfers: Int,
+        pairings: Int,
+        askOnQuit: Bool,
+        quitDecided: Bool
+    ) -> QuitAction {
+        if quitDecided {
+            return .quitKeepingService
+        }
+        guard let question = QuitQuestion(links: links, transfers: transfers, pairings: pairings) else {
+            return .stopServiceAndQuit
+        }
+        return askOnQuit ? .ask(question) : .quitKeepingService
     }
 }
 
