@@ -75,10 +75,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
         let ask = UserDefaults.standard.object(forKey: AppSettings.askOnQuit) as? Bool ?? true
-        let action = QuitAction.decide(
+        let question = QuitQuestion(
             links: store.shares.count,
             transfers: store.direct.active.count,
-            pairings: store.direct.pairings.filter { !$0.state.isFinished }.count,
+            pairings: store.direct.pairings.filter { !$0.state.isFinished }.count
+        )
+        let action = QuitAction.decide(
+            connected: store.connection == .ready,
+            question: question,
             askOnQuit: ask,
             quitDecided: Self.quitDecided
         )
@@ -114,6 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .alertSecondButtonReturn:
             return stopServiceAndTerminate(sender)
         default:
+            let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
+            if !hasOpenAppWindow, !showMenuBarIcon {
+                Self.activateForWindow()
+                Self.openMainWindow?()
+            }
             return .terminateCancel
         }
     }
@@ -142,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let window = notification.object as? NSWindow, Self.isAppWindow(window) else {
             return
         }
+        // Defer one turn so the closing window is no longer marked visible when `hasOpenAppWindow` checks it.
         Task { @MainActor [weak self] in
             self?.syncActivationPolicy()
         }
@@ -262,16 +272,15 @@ nonisolated enum QuitAction: Equatable {
     case quitKeepingService
 
     static func decide(
-        links: Int,
-        transfers: Int,
-        pairings: Int,
+        connected: Bool,
+        question: QuitQuestion?,
         askOnQuit: Bool,
         quitDecided: Bool
     ) -> QuitAction {
-        if quitDecided {
+        if quitDecided || !connected {
             return .quitKeepingService
         }
-        guard let question = QuitQuestion(links: links, transfers: transfers, pairings: pairings) else {
+        guard let question else {
             return .stopServiceAndQuit
         }
         return askOnQuit ? .ask(question) : .quitKeepingService

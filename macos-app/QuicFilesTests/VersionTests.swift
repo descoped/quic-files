@@ -103,25 +103,31 @@ struct VersionTests {
         #expect(WindowLifecycle.state(hasOpenWindow: false, showMenuBarIcon: false) == .terminate)
     }
 
-    @Test("Quitting stops an idle service, asks when busy, and honours already-decided quits")
+    @Test("Quitting stops an idle service, keeps an unconnected one, asks when busy, and honours decided quits")
     func quitAction() throws {
         #expect(
-            QuitAction.decide(links: 0, transfers: 0, pairings: 0, askOnQuit: true, quitDecided: false)
+            QuitAction.decide(connected: true, question: nil, askOnQuit: true, quitDecided: false)
                 == .stopServiceAndQuit
         )
         #expect(
-            QuitAction.decide(links: 0, transfers: 0, pairings: 0, askOnQuit: false, quitDecided: false)
+            QuitAction.decide(connected: true, question: nil, askOnQuit: false, quitDecided: false)
                 == .stopServiceAndQuit
+        )
+        #expect(
+            QuitAction.decide(connected: false, question: nil, askOnQuit: true, quitDecided: false)
+                == .quitKeepingService
         )
         let expected = try #require(QuitQuestion(links: 1, transfers: 0, pairings: 0))
-        let ask = QuitAction.decide(links: 1, transfers: 0, pairings: 0, askOnQuit: true, quitDecided: false)
-        #expect(ask == .ask(expected))
         #expect(
-            QuitAction.decide(links: 1, transfers: 0, pairings: 0, askOnQuit: false, quitDecided: false)
+            QuitAction.decide(connected: true, question: expected, askOnQuit: true, quitDecided: false)
+                == .ask(expected)
+        )
+        #expect(
+            QuitAction.decide(connected: true, question: expected, askOnQuit: false, quitDecided: false)
                 == .quitKeepingService
         )
         #expect(
-            QuitAction.decide(links: 0, transfers: 0, pairings: 0, askOnQuit: true, quitDecided: true)
+            QuitAction.decide(connected: true, question: nil, askOnQuit: true, quitDecided: true)
                 == .quitKeepingService
         )
     }

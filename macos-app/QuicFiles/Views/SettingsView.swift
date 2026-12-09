@@ -36,8 +36,9 @@ private struct GeneralSettings: View {
             Toggle("Notify me when a download starts and finishes", isOn: $store.notificationsOn)
             Toggle("Ask before quitting while files are shared", isOn: $askOnQuit)
             Text(
-                "Closing the window keeps QuicFiles in the menu bar. Quitting stops the sharing service when nothing "
-                    + "is shared; active shares keep working unless you choose Stop Sharing."
+                "Closing the window keeps QuicFiles in the menu bar, or quits it if the menu bar icon is off. "
+                    + "Quitting stops the sharing service when nothing is shared; active shares keep working unless "
+                    + "you choose Stop Sharing."
             )
                 .font(.caption)
                 .foregroundStyle(.secondary)
