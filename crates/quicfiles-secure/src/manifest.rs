@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use quicfiles_core::{chosen::Chosen, pinned::Pinned};
+use quicfiles_core::{
+    chosen::Chosen,
+    pinned::{Folder, Pinned},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,10 +65,13 @@ impl Manifest {
         } else {
             let chosen = Chosen::new(include)?;
             chosen.check_in(path)?;
+            // Opened before the listing, and every file from it down, through the folders inside it only.
+            let folder =
+                Folder::open(path).with_context(|| format!("cannot read {}", path.display()))?;
             let mut walk = Vec::new();
             collect(path, Path::new(""), &chosen, &mut walk)?;
             for (rel, seen) in walk {
-                let (pinned, hash) = pin_and_hash_seen(&path.join(&rel), &seen)?;
+                let (pinned, hash) = pin_and_hash_seen(&folder, &rel, &seen)?;
                 files.push(FileEntry {
                     path: rel
                         .components()
@@ -176,11 +182,12 @@ fn pin_and_hash(path: &Path) -> Result<(Pinned, String)> {
     Ok((pinned, hash))
 }
 
-/// [`pin_and_hash`] for a file of a shared folder, as the listing saw it (`seen`): something put at its
-/// path since, a link to a file elsewhere or a FIFO, is refused, not followed or waited on.
-fn pin_and_hash_seen(path: &Path, seen: &Metadata) -> Result<(Pinned, String)> {
-    let (pinned, file) =
-        Pinned::open_seen(path, seen).with_context(|| format!("cannot read {}", path.display()))?;
+/// [`pin_and_hash`] for the file at `rel` in a shared folder, as the listing saw it (`seen`): something
+/// put at its path since, or on the way to it (a link to a file or folder elsewhere, a FIFO), is refused,
+/// not followed or waited on.
+fn pin_and_hash_seen(folder: &Folder, rel: &Path, seen: &Metadata) -> Result<(Pinned, String)> {
+    let (pinned, file) = Pinned::open_seen(folder, rel, seen)
+        .with_context(|| format!("cannot read {}", folder.path().join(rel).display()))?;
     let hash = hash_reader(file)?;
     Ok((pinned, hash))
 }
@@ -253,13 +260,15 @@ mod tests {
         std::fs::create_dir(&trip).unwrap();
         let photo = trip.join("photo.jpg");
         std::fs::write(&photo, "photo").unwrap();
+        let folder = Folder::open(&trip).unwrap();
+        let rel = Path::new("photo.jpg");
         let seen = std::fs::symlink_metadata(&photo).unwrap();
-        pin_and_hash_seen(&photo, &seen).unwrap();
+        pin_and_hash_seen(&folder, rel, &seen).unwrap();
 
         std::fs::remove_file(&photo).unwrap();
         std::os::unix::fs::symlink(&outside, &photo).unwrap();
         assert!(
-            pin_and_hash_seen(&photo, &seen).is_err(),
+            pin_and_hash_seen(&folder, rel, &seen).is_err(),
             "the link was followed"
         );
 
@@ -267,9 +276,8 @@ mod tests {
         let made = std::process::Command::new("mkfifo").arg(&photo).status();
         assert!(made.unwrap().success());
         let (tx, rx) = std::sync::mpsc::channel();
-        let at = photo.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(pin_and_hash_seen(&at, &seen).is_err());
+            let _ = tx.send(pin_and_hash_seen(&folder, Path::new("photo.jpg"), &seen).is_err());
         });
         let refused = rx.recv_timeout(std::time::Duration::from_secs(5));
         assert_eq!(refused, Ok(true), "the FIFO was waited on");

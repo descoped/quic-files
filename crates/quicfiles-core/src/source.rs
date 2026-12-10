@@ -15,7 +15,11 @@ use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use crate::{chosen::Chosen, pinned::Pinned, util::hex};
+use crate::{
+    chosen::Chosen,
+    pinned::{Folder, Pinned},
+    util::hex,
+};
 
 pub struct Source {
     /// The file that goes out: the one shared, or the zip of a folder. Only that very file is ever sent,
@@ -148,6 +152,8 @@ fn walk<'a>(
 fn zip_folder(dir: &Path, top: &str, chosen: &Chosen, out: &File) -> Result<usize> {
     let mut zip = ZipWriter::new(BufWriter::new(out));
     let mut files = 0;
+    // Every file is opened from here down, through the folders inside it only.
+    let folder = Folder::open(dir).with_context(|| format!("cannot read {}", dir.display()))?;
     for entry in walk(dir, chosen) {
         let entry = entry.with_context(|| format!("cannot read inside {}", dir.display()))?;
         let rel = entry.path().strip_prefix(dir)?;
@@ -168,11 +174,12 @@ fn zip_folder(dir: &Path, top: &str, chosen: &Chosen, out: &File) -> Result<usiz
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .large_file(size >= u32::MAX as u64);
-            let mut file = open_seen(entry.path())
+            // A file, or a folder on the way to it, swapped for a link after the walk saw it, or while the
+            // walk went into it, would lead to a file from outside the folder: it is reached only through
+            // the folders inside it (`Folder`), and on Unix it has to be the very file the walk saw.
+            let mut file = folder
+                .open_file(rel)
                 .with_context(|| format!("cannot read {}", entry.path().display()))?;
-            // A file swapped for a link after the walk saw it would be opened through the link, and a
-            // file from outside the folder would go into the zip: only the file the walk saw is read.
-            // (On Windows a link needs privilege or Developer Mode, and this is not checked.)
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt as _;
@@ -194,19 +201,6 @@ fn zip_folder(dir: &Path, top: &str, chosen: &Chosen, out: &File) -> Result<usiz
     Ok(files)
 }
 
-/// Opens a file of a folder being zipped. On Unix it refuses a symbolic link outright, and does not wait
-/// on a FIFO swapped in: a plain open would block there for good.
-fn open_seen(path: &Path) -> std::io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    );
-    options.open(path)
-}
-
 /// The SHA-256 of the file that goes out, read from that very file.
 pub fn sha256(source: &Pinned) -> Result<String> {
     let mut file = source.reopen()?;
@@ -226,14 +220,32 @@ pub fn sha256(source: &Pinned) -> Result<String> {
 mod tests {
     use super::*;
 
+    /// A folder swapped for a link to a folder elsewhere after the walk saw it: the zip is refused, and
+    /// nothing from elsewhere goes into it.
     #[cfg(unix)]
     #[test]
-    fn a_file_of_the_folder_is_never_opened_through_a_link() -> Result<()> {
+    fn a_folder_swapped_for_a_link_puts_nothing_from_elsewhere_in_the_zip() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("real.txt"), "hello")?;
-        std::os::unix::fs::symlink("/etc/hosts", dir.path().join("swapped.txt"))?;
-        assert!(open_seen(&dir.path().join("real.txt")).is_ok());
-        assert!(open_seen(&dir.path().join("swapped.txt")).is_err());
+        let root = dir.path().join("Trip");
+        let private = dir.path().join("private");
+        std::fs::create_dir_all(root.join("day 1"))?;
+        std::fs::create_dir_all(&private)?;
+        std::fs::write(root.join("day 1/a.txt"), "hello")?;
+        std::fs::write(private.join("a.txt"), "SECRET")?;
+        // As if swapped between the listing and the opening: the walk below sees a link, not a folder,
+        // and leaves it out; the folder itself refuses to open a file through it.
+        std::fs::rename(root.join("day 1"), root.join("old"))?;
+        std::os::unix::fs::symlink(&private, root.join("day 1"))?;
+        let folder = Folder::open(&root)?;
+        assert!(folder.open_file(Path::new("day 1/a.txt")).is_err());
+        let source = Source::prepare(&root, dir.path(), &[])?;
+        let mut archive = zip::ZipArchive::new(File::open(&source.file.path)?)?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut text)?;
+            assert_ne!(text, "SECRET", "{:?}", entry.name());
+        }
         Ok(())
     }
 
