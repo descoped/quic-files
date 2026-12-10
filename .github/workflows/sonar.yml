@@ -55,13 +55,16 @@ jobs:
               if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
                 both; exit 0
               fi
-              files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename') ;;
+              files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename')
+              # The comparison lists at most 300 files: past that, analyse both rather than guess.
+              if [ "$(wc -l <<< "$files")" -ge 300 ]; then both; exit 0; fi ;;
             *)
               both; exit 0 ;;
           esac
           matches() { local pattern=$1; grep -qE "$pattern" <<< "$files" && echo true || echo false; }
-          # The Mac app carries quicfilesd and its tests run it, so the crates belong to both halves.
-          echo "rust=$(matches '^(crates/|Cargo\.|site/|packaging/|docker/|\.github/|sonar-project\.properties$)')" >> "$GITHUB_OUTPUT"
+          # The Rust project is everything outside macos-app/. The Mac app carries quicfilesd and its tests run
+          # it, so the crates belong to both halves.
+          echo "rust=$(grep -qv '^macos-app/' <<< "$files" && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "macos=$(matches '^(macos-app/|crates/|Cargo\.|\.github/workflows/sonar\.yml$)')" >> "$GITHUB_OUTPUT"
 
   rust:
@@ -130,6 +133,9 @@ jobs:
           sudo xcode-select --switch /Applications/Xcode_27.2.app
           brew install xcodegen cloudflared
           rustup show active-toolchain
+
+      # The app's build compiles quicfilesd (bundle-daemon.sh); its crates are kept between runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
 
       # No certificate here: the app and its tests are signed for this machine only, without the hardened
       # runtime, which would keep the test bundle out of an app signed that way.
