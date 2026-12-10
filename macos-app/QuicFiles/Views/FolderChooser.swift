@@ -40,6 +40,11 @@ struct FolderChooser: View {
                     .frame(height: height)
                     .preference(key: FolderListShown.self, value: height)
                 }
+            } else if let error = selection.loadError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

@@ -4,6 +4,25 @@ import Testing
 
 /// Direct transfers: the daemon's JSON, and what the store makes of it.
 struct DirectTests {
+    @Test func pasteTransferKeyTakesOnlyAKeySomeoneElseMade() {
+        let key = "qf1-" + String(repeating: "ab2c", count: 30)
+        let none = { (_: String) in false }
+        // As a chat app breaks it into lines.
+        let broken = " " + key.prefix(50) + "\n  " + key.dropFirst(50) + "\n"
+        #expect(PastedKey(String(broken), isOwn: none) == .receive(key))
+        for other in [nil, "", "https://example.trycloudflare.com/abc#key", "qf1-short"] {
+            guard case .problem = PastedKey(other, isOwn: none) else {
+                Issue.record("\(other ?? "nothing") taken for a transfer key")
+                continue
+            }
+        }
+        guard case .problem(let why) = PastedKey(key, isOwn: { $0 == key }) else {
+            Issue.record("this Mac's own key was taken")
+            return
+        }
+        #expect(why.contains("recipient"))
+    }
+
     static let json = """
     {"type":"transfer_updated","transfer":{"id":"d1a2b3c4d","direction":"send","name":"Contract",
     "path":"/Users/me/Contract","transfer_key":"qf1-abc","reachable_from_internet":false,"state":"confirm_code",

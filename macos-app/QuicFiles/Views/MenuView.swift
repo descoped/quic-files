@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The panel under the menu bar icon: quick sharing, active links/transfers, and direct Open / Settings / Quit actions.
@@ -7,6 +8,9 @@ struct MenuView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
     @State private var item: URL?
+    @State private var pasteProblem: String?
+    /// The folder last chosen in Receive with a Transfer Key.
+    @AppStorage(AppSettings.receiveFolder) private var receiveFolder = ReceivePane.downloads.path
 
     private var activeTransfers: [TransferInfo] { store.direct.active }
     private var activePairings: [PairingInfo] { store.direct.pairings.filter { !$0.state.isFinished } }
@@ -17,12 +21,54 @@ struct MenuView: View {
             header
             connectionBanner
             NewShareView(item: $item) { _ in item = nil }
+            if item == nil {
+                pasteKeyRow
+            }
             activityList
             Divider()
             footer
         }
         .padding(14)
         .frame(width: 400)
+        .onAppear { pasteProblem = nil }
+    }
+
+    /// Receiving in one click. Nothing is saved before the owner has seen the offer and accepted it.
+    private var pasteKeyRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button(action: pasteTransferKey) {
+                Label("Paste Transfer Key", systemImage: "doc.on.clipboard")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(store.connection != .ready || store.direct.isStarting)
+            .help("Receive with the transfer key on the clipboard")
+            if let pasteProblem {
+                Text(pasteProblem)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// The clipboard is read here only, when asked.
+    private func pasteTransferKey() {
+        switch PastedKey(NSPasteboard.general.string(forType: .string), isOwn: store.direct.isOwn) {
+        case .problem(let why):
+            pasteProblem = why
+        case .receive(let key):
+            pasteProblem = nil
+            Task {
+                let folder = URL(fileURLWithPath: receiveFolder, isDirectory: true)
+                if let started = await store.direct.receive(transferKey: key, into: folder) {
+                    openMain(.transfer(started.id))
+                } else {
+                    // Shown here, not left for the share form to find.
+                    pasteProblem = store.direct.startError
+                    store.direct.startError = nil
+                }
+            }
+        }
     }
 
     private var header: some View {

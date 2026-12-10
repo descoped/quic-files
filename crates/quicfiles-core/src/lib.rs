@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod chosen;
+mod claims;
 pub mod control;
 pub mod engine;
 pub mod network;

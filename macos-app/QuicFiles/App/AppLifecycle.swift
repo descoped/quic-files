@@ -30,16 +30,19 @@ nonisolated enum QuitAction: Equatable {
     case stopServiceAndQuit
     /// Something is active and asking is on: ask whether to stop sharing and quit or cancel.
     case ask(QuitQuestion)
-    /// Duplicate instance exiting or daemon not connected yet: quit without touching the service.
+    /// Duplicate instance exiting, daemon not connected yet, or installing an update: quit without touching the
+    /// service.
     case quitOnly
 
     static func decide(
         connected: Bool,
         question: QuitQuestion?,
         askOnQuit: Bool,
-        quitDecided: Bool
+        quitDecided: Bool,
+        forUpdate: Bool = false
     ) -> QuitAction {
-        if quitDecided || !connected {
+        // An update leaves the service and what it shares running; the new app takes it over once idle.
+        if quitDecided || !connected || forUpdate {
             return .quitOnly
         }
         guard let question else {

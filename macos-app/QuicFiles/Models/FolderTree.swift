@@ -15,13 +15,14 @@ nonisolated struct FileNode: Identifiable, Sendable {
     let children: [FileNode]?
 
     /// Reads `folder` as the daemon would zip it: symbolic links and `.DS_Store` are left out.
-    static func read(_ folder: URL) -> FileNode {
-        read(folder, rel: "")
+    /// A folder that cannot be read, here or further down, is an error: it would be left out unseen.
+    static func read(_ folder: URL) throws -> FileNode {
+        try read(folder, rel: "")
     }
 
-    private static func read(_ url: URL, rel: String) -> FileNode {
+    private static func read(_ url: URL, rel: String) throws -> FileNode {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
-        let entries = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)) ?? []
+        let entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)
         var children: [FileNode] = []
         let sorted = entries.sorted {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
@@ -34,7 +35,7 @@ nonisolated struct FileNode: Identifiable, Sendable {
             }
             let path = rel.isEmpty ? name : "\(rel)/\(name)"
             if values?.isDirectory == true {
-                children.append(read(entry, rel: path))
+                children.append(try read(entry, rel: path))
             } else {
                 let size = UInt64(values?.fileSize ?? 0)
                 children.append(FileNode(id: path, name: name, isFolder: false, size: size, files: [path], children: nil))
@@ -56,6 +57,8 @@ final class FolderSelection {
 
     let folder: URL
     private(set) var root: FileNode?
+    /// Why the folder could not be read; there is no tree then.
+    private(set) var loadError: String?
     /// The files left out, by relative path.
     private(set) var left: Set<String> = []
 
@@ -66,7 +69,11 @@ final class FolderSelection {
     /// Reads the folder off the main thread.
     func load() async {
         let folder = folder
-        root = await Task.detached(priority: .userInitiated) { FileNode.read(folder) }.value
+        do {
+            root = try await Task.detached(priority: .userInitiated) { try FileNode.read(folder) }.value
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 
     func state(of node: FileNode) -> State {

@@ -15,6 +15,7 @@ struct NewShareView: View {
         if let current = item {
             let mine = { item == current } // a file dropped meanwhile stays when this one's share finishes
             ShareOptionsForm(item: current, cancel: { if mine() { item = nil } }, created: { if mine() { created($0) } })
+                .id(current) // another file starts afresh: no passphrase, mode or recipient carried over
         } else {
             dropZone
         }
@@ -97,6 +98,9 @@ private struct ShareOptionsForm: View {
     private var isBusy: Bool { store.isCreating || store.direct.isStarting }
 
     private var problem: String? {
+        if folder?.loadError != nil {
+            return "The folder cannot be shared until all of it can be read."
+        }
         if let folder, folder.root != nil, folder.chosenFiles == 0 {
             return "Tick at least one file to share."
         }

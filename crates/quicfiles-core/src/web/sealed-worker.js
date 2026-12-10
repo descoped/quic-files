@@ -34,11 +34,14 @@ async function fetchPiece(base, key, i, meta) {
   let wait = 1000;
   for (;;) {
     let body = null;
+    let busy = false;
     try {
       const res = await fetch(`${base}/chunk/${i}`, { cache: "no-store", credentials: "same-origin" });
       if ([401, 404, 409, 410].includes(res.status)) {
         throw new Fatal(ended(res.status));
       }
+      // The downloads left are all under way elsewhere: wait for one to end or to be given up.
+      busy = res.status === 423;
       if (res.ok) {
         body = new Uint8Array(await res.arrayBuffer());
       }
@@ -67,7 +70,7 @@ async function fetchPiece(base, key, i, meta) {
       }
       return plain;
     }
-    postMessage({ type: "retry", wait });
+    postMessage({ type: "retry", wait, busy });
     await sleep(wait);
     wait = Math.min(wait * 2, 30000);
   }

@@ -14,11 +14,7 @@ struct ReceivePane: View {
 
     private var folder: URL { URL(fileURLWithPath: folderPath, isDirectory: true) }
     private var transferKeyOK: Bool { TransferKey.looksValid(transferKey) && !isOwn }
-    /// One this Mac made for sending: it goes to the recipient, it cannot be received here.
-    private var isOwn: Bool {
-        let clean = transferKey.filter { !$0.isWhitespace }
-        return !clean.isEmpty && store.direct.transfers.contains { $0.transferKey == clean }
-    }
+    private var isOwn: Bool { store.direct.isOwn(transferKey) }
 
     var body: some View {
         ScrollView {

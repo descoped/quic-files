@@ -24,6 +24,9 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 velopack = { version = "1.3.39-g8d2844f", features = ["public-utils"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [build-dependencies]
 slint-build = "1.19.1"
 winresource = "0.1.34"
