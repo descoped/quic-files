@@ -4,4 +4,5 @@ RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --
       appstream ca-certificates curl desktop-file-utils dpkg-dev gcc libadwaita-1-dev libgtk-4-dev \
       pkg-config rustup \
     && rm -rf /var/lib/apt/lists/* \
-    && rustup toolchain install stable --profile minimal && rustup default stable
+    # Ubuntu's rustup lives in /usr/bin, not ~/.cargo, so it must not try to update itself.
+    && rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
