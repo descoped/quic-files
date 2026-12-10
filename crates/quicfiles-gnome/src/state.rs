@@ -9,6 +9,8 @@ use quicfiles_core::api::{
     TransferState,
 };
 
+use quicfiles_core::follow::{LinkNews, Links, Questions};
+
 use crate::format;
 
 /// The pages in the sidebar, in its order.
@@ -163,19 +165,6 @@ pub enum Effect {
     RefreshReach,
 }
 
-/// The question a transfer or pairing asks in this state with this code, as kept in [`Data::asked`]. The
-/// next one to connect after a dropped connection or a refused code brings a new code: a new question.
-fn question(state: impl std::fmt::Debug, code: Option<&str>) -> String {
-    format!("{state:?}/{}", code.unwrap_or_default())
-}
-
-/// How far a link's download has come, while one runs.
-struct Download {
-    sent: u64,
-    len: u64,
-    bytes_per_sec: u64,
-}
-
 /// What the service has said.
 #[derive(Default)]
 pub struct Data {
@@ -183,11 +172,8 @@ pub struct Data {
     pub speeds: HashMap<String, u64>,
     pub contacts: Vec<ContactInfo>,
     pub pairings: BTreeMap<String, PairingInfo>,
-    pub shares: BTreeMap<String, ShareInfo>,
-    downloads: HashMap<String, Download>,
-    /// The question each transfer and pairing (by id) has brought to the owner's attention, so each one is
-    /// only once; forgotten when it no longer asks.
-    asked: HashMap<String, String>,
+    pub links: Links,
+    questions: Questions,
 }
 
 impl Data {
@@ -209,8 +195,7 @@ impl Data {
         }
         self.transfers
             .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
-        self.shares = shares.into_iter().map(|s| (s.id.clone(), s)).collect();
-        self.downloads.clear();
+        self.links.load(shares);
         self.contacts = contacts;
         self.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
     }
@@ -218,7 +203,7 @@ impl Data {
     /// Whether closing the window must leave the service running: links run, files are on their way or
     /// an invite waits.
     pub fn busy(&self) -> bool {
-        !self.shares.is_empty()
+        !self.links.shares.is_empty()
             || self.transfers.values().any(|t| !t.state.is_finished())
             || self.pairings.values().any(|p| !p.state.is_finished())
     }
@@ -226,85 +211,6 @@ impl Data {
     pub fn apply(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = Vec::new();
         match event {
-            Event::ShareStarted { share } | Event::ShareChanged { share } => {
-                self.shares.insert(share.id.clone(), share);
-            }
-            Event::DownloadStarted { id, from, .. } => {
-                if let Some(s) = self.shares.get_mut(&id) {
-                    s.active_downloads += 1;
-                    effects.push(Effect::Notify {
-                        id: format!("link-{id}"),
-                        title: "Download started".into(),
-                        body: format!("{} is downloading from {from}.", s.name),
-                    });
-                }
-            }
-            Event::Progress {
-                id,
-                sent,
-                len,
-                bytes_per_sec,
-            } => {
-                if self.shares.contains_key(&id) {
-                    self.downloads.insert(
-                        id,
-                        Download {
-                            sent,
-                            len,
-                            bytes_per_sec,
-                        },
-                    );
-                }
-            }
-            Event::DownloadInterrupted { id, .. } => {
-                if let Some(s) = self.shares.get_mut(&id) {
-                    s.active_downloads = s.active_downloads.saturating_sub(1);
-                    if s.active_downloads == 0 {
-                        self.downloads.remove(&id);
-                    }
-                }
-            }
-            Event::DownloadCompleted {
-                id,
-                completed,
-                max_downloads,
-            } => {
-                if let Some(s) = self.shares.get_mut(&id) {
-                    s.completed = completed;
-                    s.active_downloads = s.active_downloads.saturating_sub(1);
-                    if s.active_downloads == 0 {
-                        self.downloads.remove(&id);
-                    }
-                    effects.push(Effect::Notify {
-                        id: format!("link-{id}"),
-                        title: "Download complete".into(),
-                        body: format!("{} arrived ({completed} of {max_downloads}).", s.name),
-                    });
-                }
-            }
-            Event::WrongPassphrase { id, count, max } => {
-                if let Some(s) = self.shares.get(&id) {
-                    effects.push(Effect::Notice(format!(
-                        "Someone typed a wrong passphrase for {} ({count} of {max}).",
-                        s.name
-                    )));
-                }
-            }
-            Event::ShareEnded { id, reason } => {
-                self.downloads.remove(&id);
-                if let Some(s) = self.shares.remove(&id) {
-                    effects.push(Effect::Notice(format!(
-                        "The link for {} ended: {}.",
-                        s.name,
-                        reason.describe()
-                    )));
-                    effects.push(Effect::Notify {
-                        id: format!("link-{id}"),
-                        title: "Sharing ended".into(),
-                        body: format::sentence(&format!("{}: {}", s.name, reason.describe())),
-                    });
-                }
-            }
             Event::TransferUpdated { transfer } => self.transfer_updated(transfer, &mut effects),
             Event::TransferProgress {
                 id,
@@ -318,47 +224,45 @@ impl Data {
                 }
                 self.speeds.insert(id, bytes_per_sec);
             }
-            Event::PairingUpdated { pairing } => match pairing.state {
-                PairingState::Done | PairingState::Failed | PairingState::Cancelled => {
-                    self.pairings.remove(&pairing.id);
-                    self.asked.remove(&pairing.id);
-                    if pairing.state != PairingState::Cancelled
-                        && let Some(message) = pairing.message
-                    {
-                        effects.push(Effect::Notice(message));
-                    }
-                }
-                _ => {
-                    if pairing.state != PairingState::ConfirmCode {
-                        self.asked.remove(&pairing.id);
-                    } else if self.ask(&pairing.id, pairing.state, pairing.code.as_deref()) {
-                        effects.push(Effect::Show(Page::Contacts));
-                        effects.push(Effect::Notify {
-                            id: format!("pairing-{}", pairing.id),
-                            title: "Check the code".into(),
-                            body: format!(
-                                "{} wants to become a contact. Compare the code.",
-                                pairing.peer.as_deref().unwrap_or("Someone")
-                            ),
-                        });
-                    }
-                    self.pairings.insert(pairing.id.clone(), pairing);
-                }
-            },
+            Event::PairingUpdated { pairing } => self.pairing_updated(pairing, &mut effects),
             Event::ContactsChanged { contacts } => {
                 self.contacts = contacts;
                 effects.push(Effect::RefreshReach);
+            }
+            // The rest is about links.
+            event => {
+                if let Some(news) = self.links.apply(event) {
+                    effects.extend(news.notice().map(Effect::Notice));
+                    effects.extend(link_notification(&news));
+                }
             }
         }
         effects
     }
 
-    /// Keeps the question a transfer or pairing asks now; true when it is a new one.
-    fn ask(&mut self, id: &str, state: impl std::fmt::Debug, code: Option<&str>) -> bool {
-        let question = question(state, code);
-        let new = self.asked.get(id) != Some(&question);
-        self.asked.insert(id.to_owned(), question);
-        new
+    /// An invite changed: asks the owner to compare the code, or tells how it ended.
+    fn pairing_updated(&mut self, pairing: PairingInfo, effects: &mut Vec<Effect>) {
+        let asking = pairing.state == PairingState::ConfirmCode;
+        let code = pairing.code.as_deref();
+        if self.questions.ask(&pairing.id, asking, pairing.state, code) {
+            effects.push(Effect::Show(Page::Contacts));
+            effects.push(Effect::Notify {
+                id: format!("pairing-{}", pairing.id),
+                title: "Check the code".into(),
+                body: format!(
+                    "{} wants to become a contact. Compare the code.",
+                    pairing.peer.as_deref().unwrap_or("Someone")
+                ),
+            });
+        }
+        if !pairing.state.is_finished() {
+            self.pairings.insert(pairing.id.clone(), pairing);
+            return;
+        }
+        self.pairings.remove(&pairing.id);
+        if pairing.state != PairingState::Cancelled {
+            effects.extend(pairing.message.map(Effect::Notice));
+        }
     }
 
     /// A transfer changed: shown, and told to the owner when it asks something of them or reaches an end.
@@ -372,16 +276,14 @@ impl Data {
             transfer.state,
             TransferState::ConfirmCode | TransferState::Offered
         );
-        if asks {
-            if self.ask(&transfer.id, transfer.state, transfer.code.as_deref()) {
-                effects.push(Effect::Show(Page::Transfers));
-                effects.extend(transfer_notification(&transfer));
-            }
-        } else {
-            self.asked.remove(&transfer.id);
-            if before != Some(transfer.state) {
-                effects.extend(transfer_notification(&transfer));
-            }
+        if self
+            .questions
+            .ask(&transfer.id, asks, transfer.state, transfer.code.as_deref())
+        {
+            effects.push(Effect::Show(Page::Transfers));
+            effects.extend(transfer_notification(&transfer));
+        } else if !asks && before != Some(transfer.state) {
+            effects.extend(transfer_notification(&transfer));
         }
         if transfer.state.is_finished() {
             self.speeds.remove(&transfer.id);
@@ -450,16 +352,13 @@ impl Data {
     }
 
     pub fn link_rows(&self) -> Vec<LinkRow> {
-        self.shares
+        self.links
+            .shares
             .values()
             .map(|s| {
                 let mut row = LinkRow::new(s);
-                if let Some(d) = self.downloads.get(&s.id) {
-                    row.fraction = if d.len == 0 {
-                        1.0
-                    } else {
-                        (d.sent as f64 / d.len as f64).clamp(0.0, 1.0)
-                    };
+                if let Some(d) = self.links.download(&s.id) {
+                    row.fraction = d.fraction();
                     row.progress = format!(
                         "{}% · {} of {} · {}/s",
                         (row.fraction * 100.0) as u32,
@@ -472,6 +371,38 @@ impl Data {
             })
             .collect()
     }
+}
+
+/// What the Mac app says when a link's download starts or completes, or the link ends.
+fn link_notification(news: &LinkNews) -> Option<Effect> {
+    let (id, title, body) = match news {
+        LinkNews::DownloadStarted { id, name, from } => (
+            id,
+            "Download started",
+            format!("{name} is downloading from {from}."),
+        ),
+        LinkNews::DownloadCompleted {
+            id,
+            name,
+            completed,
+            max_downloads,
+        } => (
+            id,
+            "Download complete",
+            format!("{name} arrived ({completed} of {max_downloads})."),
+        ),
+        LinkNews::Ended { id, name, reason } => (
+            id,
+            "Sharing ended",
+            format::sentence(&format!("{name}: {}", reason.describe())),
+        ),
+        LinkNews::WrongPassphrase { .. } => return None,
+    };
+    Some(Effect::Notify {
+        id: format!("link-{id}"),
+        title: title.into(),
+        body,
+    })
 }
 
 /// What the Mac app says when a transfer waits for the owner, or finished.
@@ -1116,14 +1047,15 @@ pub(crate) mod tests {
         d.apply(Event::TransferUpdated {
             transfer: asking.clone(),
         });
-        assert_eq!(d.asked.len(), 1);
         d.apply(Event::TransferUpdated {
             transfer: TransferInfo {
                 state: TransferState::Done,
-                ..asking
+                ..asking.clone()
             },
         });
-        assert!(d.asked.is_empty());
+        // Forgotten: the same question again is brought again.
+        let effects = d.apply(Event::TransferUpdated { transfer: asking });
+        assert_eq!(effects[0], Effect::Show(Page::Transfers));
     }
 
     #[test]
@@ -1181,7 +1113,7 @@ pub(crate) mod tests {
         });
         assert!(matches!(&started[..], [Effect::Notify { title, body, .. }]
             if title == "Download started" && body == "report.pdf is downloading from 203.0.113.7."));
-        assert_eq!(d.shares["a1"].active_downloads, 1);
+        assert_eq!(d.links.shares["a1"].active_downloads, 1);
         let done = d.apply(Event::DownloadCompleted {
             id: "a1".into(),
             completed: 2,
@@ -1190,8 +1122,8 @@ pub(crate) mod tests {
         assert!(
             matches!(&done[..], [Effect::Notify { body, .. }] if body == "report.pdf arrived (2 of 3).")
         );
-        assert_eq!(d.shares["a1"].active_downloads, 0);
-        assert_eq!(d.shares["a1"].completed, 2);
+        assert_eq!(d.links.shares["a1"].active_downloads, 0);
+        assert_eq!(d.links.shares["a1"].completed, 2);
         let ended = d.apply(Event::ShareEnded {
             id: "a1".into(),
             reason: EndReason::LimitReached,

@@ -7,6 +7,7 @@ pub mod chosen;
 mod claims;
 pub mod control;
 pub mod engine;
+pub mod follow;
 pub mod network;
 pub mod pinned;
 pub mod progress;
