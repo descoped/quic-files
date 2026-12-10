@@ -294,6 +294,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// The main window, shown from the menu bar panel or the Finder's share window.
+extension AppDelegate {
+    /// Opens the main window, or brings it to the front, from anywhere: the menu bar panel or the Finder's
+    /// "Share with Link" window, which leave the app in the background. Returns once it is on screen (or after
+    /// a second), so a window closed next is never the last one: that would drop the app from the Dock, or quit
+    /// it when the menu bar icon is hidden.
+    static func showMainWindow(_ open: () -> Void) async {
+        dismissMenuBarPanel()
+        // Activate first, before the window exists, so the switch from accessory to a regular app is under way;
+        // the main window is put in front below, once it is on screen.
+        activateForWindow()
+        // The opener a scene registered works from a window AppKit made, too; `open` before one has.
+        if let openMainWindow {
+            openMainWindow()
+        } else {
+            open()
+        }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while mainWindow() == nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if let window = mainWindow() {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// The main window, when it is on screen or in the Dock.
+    private static func mainWindow() -> NSWindow? {
+        NSApp.windows.first { window in
+            isAppWindow(window) && window.identifier?.rawValue.hasPrefix(MainWindowID.value) == true
+                && (window.isVisible || window.isMiniaturized)
+        }
+    }
+}
+
 /// The settings and history the app kept while it was called Share Files, under its old identifier.
 nonisolated enum OldSettings {
     static let oldDomain = "io.descoped.sharefiles.app"

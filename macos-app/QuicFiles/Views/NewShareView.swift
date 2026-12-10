@@ -291,8 +291,9 @@ private struct ShareOptionsForm: View {
             if let transfer = await store.direct.send(request) {
                 if store.newShareItem == item { store.newShareItem = nil }
                 store.selection = .transfer(transfer.id)
-                // From the menu bar, the transfer key is shown in the main window.
-                openWindow(id: MainWindowID.value)
+                // From the menu bar or the Finder, the transfer key is shown in the main window: open it before
+                // this form's window closes.
+                await AppDelegate.showMainWindow { openWindow(id: MainWindowID.value) }
                 cancel()
             }
         }

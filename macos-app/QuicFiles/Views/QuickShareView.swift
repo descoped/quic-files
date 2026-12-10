@@ -13,21 +13,29 @@ struct QuickShareView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let created {
-                Label(
-                    created.curl == nil ? "The link is on your clipboard" : "The curl command is on your clipboard",
-                    systemImage: "checkmark.circle.fill"
-                )
-                    .font(.headline)
-                    .foregroundStyle(.green)
-                if let share = store.shares.first(where: { $0.id == created.id }) {
-                    ShareRow(share: share)
+                if let ended = store.ended.first(where: { $0.id == created.id }) {
+                    // Stopped here or elsewhere, downloaded, expired, locked or failed: the link no longer works.
+                    Label("Sharing ended", systemImage: "stop.circle.fill")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                    Text("\(created.name): the link no longer works. \(ended.reason.sentence)")
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ShareRow(share: created)
+                    // Running; or, while the service connection reloads, briefly missing from the list.
+                    let share = store.shares.first { $0.id == created.id } ?? created
+                    Label(
+                        share.curl == nil ? "The link is on your clipboard" : "The curl command is on your clipboard",
+                        systemImage: "checkmark.circle.fill"
+                    )
+                        .font(.headline)
+                        .foregroundStyle(.green)
+                    ShareRow(share: share)
+                    Text("You can close this window: the share keeps running, and the menu bar icon shows how it goes.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("You can close this window: the share keeps running, and the menu bar icon shows how it goes.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
                     Button("Done", action: close)

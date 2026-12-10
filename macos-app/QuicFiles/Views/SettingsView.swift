@@ -1,4 +1,3 @@
-import Network
 import ServiceManagement
 import SwiftUI
 
@@ -116,7 +115,8 @@ private struct DirectSettings: View {
     @State private var error: String?
     @State private var saved = false
 
-    private var publicOK: Bool { publicAddress.isEmpty || IPv4Address(publicAddress) != nil || IPv6Address(publicAddress) != nil }
+    private var publicTyped: Bool { !publicAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var publicOK: Bool { !publicTyped || MeInfo.publicAddress(publicAddress) != nil }
     private var valid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty && (1024...65535).contains(port) && publicOK
     }
@@ -210,7 +210,7 @@ private struct DirectSettings: View {
         }
         me.name = name.trimmingCharacters(in: .whitespaces)
         me.port = UInt16(clamping: port)
-        me.public = publicAddress.isEmpty ? nil : publicAddress
+        me.public = MeInfo.publicAddress(publicAddress)
         me.receiveDir = contactsFolder
         me.reachableFromInternet = nil
         Task {

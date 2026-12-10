@@ -29,6 +29,10 @@ final class DirectStore {
 
     /// The transfer keys received with, so a failed transfer can be tried again: it resumes where it stopped.
     private var transferKeys: [String: ReceiveDirect] = [:]
+    /// The failed transfers being tried again now, by id.
+    private(set) var retrying: Set<String> = []
+    /// Why the last Try Again of a transfer was refused, by its id.
+    private(set) var retryError: [String: String] = [:]
 
     /// The daemon to talk to; set by `ShareStore`.
     var client: () async throws -> DaemonClient = { throw DaemonError.message("The sharing service is not running.") }
@@ -192,18 +196,26 @@ final class DirectStore {
         return started
     }
 
-    /// Tries a failed receive again with the same transfer key; what already arrived is kept, and it resumes.
+    /// Tries a failed receive again with the same transfer key, once at a time; what already arrived is kept.
     func retry(_ t: TransferInfo) async -> TransferInfo? {
-        guard let request = transferKeys[t.id] else {
+        guard let request = transferKeys[t.id], !retrying.contains(t.id) else {
             return nil
         }
-        let again = await starting { try await $0.receiveDirect(request) }
-        if let again {
+        retrying.insert(t.id)
+        retryError[t.id] = nil
+        defer { retrying.remove(t.id) }
+        do {
+            let again = try await client().receiveDirect(request)
+            updated(again)
             transferKeys[again.id] = request
             log[again.id] = (log[t.id] ?? []) + [ActivityEntry(at: Date(), symbol: "arrow.clockwise", text: "Trying again.")]
             forget(t.id)
+            return again
+        } catch {
+            retryError[t.id] = error.localizedDescription
+            note(t.id, "exclamationmark.triangle", "Could not try again: \(error.localizedDescription)")
+            return nil
         }
-        return again
     }
 
     func canRetry(_ t: TransferInfo) -> Bool {
@@ -235,6 +247,7 @@ final class DirectStore {
         log[id] = nil
         speed[id] = nil
         transferKeys[id] = nil
+        retryError[id] = nil
         saveHistory()
     }
 

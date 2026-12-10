@@ -45,6 +45,24 @@ struct APITests {
         #expect(share.allow == ["name@example.com"])
         #expect(Format.access(share) == "Email PIN + Passphrase")
         #expect(Format.downloads(share) == "0 of 2 downloads")
+        // A service from before sealed links leaves `sealed` out: its links were plain, as the Rust type reads it.
+        #expect(!share.sealed)
+        for sealed in [true, false] {
+            let marked = json.replacingOccurrences(of: #""active_downloads":0"#,
+                                                   with: #""active_downloads":0,"sealed":\#(sealed)"#)
+            #expect(try decoder.decode(ShareInfo.self, from: Data(marked.utf8)).sealed == sealed)
+        }
+    }
+
+    /// A `--local` link opens only on this Mac; a network link is never one, whatever its address.
+    @Test func knowsALinkOnlyThisMacOpens() {
+        for link in ["http://127.0.0.1:52011/9f2c#key", "http://[::1]:8080/9f2c", "http://localhost:1/x", "http://127.8.0.1"] {
+            #expect(ShareInfo.isLoopbackLink(link), "\(link)")
+        }
+        for link in ["https://quiet-river-1234.trycloudflare.com/acb0#k", "https://198.51.100.20:4433/abc",
+                     "http://127.example.com/x", "http://[::2]:8080/x", "http://localhost.example.com/"] {
+            #expect(!ShareInfo.isLoopbackLink(link), "\(link)")
+        }
     }
 
     @Test func writesARequestTheDaemonReads() throws {
@@ -99,6 +117,76 @@ struct StoreTests {
         #expect(store.ended.first?.name == "report.pdf")
         #expect(store.ended.first?.reason == .limitReached)
     }
+
+    /// Try Again while the service does not answer: the attempt it replaces is cancelled, and a cancelled
+    /// request is no failure to show over the new attempt.
+    @Test(.timeLimit(.minutes(1))) func tryAgainIsNoFailure() async throws {
+        let silent = try SilentPort()
+        let store = ShareStore(persistHistory: false)
+        store.connect = { DaemonClient(control: ControlInfo(port: silent.port, token: "t", pid: 1)) }
+        store.start()
+        try await Task.sleep(for: .milliseconds(300)) // the first attempt waits for an answer
+        store.retry()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.connection == .connecting)
+        silent.close()
+        await store.stopService()
+    }
+}
+
+/// A TCP port on 127.0.0.1 that takes connections and never answers, as a service that hangs.
+private struct SilentPort {
+    let fd: Int32
+    let port: UInt16
+
+    init() throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let fd = fd
+        let listening = withUnsafeMutablePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                bind(fd, address, len) == 0 && listen(fd, 8) == 0 && getsockname(fd, address, &len) == 0
+            }
+        }
+        guard fd >= 0, listening else {
+            if fd >= 0 {
+                Darwin.close(fd)
+            }
+            throw DaemonError.message("no port to listen on")
+        }
+        port = UInt16(bigEndian: addr.sin_port)
+    }
+
+    func close() {
+        Darwin.close(fd)
+    }
+}
+
+/// The public address in Settings is what the service reads as an IP address (Rust's `IpAddr`), or it is
+/// refused before it is sent: the service's refusal reads as an app of another version.
+struct PublicAddressTests {
+    @Test func takesWhatTheServiceTakes() {
+        let taken = [
+            "203.0.113.10": "203.0.113.10", " 203.0.113.10 \n": "203.0.113.10", "0.0.0.0": "0.0.0.0",
+            "255.255.255.255": "255.255.255.255", "2001:db8::1": "2001:db8::1", "::1": "::1", "::": "::",
+            "::ffff:203.0.113.10": "::ffff:203.0.113.10", "FE80::1": "FE80::1", "1:2:3:4:5:6:7:8": "1:2:3:4:5:6:7:8",
+        ]
+        for (typed, address) in taken {
+            #expect(MeInfo.publicAddress(typed) == address, "\(typed)")
+        }
+        let refused = [
+            "", " ", "1", "203.0.113", "010.0.0.1", "1.2.3.04", "256.1.1.1", "1.2.3.4.5", "1..2.3", "0x7f.0.0.1",
+            "fe80::1%en0", "2001:db8::1%lo0", "[::1]", "::ffff:010.0.0.1", "2001:db8::g", "1.2.3.4 5", "+1.2.3.4",
+            "\u{0661}.2.3.4", "1:2:3:4:5:6:7:8:9", "12345::1", "example.com",
+        ]
+        for typed in refused {
+            #expect(MeInfo.publicAddress(typed) == nil, "\(typed)")
+        }
+    }
 }
 
 struct FolderSelectionTests {
@@ -136,6 +224,17 @@ struct FolderSelectionTests {
             let error = try #require(selection.loadError)
             #expect(error.contains(locked.isEmpty ? "Trip" : "raw"))
         }
+    }
+
+    /// A named pipe (or a socket, or a device) is no file: the service shares only regular files, so the
+    /// chooser must not offer it, nor count it.
+    @Test func onlyRegularFilesAreOffered() async throws {
+        let folder = try trip()
+        #expect(mkfifo(folder.appending(path: "day 2/pipe").path, 0o600) == 0)
+        let selection = FolderSelection(folder: folder)
+        await selection.load()
+        #expect(selection.include == ["day 1/a.jpg", "day 1/raw/a.dng", "day 2/b.jpg", "notes.txt"])
+        #expect(selection.chosenFiles == 4)
     }
 
     @Test func aFileThatTurnsUpLaterIsNotShared() async throws {

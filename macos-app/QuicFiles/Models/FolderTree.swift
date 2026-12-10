@@ -14,14 +14,15 @@ nonisolated struct FileNode: Identifiable, Sendable {
     /// Nil for a file; `OutlineGroup` shows no disclosure triangle then.
     let children: [FileNode]?
 
-    /// Reads `folder` as the daemon would zip it: symbolic links and `.DS_Store` are left out.
+    /// Reads `folder` as the daemon would zip it: only regular files, so symbolic links, named pipes, sockets
+    /// and devices are left out, and so is `.DS_Store`.
     /// A folder that cannot be read, here or further down, is an error: it would be left out unseen.
     static func read(_ folder: URL) throws -> FileNode {
         try read(folder, rel: "")
     }
 
     private static func read(_ url: URL, rel: String) throws -> FileNode {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         let entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)
         var children: [FileNode] = []
         let sorted = entries.sorted {
@@ -36,7 +37,7 @@ nonisolated struct FileNode: Identifiable, Sendable {
             let path = rel.isEmpty ? name : "\(rel)/\(name)"
             if values?.isDirectory == true {
                 children.append(try read(entry, rel: path))
-            } else {
+            } else if values?.isRegularFile == true {
                 let size = UInt64(values?.fileSize ?? 0)
                 children.append(FileNode(id: path, name: name, isFolder: false, size: size, files: [path], children: nil))
             }

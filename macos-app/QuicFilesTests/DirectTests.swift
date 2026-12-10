@@ -179,6 +179,30 @@ struct DirectTests {
         #expect(store.contactsMessage == "Kari's PC is a contact now.")
     }
 
+    /// "Not the Same" (or a joiner gone before the end) puts the invite back to waiting: it shows again, and the
+    /// next person who joins is asked about once more.
+    @Test
+    func aDeclinedCodeGoesBackToTheInvite() {
+        let store = DirectStore()
+        var asked: [String?] = []
+        store.pairingAttention = { asked.append($0.peer) }
+        var pairing = PairingInfo(id: "p1", role: .invite, state: .confirmCode, code: "123 456", invite: "qf1p-abc",
+                                  peer: "Someone", message: nil, createdAt: 1)
+        store.apply(.pairingUpdated(pairing))
+        pairing.state = .waiting
+        pairing.code = nil
+        pairing.peer = nil
+        pairing.message = "The codes were not the same. The invite still works."
+        store.apply(.pairingUpdated(pairing))
+        #expect(store.pairings.first?.state == .waiting)
+        #expect(store.pairings.first?.invite == "qf1p-abc")
+        pairing.state = .confirmCode
+        pairing.code = "654 321"
+        pairing.peer = "Kari's PC"
+        store.apply(.pairingUpdated(pairing))
+        #expect(asked == ["Someone", "Kari's PC"])
+    }
+
     @Test
     func finishedTransfersAreKeptWithoutTheirTransferKeys() throws {
         let suite = "quicfiles-test-\(UUID().uuidString)"
