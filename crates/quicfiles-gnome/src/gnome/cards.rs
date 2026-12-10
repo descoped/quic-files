@@ -277,8 +277,8 @@ impl TransferCard {
                 ));
             }
         }
-        if !t.finished() && t.state != TransferState::Waiting && !t.message.is_empty() {
-            body.append(&widgets::dim(&t.message));
+        if let Some(note) = t.note() {
+            body.append(&widgets::dim(note));
         }
     }
 }
@@ -387,13 +387,17 @@ impl Card for PairingCard {
     }
 }
 
-/// A running link: what it is, who can read it, the link or command to give, and what can be changed.
+/// A running link: what it is, who can read it, the link or command to give, how far a download has come,
+/// and what can be changed.
 pub struct LinkCard {
     list: gtk::ListBox,
     header: adw::ActionRow,
     icon: gtk::Image,
     menu: gtk::MenuButton,
     body: gtk::Box,
+    downloading: gtk::ListBoxRow,
+    bar: gtk::ProgressBar,
+    progress: gtk::Label,
     checksum: adw::ActionRow,
     copy_checksum: gtk::Button,
     drawn: RefCell<Option<(state::LinkKind, String, String)>>,
@@ -422,6 +426,14 @@ impl Card for LinkCard {
         list.append(&header);
         let (row, body) = widgets::body_row();
         list.append(&row);
+        // Updated in place, twice a second, apart from the body.
+        let (downloading, progress_box) = widgets::body_row();
+        let bar = gtk::ProgressBar::new();
+        progress_box.append(&bar);
+        let progress = widgets::text("", &["dim-label", "numeric"]);
+        progress_box.append(&progress);
+        downloading.set_visible(false);
+        list.append(&downloading);
         let checksum = adw::ActionRow::builder()
             .title("SHA-256")
             .subtitle_selectable(true)
@@ -441,6 +453,9 @@ impl Card for LinkCard {
             icon,
             menu,
             body,
+            downloading,
+            bar,
+            progress,
             checksum,
             copy_checksum,
             drawn: RefCell::default(),
@@ -457,6 +472,9 @@ impl Card for LinkCard {
         self.checksum.set_subtitle(&l.sha256);
         self.copy_checksum
             .set_action_target_value(Some(&l.sha256.to_variant()));
+        self.downloading.set_visible(!l.progress.is_empty());
+        self.bar.set_fraction(l.fraction);
+        self.progress.set_label(&l.progress);
 
         let drawn = (l.kind, l.shown().to_owned(), l.curl_windows.clone());
         if self.drawn.borrow().as_ref() == Some(&drawn) {

@@ -80,6 +80,7 @@ pub fn run() -> std::process::ExitCode {
         shown,
         move |gapp| {
             if let Some(app) = shown.borrow().as_ref() {
+                app.background.set(false);
                 app.ui.window.present();
                 return;
             }
@@ -88,16 +89,37 @@ pub fn run() -> std::process::ExitCode {
             *shown.borrow_mut() = Some(app);
         }
     ));
+    // A notification's click. Added before the app runs: D-Bus starts QuicFiles for a click after it ended,
+    // and then asks for this action without activating it, so the action opens the window first.
+    let show_page = gio::SimpleAction::new("show-page", Some(glib::VariantTy::STRING));
+    show_page.connect_activate(glib::clone!(
+        #[strong]
+        shown,
+        #[weak]
+        gapp,
+        move |_, v| {
+            let Some(page) = v.and_then(|v| v.str()).and_then(Page::from_id) else {
+                return;
+            };
+            gapp.activate();
+            if let Some(app) = shown.borrow().as_ref() {
+                app.show_page(page, true);
+            }
+        }
+    ));
+    gapp.add_action(&show_page);
     let code = gapp.run();
 
     // Closing the window stops the service too, unless links are running, files are on their way or an
-    // invite waits: those go on, and the window finds them again when it opens.
+    // invite waits: those go on, and the window finds them again when it opens. The Flatpak's sandbox ends
+    // with this program and takes the service with it, so there it is always stopped properly; a busy one
+    // kept QuicFiles open in the background until it was done, unless QuicFiles was quit.
     if let Some(app) = shown.borrow_mut().take() {
         if let Some(task) = app.follow.borrow_mut().take() {
             task.abort();
         }
         if let Some(client) = app.client()
-            && !app.data.borrow().busy()
+            && (in_flatpak() || !app.data.borrow().busy())
         {
             let stopped = rt.block_on(async {
                 tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await
@@ -116,10 +138,20 @@ pub fn run() -> std::process::ExitCode {
     }
 }
 
+/// Whether QuicFiles runs as a Flatpak, in its sandbox.
+fn in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
 pub struct App {
     rt: tokio::runtime::Handle,
     gapp: adw::Application,
     ui: Ui,
+    /// The window was closed while links, transfers or invites went on, in the Flatpak: it is hidden, and
+    /// QuicFiles stays in the background until they are done.
+    background: Cell<bool>,
+    /// The Background portal's answer, awaited.
+    background_request: RefCell<Option<gio::SignalSubscription>>,
     client: Arc<RwLock<Option<Client>>>,
     follow: RefCell<Option<tokio::task::JoinHandle<()>>>,
     data: RefCell<Data>,
@@ -142,6 +174,8 @@ impl App {
             rt,
             gapp: gapp.clone(),
             ui,
+            background: Cell::new(false),
+            background_request: RefCell::default(),
             client: Arc::default(),
             follow: RefCell::default(),
             data: RefCell::default(),
@@ -198,6 +232,7 @@ impl App {
                 }
                 self.set_me(me);
                 self.render();
+                self.end_background_when_done();
             }
             Msg::Event(event) => {
                 let effects = self.data.borrow_mut().apply(*event);
@@ -210,8 +245,96 @@ impl App {
                     }
                 }
                 self.render();
+                self.end_background_when_done();
             }
         }
+    }
+
+    /// Closing the window in the Flatpak while links run, files are on their way or an invite waits: the
+    /// sandbox would end with this program and take the service and its cloudflared with it, so the window
+    /// hides and QuicFiles stays in the background, asking the desktop to let it. True when it hid.
+    fn go_to_background(self: &Rc<Self>) -> bool {
+        if self.background.get() || !in_flatpak() || !self.data.borrow().busy() {
+            return false;
+        }
+        self.background.set(true);
+        self.ui.window.set_visible(false);
+        self.request_background();
+        true
+    }
+
+    /// In the background and nothing left to do: the window closes for good, and QuicFiles ends.
+    fn end_background_when_done(&self) {
+        if self.background.get() && !self.data.borrow().busy() {
+            self.ui.window.close();
+        }
+    }
+
+    /// Asks the desktop's Background portal to let QuicFiles run without a window. Allowed, nothing is shown
+    /// (or once, the first time); refused in the system's settings, the window comes back and says why, as
+    /// the desktop would end QuicFiles, and the shares with it.
+    fn request_background(self: &Rc<Self>) {
+        const PORTAL: &str = "org.freedesktop.portal.Desktop";
+        let Some(bus) = self.gapp.dbus_connection() else {
+            return;
+        };
+        let options = glib::VariantDict::new(None);
+        options.insert(
+            "reason",
+            "QuicFiles keeps your links, transfers and invites going after its window closes.",
+        );
+        options.insert("autostart", false);
+        let token = format!("quicfiles{}", std::process::id());
+        options.insert("handle_token", token.as_str());
+        // The portal answers on this request's object path, made of the bus name and the token.
+        let sender = bus
+            .unique_name()
+            .map(|n| n.trim_start_matches(':').replace('.', "_"))
+            .unwrap_or_default();
+        let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+        let weak = Rc::downgrade(self);
+        let answer = bus.subscribe_to_signal(
+            Some(PORTAL),
+            Some("org.freedesktop.portal.Request"),
+            Some("Response"),
+            Some(&path),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let Some(app) = weak.upgrade() else { return };
+                app.background_request.take();
+                let allowed = signal
+                    .parameters
+                    .get::<(u32, glib::VariantDict)>()
+                    .and_then(|(_, results)| results.lookup::<bool>("background").ok().flatten())
+                    .unwrap_or(true);
+                if !allowed && app.background.replace(false) {
+                    app.ui.window.present();
+                    app.toast(
+                        "The system's settings do not let QuicFiles run in the background, so its window stays \
+                         open while links run, files are on their way or an invite waits.",
+                    );
+                }
+            },
+        );
+        *self.background_request.borrow_mut() = Some(answer);
+        let parameters = glib::Variant::tuple_from_iter(["".to_variant(), options.end()]);
+        bus.call(
+            Some(PORTAL),
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Background",
+            "RequestBackground",
+            Some(&parameters),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            None::<&gio::Cancellable>,
+            |result| {
+                if let Err(e) = result {
+                    eprintln!("QuicFiles could not ask to run in the background: {e}");
+                }
+            },
+        );
     }
 
     fn set_status(&self, text: String, connected: bool) {
@@ -813,12 +936,6 @@ impl App {
         });
         add(gapp, self, "about", None, |app, _| app.about());
         add(gapp, self, "quit", None, |app, _| app.ui.window.close());
-        add(gapp, self, "show-page", string, |app, v| {
-            if let Some(page) = v.and_then(|v| v.str()).and_then(Page::from_id) {
-                app.show_page(page, true);
-                app.ui.window.present();
-            }
-        });
         gapp.set_accels_for_action("app.preferences", &["<Control>comma"]);
         gapp.set_accels_for_action("app.quit", &["<Control>q"]);
         gapp.set_accels_for_action("window.close", &["<Control>w"]);
@@ -961,6 +1078,15 @@ impl App {
     fn connect_widgets(self: &Rc<Self>) {
         let ui = &self.ui;
         let weak = Rc::downgrade(self);
+
+        ui.window.connect_close_request(glib::clone!(
+            #[strong]
+            weak,
+            move |_| match weak.upgrade() {
+                Some(app) if app.go_to_background() => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
+            }
+        ));
 
         ui.sidebar.connect_row_activated(glib::clone!(
             #[strong]
