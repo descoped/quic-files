@@ -1769,6 +1769,7 @@ mod tests {
         .unwrap();
         let mut raw = Vec::new();
         conn.read_to_end(&mut raw).await.unwrap();
+        assert!(raw.len() >= 12, "no status line: {raw:?}");
         String::from_utf8_lossy(&raw[9..12]).parse().unwrap()
     }
 

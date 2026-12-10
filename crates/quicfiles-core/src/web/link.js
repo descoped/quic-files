@@ -11,9 +11,15 @@
   const $ = (id) => document.getElementById(id);
   const EVERY = 3000;
   const WATCH = 10 * 60 * 1000;
-  let until = Date.now() + WATCH;
+  let until = 0;
   let why = null;
   let shown = false;
+  let timer = null;
+
+  function stop() {
+    clearInterval(timer);
+    timer = null;
+  }
 
   // A download under way in this page finishes first: its own end says more than the link's.
   const busy = () => $("bar")?.hidden === false;
@@ -34,7 +40,7 @@
 
   function show() {
     shown = true;
-    clearInterval(timer);
+    stop();
     for (const id of ["go", "dl"]) {
       const button = $(id);
       if (button) {
@@ -57,6 +63,7 @@
     }
     if (!why) {
       if (Date.now() > until) {
+        stop(); // A click, or the page coming back into view, starts watching again.
         return;
       }
       let res;
@@ -81,11 +88,15 @@
   }
 
   function watch() {
+    if (shown) {
+      return;
+    }
     until = Date.now() + WATCH;
+    timer ??= setInterval(checkNow, EVERY);
     checkNow();
   }
 
-  const timer = setInterval(checkNow, EVERY);
+  watch();
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       watch();
