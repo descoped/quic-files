@@ -59,7 +59,7 @@ struct APITests {
         for link in ["http://127.0.0.1:52011/9f2c#key", "http://[::1]:8080/9f2c", "http://localhost:1/x", "http://127.8.0.1"] {
             #expect(ShareInfo.isLoopbackLink(link), "\(link)")
         }
-        for link in ["https://quiet-river-1234.trycloudflare.com/acb0#k", "https://192.168.1.20:4433/abc",
+        for link in ["https://quiet-river-1234.trycloudflare.com/acb0#k", "https://198.51.100.20:4433/abc",
                      "http://127.example.com/x", "http://[::2]:8080/x", "http://localhost.example.com/"] {
             #expect(!ShareInfo.isLoopbackLink(link), "\(link)")
         }
@@ -153,6 +153,9 @@ private struct SilentPort {
             }
         }
         guard fd >= 0, listening else {
+            if fd >= 0 {
+                Darwin.close(fd)
+            }
             throw DaemonError.message("no port to listen on")
         }
         port = UInt16(bigEndian: addr.sin_port)

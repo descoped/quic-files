@@ -302,6 +302,8 @@ extension AppDelegate {
     /// it when the menu bar icon is hidden.
     static func showMainWindow(_ open: () -> Void) async {
         dismissMenuBarPanel()
+        // Activate first, before the window exists, so the switch from accessory to a regular app is under way;
+        // the main window is put in front below, once it is on screen.
         activateForWindow()
         // The opener a scene registered works from a window AppKit made, too; `open` before one has.
         if let openMainWindow {
