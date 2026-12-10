@@ -75,12 +75,17 @@
     }
   }
 
-  function watch() {
-    until = Date.now() + WATCH;
-    check();
+  // A check that fails changes nothing on the page; the next one tries again.
+  function checkNow() {
+    check().catch(() => {});
   }
 
-  const timer = setInterval(check, EVERY);
+  function watch() {
+    until = Date.now() + WATCH;
+    checkNow();
+  }
+
+  const timer = setInterval(checkNow, EVERY);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       watch();
