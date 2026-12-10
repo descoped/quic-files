@@ -187,7 +187,8 @@
         $("count").textContent = `${human(m.done)} of ${human(meta.size)}${speed}`;
         say("");
       } else if (m.type === "retry") {
-        say(`The connection dropped. Trying again in ${Math.round(m.wait / 1000)} s; nothing received is lost.`);
+        const why = m.busy ? "Someone else is downloading this just now." : "The connection dropped.";
+        say(`${why} Trying again in ${Math.round(m.wait / 1000)} s; nothing received is lost.`);
       } else if (m.type === "error") {
         removeEventListener("beforeunload", leaving);
         worker.terminate();

@@ -37,7 +37,8 @@ downloads; Firefox gives a site about a tenth of the disk.
 ## Who may open it, and for how long
 
 - **Downloads:** the link stops after its last allowed download. A download counts when it finishes, so a dropped
-  one can resume.
+  one can resume. While it is under way it holds one of the downloads left, so a second person with the same link
+  waits rather than getting a copy beyond the limit.
 - **Time:** the link stops at its expiry, at most 30 days.
 - **People:** limit it to email addresses (or a whole `*@domain`), who then get a PIN by email, and add a passphrase;
   five wrong passphrases end the share.

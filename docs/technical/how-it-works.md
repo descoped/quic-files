@@ -29,7 +29,9 @@ The apps and the command line talk to the service through its [control API](cont
 
 ## How a share ends
 
-A share ends after its download limit (a download counts when it finishes, so a dropped one can resume), its expiry
+A share ends after its download limit (a download counts when it finishes, so a dropped one can resume; while it is
+under way it holds one of the downloads left, so no more people finish than the limit allows, and a dropped one stays
+its recipient's for two minutes), its expiry
 (at most 30 days), five wrong passphrases, or when you stop it.
 
 A shared folder is zipped into the service's own folder first and deleted when the share ends. Before zipping, the

@@ -71,8 +71,9 @@ or only what is ticked (`include` in `CreateShare`, paths relative to the folder
 zip. The app names each ticked file, so a file that turns up in the folder after the tree was shown is not
 shared: nobody saw it to choose it.
 
-A share ends after its download limit (a download counts when it finishes, so a dropped one can resume),
-its expiry (at most 30 days), five wrong passphrases, or `quicfiles stop`. A shared folder is zipped into
+A share ends after its download limit (a download counts when it finishes, so a dropped one can resume; while
+it is under way it holds one of the downloads left, so no more people finish than the limit allows, and a
+dropped one stays its recipient's for two minutes), its expiry (at most 30 days), five wrong passphrases, or `quicfiles stop`. A shared folder is zipped into
 the daemon's own folder first and deleted when the share ends. Before zipping, the daemon checks that the
 disk holds the zip with room to spare (512 MB at least), and refuses at once if not; a direct transfer
 checks the receiving disk the same way before the first byte. The daemon's log is cut back to its last

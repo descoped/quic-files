@@ -34,6 +34,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     api::{EndReason, Event},
+    claims::Claims,
     network::Peer,
     progress::Progress,
     sealed::{self, Meta, Seal},
@@ -49,6 +50,8 @@ const SEALED_CSP: &str = "default-src 'none'; script-src 'self'; worker-src 'sel
 style-src 'unsafe-inline'; img-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 /// A piece asked for after this long without one starts a new download, for the owner's events.
 const NEW_DOWNLOAD_AFTER_SECS: u64 = 60;
+/// The cookie that tells one recipient's browser from another's.
+const VISITOR: &str = "qf_visitor";
 
 /// What a sealed share holds: its key and its description, sealed once.
 pub struct Sealed {
@@ -91,6 +94,8 @@ pub struct Share {
     /// Signalled when the owner changes the expiry.
     pub changed: Notify,
     pub completed: AtomicU32,
+    /// Whose the downloads under way are.
+    claims: std::sync::Mutex<Claims>,
     pub passphrase: Option<String>,
     pub wrong_passphrases: AtomicU32,
     /// Held from the lockout check to the count of a wrong guess, so guesses sent at once cannot all pass
@@ -136,6 +141,7 @@ impl Share {
             expires_at: AtomicU64::new(expires_at),
             changed: Notify::new(),
             completed: AtomicU32::new(0),
+            claims: std::sync::Mutex::default(),
             passphrase,
             wrong_passphrases: AtomicU32::new(0),
             guessing: std::sync::Mutex::new(()),
@@ -200,14 +206,61 @@ impl Share {
         if self.passphrase.is_none() {
             return true;
         }
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|pair| pair.trim().split_once('='))
-            .any(|(k, v)| k == COOKIE && secret_matches(v, &self.session))
+        cookies(headers, COOKIE).any(|v| secret_matches(v, &self.session))
     }
+
+    /// Whether `who` gets bytes of the file: not while the downloads left are all others' to finish.
+    fn hold(&self, who: &str) -> bool {
+        let mut claims = self.claims.lock().expect("claims lock");
+        let left = self
+            .max_downloads
+            .load(Ordering::SeqCst)
+            .saturating_sub(self.completed.load(Ordering::SeqCst));
+        claims.take(who, left, crate::util::now_secs())
+    }
+}
+
+/// The values of the cookie `name` the request carries.
+fn cookies<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter_map(move |(k, v)| (k == name).then_some(v))
+}
+
+/// Who a download is for: the browser the link's page marked, else (curl) the address it comes from.
+fn recipient(headers: &HeaderMap, peer: Option<Peer>) -> String {
+    cookies(headers, VISITOR).next().map_or_else(
+        || downloader(headers, peer),
+        |mark| format!("browser {mark}"),
+    )
+}
+
+/// Marks a browser that does not carry a mark yet, so that two behind one address are two recipients.
+fn mark(share: &Share, token: &str, headers: &HeaderMap, mut res: Response) -> Response {
+    if cookies(headers, VISITOR).next().is_none()
+        && let Ok(mark) = crate::util::random_hex(8)
+    {
+        let secure = if share.https { "; Secure" } else { "" };
+        let cookie = format!("{VISITOR}={mark}; Path=/{token}; HttpOnly; SameSite=Lax{secure}");
+        res.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie).expect("cookie is ASCII"),
+        );
+    }
+    res
+}
+
+/// The answer to someone for whom no download is left while others' are under way.
+fn busy() -> Response {
+    page(
+        StatusCode::LOCKED,
+        "Someone else is downloading",
+        "<h1>Someone else is downloading this</h1><p>Try again in a few minutes.</p>",
+    )
 }
 
 pub fn router(share: Arc<Share>) -> Router {
@@ -295,7 +348,7 @@ async fn landing(
         return passphrase_page(&share, &token, None, StatusCode::OK);
     }
     if share.sealed.is_some() {
-        return sealed_page(&token);
+        return mark(&share, &token, &headers, sealed_page(&token));
     }
     let name = html_escape(&share.source.name);
     let what = match share.source.zipped_files {
@@ -306,7 +359,7 @@ async fn landing(
         ),
         None => human_size(share.source.len),
     };
-    page(
+    let res = page(
         StatusCode::OK,
         &share.source.name,
         &format!(
@@ -314,7 +367,8 @@ async fn landing(
 <p class="sum">SHA-256 to check the file arrived intact:<br><code>{sha}</code></p>"#,
             sha = share.sha256
         ),
-    )
+    );
+    mark(&share, &token, &headers, res)
 }
 
 #[derive(Deserialize)]
@@ -463,14 +517,21 @@ async fn download(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
+    let peer = extensions.get::<ConnectInfo<Peer>>().map(|c| c.0);
+    let who = recipient(&headers, peer);
+    if !share.hold(&who) {
+        return busy();
+    }
+
     share.emit(Event::DownloadStarted {
         id: share.id.clone(),
-        from: downloader(&headers, extensions.get::<ConnectInfo<Peer>>().map(|c| c.0)),
+        from: downloader(&headers, peer),
         resumed_at_percent: (start > 0).then(|| share.progress.percent(start)),
     });
 
     let stream = Tracked::new(
         share.clone(),
+        who,
         Box::pin(ReaderStream::with_capacity(
             file.take(end - start),
             64 * 1024,
@@ -615,6 +676,11 @@ async fn sealed_chunk(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
+    let who = recipient(&headers, None);
+    if !share.hold(&who) {
+        return busy();
+    }
+
     // Pieces asked for one after another are one download; the first, or one after a long pause, starts one.
     let now = crate::util::now_secs();
     let before = sealed.last_piece_at.swap(now, Ordering::SeqCst);
@@ -629,6 +695,7 @@ async fn sealed_chunk(
     let body_len = body.len() as u64;
     let stream = Tracked::new(
         share.clone(),
+        who,
         Box::pin(Pieces {
             data: body.into(),
             at: 0,
@@ -684,6 +751,8 @@ type ByteStream = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>;
 struct Tracked {
     inner: ByteStream,
     share: Arc<Share>,
+    /// Whose download it is part of.
+    who: String,
     /// Where in the file this response starts.
     base: u64,
     /// How much of the file it carries.
@@ -699,6 +768,7 @@ struct Tracked {
 impl Tracked {
     fn new(
         share: Arc<Share>,
+        who: String,
         inner: ByteStream,
         base: u64,
         plain_len: u64,
@@ -709,6 +779,7 @@ impl Tracked {
         Tracked {
             inner,
             share,
+            who,
             base,
             plain_len,
             body_len,
@@ -727,7 +798,7 @@ impl Tracked {
         if !self.finished {
             self.finished = true;
             if self.sent == self.body_len && self.completes {
-                completed(&self.share);
+                completed(&self.share, &self.who);
             }
         }
     }
@@ -761,6 +832,11 @@ impl Stream for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.share.progress.end();
+        self.share
+            .claims
+            .lock()
+            .expect("claims lock")
+            .let_go(&self.who, crate::util::now_secs());
         if !self.finished {
             self.share.emit(Event::DownloadInterrupted {
                 id: self.share.id.clone(),
@@ -770,8 +846,13 @@ impl Drop for Tracked {
     }
 }
 
-fn completed(share: &Share) {
-    let n = share.completed.fetch_add(1, Ordering::SeqCst) + 1;
+fn completed(share: &Share, who: &str) {
+    let n = {
+        // Counted and no longer held in one step, so nobody is let in between the two.
+        let mut claims = share.claims.lock().expect("claims lock");
+        claims.done(who);
+        share.completed.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let max = share.max_downloads.load(Ordering::SeqCst);
     share.emit(Event::DownloadCompleted {
         id: share.id.clone(),
@@ -941,11 +1022,124 @@ mod tests {
         assert_eq!(share.completed.load(Ordering::SeqCst), 0);
     }
 
+    /// A one-download link is one person's once they have started: someone else gets nothing while that
+    /// download is under way, though it has not been counted yet. The one who started may go on with it.
+    #[tokio::test]
+    async fn only_as_many_people_download_as_the_link_allows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.bin");
+        std::fs::write(&path, vec![7u8; 64 << 20]).unwrap();
+        for sealed in [false, true] {
+            let (events, _) = broadcast::channel(256);
+            let source = Source::prepare(&path, dir.path(), &[]).unwrap();
+            let seal = Sealed::new(Seal::new().unwrap(), &source, &"0".repeat(64)).unwrap();
+            let share = Arc::new(Share::new(
+                "t".into(),
+                source,
+                "0".repeat(64),
+                "tok".into(),
+                1,
+                u64::MAX,
+                None,
+                "s".into(),
+                false,
+                events,
+                sealed.then_some(seal),
+            ));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(axum::serve(listener, router(share.clone())).into_future());
+            let what = if sealed {
+                "/tok/chunk/0"
+            } else {
+                "/tok/download"
+            };
+
+            // The first one starts, and reads only the beginning.
+            let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
+            first
+                .write_all(
+                    format!(
+                        "GET {what} HTTP/1.1\r\nHost: x\r\ncf-connecting-ip: 192.0.2.1\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            first.read_exact(&mut [0u8; 1024]).await.unwrap();
+
+            let other = "cf-connecting-ip: 192.0.2.2\r\n";
+            assert_eq!(get_with(addr, what, other).await.0, 423, "{what}");
+            // The first one's connection drops: it is still theirs to go on with, and they can.
+            drop(first);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(get_with(addr, what, other).await.0, 423, "{what}");
+            let (status, ..) = get_with(addr, what, "cf-connecting-ip: 192.0.2.1\r\n").await;
+            assert_eq!(status, 200, "{what}");
+        }
+    }
+
+    /// Two browsers behind one address are two people: the page gives each its own mark.
+    #[tokio::test]
+    async fn browsers_behind_one_address_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.bin");
+        std::fs::write(&path, vec![7u8; 64 << 20]).unwrap();
+        let (events, _) = broadcast::channel(64);
+        let share = Arc::new(Share::new(
+            "t".into(),
+            Source::prepare(&path, dir.path(), &[]).unwrap(),
+            "0".repeat(64),
+            "tok".into(),
+            1,
+            u64::MAX,
+            None,
+            "s".into(),
+            false,
+            events,
+            None,
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, router(share.clone())).into_future());
+
+        let mut marks = Vec::new();
+        for _ in 0..2 {
+            let (_, head, _) = get_with(addr, "/tok", "").await;
+            let mark = head
+                .lines()
+                .find_map(|l| l.strip_prefix("set-cookie: "))
+                .and_then(|c| c.split(';').next())
+                .expect("the page marks the browser")
+                .to_owned();
+            marks.push(format!("cookie: {mark}\r\n"));
+        }
+        let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
+        first
+            .write_all(
+                format!("GET /tok/download HTTP/1.1\r\nHost: x\r\n{}\r\n", marks[0]).as_bytes(),
+            )
+            .await
+            .unwrap();
+        first.read_exact(&mut [0u8; 1024]).await.unwrap();
+        assert_eq!(get_with(addr, "/tok/download", &marks[1]).await.0, 423);
+    }
+
     /// A GET over a fresh connection: the status, the headers as text, and the body.
     async fn get(addr: std::net::SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
+        get_with(addr, path, "").await
+    }
+
+    /// The same, with header lines of its own, each ending in CRLF.
+    async fn get_with(
+        addr: std::net::SocketAddr,
+        path: &str,
+        headers: &str,
+    ) -> (u16, String, Vec<u8>) {
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         conn.write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n")
+                .as_bytes(),
         )
         .await
         .unwrap();
