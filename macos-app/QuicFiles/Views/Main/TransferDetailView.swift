@@ -132,7 +132,14 @@ struct TransferDetailView: View {
                             }
                         }
                     }
+                    .disabled(direct.retrying.contains(transfer.id))
                     .help("Connect again with the same transfer key; what already arrived is kept")
+                    if let error = direct.retryError[transfer.id] {
+                        Text("Could not try again: \(error)")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         case .cancelled:

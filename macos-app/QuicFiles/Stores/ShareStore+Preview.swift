@@ -13,13 +13,13 @@ extension ShareStore {
             id: "6db31a8d", name: "Trip photos.zip", path: "/Users/me/Pictures/Trip photos", len: 432_300_000,
             zippedFiles: 214, sha256: "90404efe", link: "https://quiet-river-1234.trycloudflare.com/9f2c4be41a",
             createdAt: now, expiresAt: now + 86_000, maxDownloads: 1, completed: 0,
-            allow: ["name@example.com"], passphrase: true, activeDownloads: 0
+            allow: ["name@example.com"], passphrase: true, activeDownloads: 0, sealed: true
         )
         let report = ShareInfo(
             id: "a1b2c3d4", name: "Quarterly report.pdf", path: "/Users/me/Documents/Quarterly report.pdf",
             len: 2_100_000, zippedFiles: nil, sha256: "3f9a", link: "https://silver-lake-77.trycloudflare.com/77ab01",
             createdAt: now, expiresAt: now + 2_700, maxDownloads: 3, completed: 1,
-            allow: [], passphrase: false, activeDownloads: 0
+            allow: [], passphrase: false, activeDownloads: 0, sealed: true
         )
         store.apply(.shareStarted(report))
         store.apply(.shareStarted(trip))
@@ -29,7 +29,7 @@ extension ShareStore {
         store.apply(.shareStarted(ShareInfo(
             id: "old1", name: "Contract draft.docx", path: "/x", len: 80_000, zippedFiles: nil, sha256: "0",
             link: "https://x/y", createdAt: now, expiresAt: now, maxDownloads: 1, completed: 1, allow: [],
-            passphrase: false, activeDownloads: 0
+            passphrase: false, activeDownloads: 0, sealed: true
         )))
         store.apply(.shareEnded(id: "old1", reason: .limitReached))
         return store

@@ -74,8 +74,10 @@ struct ShareDetailView: View {
                             }
                         }
                     }
+                    linkKind
                     TimelineView(.periodic(from: .now, by: 15)) { context in
-                        if context.date.timeIntervalSince(share.createdDate) < 90 {
+                        // DNS learns only a tunnel's name; a link on this Mac has none to learn.
+                        if !share.isLocal, context.date.timeIntervalSince(share.createdDate) < 90 {
                             Text("A new link can take up to a minute before it opens: the internet's address book learns "
                                 + "new names slowly.")
                                 .font(.caption)
@@ -96,6 +98,32 @@ struct ShareDetailView: View {
         } label: {
             Label("Link", systemImage: "link")
         }
+    }
+
+    /// Who can read what goes through the link. A plain one (`quicfiles send --open`) is said loud: Cloudflare
+    /// can read the file.
+    private var linkKind: some View {
+        Label {
+            if share.isLocal {
+                Text("Only on this Mac, for testing (quicfiles send --local): no tunnel, nothing leaves it.")
+            } else if share.sealed {
+                Text("End-to-end encrypted: Cloudflare carries the file but cannot read it. It does see your IP "
+                    + "address and the recipient's. Anyone with the whole link can open it in a browser.")
+            } else {
+                Text("Plain link through Cloudflare, not encrypted end to end: Cloudflare can read the file. It sees "
+                    + "your IP address and the recipient's, and anyone with the link can open it.")
+            }
+        } icon: {
+            if share.isLocal {
+                Image(systemName: "lock.shield.fill").foregroundStyle(.green)
+            } else if share.sealed {
+                Image(systemName: "info.circle.fill").foregroundStyle(.blue)
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// A network link: the command to paste into the other device's terminal.

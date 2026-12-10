@@ -43,6 +43,8 @@ final class ShareStore {
         didSet { UserDefaults.standard.set(notificationsOn, forKey: "notificationsOn") }
     }
 
+    /// Reaches the daemon, starting it if needed; a stand-in under tests.
+    var connect: () async throws -> DaemonClient = { try await DaemonLauncher.connect() }
     private var client: DaemonClient?
     private var eventsTask: Task<Void, Never>?
     private let notifier = Notifier()
@@ -97,7 +99,7 @@ final class ShareStore {
 
     private func followDaemon() async {
         do {
-            let client = try await DaemonLauncher.connect()
+            let client = try await connect()
             self.client = client
             let events = client.events()
             let now = try await client.shares()
@@ -117,18 +119,24 @@ final class ShareStore {
                 me: try await client.me()
             )
             serviceVersion = try? await client.health().version
+            try Task.checkCancellation()
             connection = .ready
             for try await event in events {
                 apply(event)
             }
             Self.log.info("the event stream ended")
-        } catch is CancellationError {
-            return
         } catch {
+            // Cancelled by Try Again or Stop Sharing: a newer attempt owns the connection now. URLSession
+            // throws its own URLError.cancelled then, not CancellationError.
+            guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else {
+                return
+            }
             Self.log.error("lost the daemon: \(error.localizedDescription)")
             connection = .failed(error.localizedDescription)
         }
-        client = nil
+        if !Task.isCancelled {
+            client = nil
+        }
     }
 
     func apply(_ event: DaemonEvent) {
@@ -263,7 +271,7 @@ final class ShareStore {
         if let client {
             return client
         }
-        let client = try await DaemonLauncher.connect()
+        let client = try await connect()
         self.client = client
         return client
     }

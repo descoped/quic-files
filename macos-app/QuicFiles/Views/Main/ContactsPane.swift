@@ -207,6 +207,10 @@ private struct PairingBox: View {
                     Button("Codes Match, Add") { direct.answer(pairing, accept: true) }
                         .buttonStyle(.borderedProminent)
                     Button("Not the Same", role: .destructive) { direct.answer(pairing, accept: false) }
+                    Spacer()
+                    // A way out in every state: the answer buttons do nothing once the other side has left.
+                    Button("Cancel") { direct.cancel(pairing) }
+                        .help("Stop: the invite stops working at once")
                 }
             }
         case .showCode:
@@ -272,6 +276,13 @@ private struct PairingBox: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                // Why it is waiting again: a code that was not the same, or someone who left before the end.
+                if let message = pairing.message {
+                    Label(message, systemImage: "info.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Waiting(text: "Waiting for the other person to join…")
             }
             .frame(maxWidth: .infinity, alignment: .leading)

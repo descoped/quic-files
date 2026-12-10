@@ -24,6 +24,9 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
     let allow: [String]
     let passphrase: Bool
     var activeDownloads: UInt32
+    /// Sealed end to end: Cloudflare carries the file but cannot read it. False for a plain link (`--open`),
+    /// a network link, and from a service older than sealed links, which made only plain ones.
+    let sealed: Bool
     /// A network link's command for the other device's terminal: curl, pinned to this link's key.
     var curl: String?
     /// The same for a Windows terminal: `curl.exe`, as `curl` in Windows PowerShell is something else.
@@ -35,6 +38,44 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
 
     var expiresDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
+
+    /// Opens only on this Mac: a link made with `--local`, for testing. No tunnel, nothing leaves it.
+    var isLocal: Bool { curl == nil && Self.isLoopbackLink(link) }
+
+    /// Whether `link` goes to this machine: `localhost`, 127.0.0.0/8 or ::1.
+    static func isLoopbackLink(_ link: String) -> Bool {
+        let rest = link.range(of: "://").map { link[$0.upperBound...] } ?? link[...]
+        let hostAndPort = rest.prefix { $0 != "/" && $0 != "#" }
+        // "[::1]:8080", else "127.0.0.1:8080" or "localhost".
+        let host = hostAndPort.hasPrefix("[")
+            ? hostAndPort.dropFirst().prefix { $0 != "]" }
+            : hostAndPort.prefix { $0 != ":" }
+        return host == "localhost" || IPAddress.isLoopback(String(host))
+    }
+}
+
+nonisolated extension ShareInfo {
+    /// As the Rust type reads it: `sealed` is false when a service from before sealed links leaves it out.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        path = try c.decode(String.self, forKey: .path)
+        len = try c.decode(UInt64.self, forKey: .len)
+        zippedFiles = try c.decodeIfPresent(Int.self, forKey: .zippedFiles)
+        sha256 = try c.decode(String.self, forKey: .sha256)
+        link = try c.decode(String.self, forKey: .link)
+        createdAt = try c.decode(UInt64.self, forKey: .createdAt)
+        expiresAt = try c.decode(UInt64.self, forKey: .expiresAt)
+        maxDownloads = try c.decode(UInt32.self, forKey: .maxDownloads)
+        completed = try c.decode(UInt32.self, forKey: .completed)
+        allow = try c.decode([String].self, forKey: .allow)
+        passphrase = try c.decode(Bool.self, forKey: .passphrase)
+        activeDownloads = try c.decode(UInt32.self, forKey: .activeDownloads)
+        sealed = try c.decodeIfPresent(Bool.self, forKey: .sealed) ?? false
+        curl = try c.decodeIfPresent(String.self, forKey: .curl)
+        curlWindows = try c.decodeIfPresent(String.self, forKey: .curlWindows)
+    }
 }
 
 /// The body of `POST /v1/shares`.

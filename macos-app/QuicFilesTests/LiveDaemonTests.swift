@@ -28,6 +28,7 @@ struct LiveDaemonTests {
         ))
         #expect(share.name == "live test.txt")
         #expect(share.len == 300_000)
+        #expect(share.sealed && share.isLocal)
         #expect(try await client.shares().contains { $0.id == share.id })
 
         // Sealed: the key is after `#`, and the pieces open with it as the recipient's browser opens them.
@@ -81,6 +82,7 @@ struct LiveDaemonTests {
             path: file.path, expiresSecs: 600, maxDownloads: 1, allow: [], passphrase: nil, network: true
         ))
         let curl = try #require(share.curl)
+        #expect(!share.sealed && !share.isLocal)
         #expect(share.copyText == curl)
         #expect(share.link.hasPrefix("https://"))
         #expect(curl.contains("--pinnedpubkey 'sha256//"))
@@ -277,5 +279,82 @@ struct LiveDaemonTests {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
+    }
+}
+
+extension LiveDaemonTests {
+    /// Try Again on a receive that did not finish: when the service refuses it (the folder it went to is gone,
+    /// say), the reason is on that transfer, not on a form nobody looks at; and a second click while the first
+    /// is under way starts nothing more.
+    @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
+    func tryAgainSaysWhyAndStartsOnce() async throws {
+        let client = try await DaemonLauncher.connect()
+        let (other, otherProcess) = try await startOther()
+        defer { otherProcess.terminate() }
+        let root = FileManager.default.temporaryDirectory.appending(path: "try again \(UUID().uuidString)")
+        let folder = root.appending(path: "Notes")
+        let inbox = root.appending(path: "Inbox")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: folder.appending(path: "notes.txt"))
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sending = try await other.sendDirect(SendDirect(path: folder.path))
+        let store = DirectStore()
+        store.client = { client }
+        let transferKey = try #require(sending.transferKey)
+        let first = try #require(await store.receive(transferKey: transferKey, into: inbox), "\(store.startError ?? "")")
+        // The service stopped during it, as when it was quit.
+        try await client.cancelTransfer(first.id)
+        store.reconcile([])
+        let lost = try #require(store.transfer(first.id))
+        #expect(lost.state == .lost && store.canRetry(lost))
+
+        try FileManager.default.removeItem(at: inbox)
+        #expect(await store.retry(lost) == nil)
+        #expect(store.log[lost.id]?.last?.text.contains("is not a folder") == true)
+        #expect(store.retryError[lost.id]?.contains("is not a folder") == true)
+        #expect(store.startError == nil)
+
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        async let once = store.retry(lost)
+        async let twice = store.retry(lost)
+        let started = await [once, twice].compactMap(\.self)
+        #expect(started.count == 1)
+        #expect(store.transfers.filter { $0.direction == .receive }.count == 1)
+        for t in started {
+            try? await client.cancelTransfer(t.id)
+        }
+        try? await other.cancelTransfer(sending.id)
+        try await client.shutdown()
+        try await other.shutdown()
+    }
+
+    /// What Settings takes as a public address the service reads; what Settings refuses, the service could not
+    /// read either: it answers 422, which the app can only put down to another version.
+    @Test(.enabled(if: home != nil), .timeLimit(.minutes(1)))
+    func theServiceReadsEveryPublicAddressSettingsTakes() async throws {
+        let client = try await DaemonLauncher.connect()
+        let me = try await client.me()
+        func unreadable(_ address: String) async -> Bool {
+            var asked = me
+            asked.public = address
+            do {
+                _ = try await client.setMe(asked)
+                return false
+            } catch {
+                return error.localizedDescription.contains("another version")
+            }
+        }
+        for typed in ["203.0.113.10", " 198.51.100.7\n", "2001:db8::1", "::ffff:203.0.113.10", "::1", "0.0.0.0"] {
+            let address = try #require(MeInfo.publicAddress(typed))
+            #expect(await !unreadable(address), "\(typed)")
+        }
+        for typed in ["1", "203.0.113", "010.0.0.1", "1.2.3.04", "fe80::1%en0", "2001:db8::1%lo0", "00001::1"] {
+            #expect(MeInfo.publicAddress(typed) == nil, "\(typed)")
+            #expect(await unreadable(typed), "\(typed)")
+        }
+        _ = try await client.setMe(me)
+        try await client.shutdown()
     }
 }
