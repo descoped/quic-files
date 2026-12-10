@@ -395,3 +395,57 @@ async fn another_contact_with_the_transfer_key_is_asked_for_the_code() {
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
     sending.abort();
 }
+
+/// A symbolic link already in the destination, under a name the sender's files use, would lead them out of
+/// the folder they were accepted into. Nothing is written through one.
+#[cfg(unix)]
+#[tokio::test]
+async fn never_writes_through_a_link_in_the_destination() {
+    use std::os::unix::fs::symlink;
+
+    let part = format!(
+        "Trip/notes.txt.{}.quicfiles-part",
+        &blake3::hash(b"hello").to_hex()[..8]
+    );
+    // The folder itself, a folder inside it, and the partly received file, each as a link.
+    for link in ["Trip", "Trip/day 1", part.as_str()] {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = folder(dir.path());
+        let dest = dir.path().join("inbox");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let at = dest.join(link);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let aim = if link.ends_with("part") {
+            outside.join("victim")
+        } else {
+            outside.clone()
+        };
+        symlink(&aim, &at).unwrap();
+
+        let (sending_node, _) = node().await;
+        let (receiving_node, _) = node().await;
+        let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+        let transfer_key: TransferKey = sender.transfer_key().to_string().parse().unwrap();
+        let (stx, _srx) = unbounded_channel();
+        let sending = tokio::spawn(sender.run(|_code| async { true }, stx));
+        let (rtx, _rrx) = unbounded_channel();
+        let received = receive(
+            receiving_node.endpoint(),
+            &transfer_key,
+            &dest,
+            |_| async { true },
+            rtx,
+        )
+        .await;
+        sending.abort();
+
+        let escaped: Vec<_> = std::fs::read_dir(&outside)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(escaped.is_empty(), "{link}: written outside: {escaped:?}");
+        let error = format!("{:#}", received.expect_err(link));
+        assert!(error.contains("symbolic link"), "{link}: {error}");
+    }
+}
