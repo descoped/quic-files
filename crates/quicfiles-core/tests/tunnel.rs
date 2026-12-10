@@ -68,14 +68,14 @@ async fn the_tunnel_comes_up_lingers_and_goes() {
     // The URL it prints, to the local server, with email access when asked for.
     fake(dir.path(), &up, false);
     let local = "127.0.0.1:4321".parse().unwrap();
-    let (url, child) = tunnel::open(local, &["a@b.no".into(), "*@c.no".into()])
+    let (url, child) = tunnel::open(local, &["a@example.com".into(), "*@example.org".into()])
         .await
         .unwrap();
     assert_eq!(url, URL);
     let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
     assert_eq!(
         args.trim(),
-        "tunnel --no-autoupdate --url http://127.0.0.1:4321 --allowed-mail a@b.no,*@c.no"
+        "tunnel --no-autoupdate --url http://127.0.0.1:4321 --allowed-mail a@example.com,*@example.org"
     );
     let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
     drop(child);

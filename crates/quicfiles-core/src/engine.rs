@@ -533,8 +533,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.bin");
         std::fs::write(&path, [7u8; 1000]).unwrap();
+        // Seconds to spare: expiry is in whole seconds, so a second boundary passing must not end it early.
         let mut req = local(path);
-        req.expires_secs = 1;
+        req.expires_secs = 3;
         let (events, _seen) = broadcast::channel(256);
         let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
         let (running, mut task) =
@@ -574,7 +575,7 @@ mod tests {
         assert_eq!((info.max_downloads, info.expires_at), (2, before + 60));
         // Past the first expiry, it still runs.
         assert!(
-            tokio::time::timeout(Duration::from_secs(2), &mut task)
+            tokio::time::timeout(Duration::from_secs(4), &mut task)
                 .await
                 .is_err()
         );
@@ -612,19 +613,19 @@ mod tests {
                 (r.network, r.local, r.passphrase) = (true, false, Some("123456".into()));
             }),
             ("network with email access", |r| {
-                (r.network, r.local, r.allow) = (true, false, vec!["a@b.no".into()]);
+                (r.network, r.local, r.allow) = (true, false, vec!["a@example.com".into()]);
             }),
             ("local with email access", |r| {
-                r.allow = vec!["a@b.no".into()]
+                r.allow = vec!["a@example.com".into()]
             }),
             ("not an address", |r| {
-                (r.local, r.allow) = (false, vec!["ab.no".into()])
+                (r.local, r.allow) = (false, vec!["example.com".into()])
             }),
             ("two in one", |r| {
-                (r.local, r.allow) = (false, vec!["a@b.no,c@d.no".into()])
+                (r.local, r.allow) = (false, vec!["a@example.com,c@example.org".into()])
             }),
             ("space around", |r| {
-                (r.local, r.allow) = (false, vec![" a@b.no".into()])
+                (r.local, r.allow) = (false, vec![" a@example.com".into()])
             }),
             ("short passphrase", |r| r.passphrase = Some("12345".into())),
             ("short in characters, long in bytes", |r| {
@@ -639,7 +640,7 @@ mod tests {
         let mut fine = ok.clone();
         (fine.local, fine.allow, fine.passphrase) = (
             false,
-            vec!["a@b.no".into(), "*@b.no".into()],
+            vec!["a@example.com".into(), "*@example.com".into()],
             Some("øøøøøø".into()),
         );
         assert!(validate(&fine).is_ok());

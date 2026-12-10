@@ -1354,7 +1354,7 @@ mod tests {
         assert_eq!(get(addr, "/tok/chunk/9").await.0, 410);
     }
 
-    /// Serves `share` on a port of its own on loopback.
+    /// Serves `router` on a port of its own on loopback.
     async fn serve(router: Router) -> std::net::SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
