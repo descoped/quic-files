@@ -91,9 +91,10 @@ inside.
 
 ## Always at hand
 
-QuicFiles lives in your menu bar. Drop a file on it, copy the link, and see each download as it happens.
+QuicFiles lives in your menu bar. Drop a file on it, copy the link, and see each download as it happens. Someone
+sent you a transfer key? Copy it, and Paste Transfer Key starts receiving.
 
-![The QuicFiles menu in the menu bar: a drop area and two shared links with their progress](/images/app-menu.png)
+![The QuicFiles menu in the menu bar: a drop area, Paste Transfer Key, and two shared links with their progress](/images/app-menu.png)
 
 ## Near or far
 
