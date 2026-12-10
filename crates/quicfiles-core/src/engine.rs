@@ -402,6 +402,252 @@ async fn progress_ticker(share: Arc<Share>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A local, open share of `path`: no tunnel, and the file goes out as it is.
+    fn local(path: PathBuf) -> CreateShare {
+        CreateShare {
+            path,
+            expires_secs: 3600,
+            max_downloads: 1,
+            allow: Vec::new(),
+            passphrase: None,
+            local: true,
+            include: Vec::new(),
+            open: true,
+            network: false,
+        }
+    }
+
+    /// The status of a request to the share's own link plus `rest`, or None when nothing listens any more.
+    async fn status(link: &str, method: &str, rest: &str, body: &str) -> Option<u16> {
+        let (host, token) = link
+            .strip_prefix("http://")
+            .and_then(|l| l.split_once('/'))
+            .unwrap();
+        let mut conn = tokio::net::TcpStream::connect(host).await.ok()?;
+        let head = format!(
+            "{method} /{token}{rest} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        conn.write_all(head.as_bytes()).await.ok()?;
+        let mut raw = Vec::new();
+        conn.read_to_end(&mut raw).await.ok()?;
+        std::str::from_utf8(raw.get(9..12)?).ok()?.parse().ok()
+    }
+
+    fn files_in(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).unwrap().count()
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Ending {
+        ByHand,
+        Quit,
+        Downloaded,
+        Expired,
+        WrongPassphrases,
+    }
+
+    /// However a share of a folder ends, it ends whole: the task gives the reason, `ShareEnded` says it,
+    /// the zip is gone from the scratch folder, and nothing answers on the link's port any more.
+    #[tokio::test]
+    async fn a_folder_share_leaves_nothing_behind_however_it_ends() {
+        for ending in [
+            Ending::ByHand,
+            Ending::Quit,
+            Ending::Downloaded,
+            Ending::Expired,
+            Ending::WrongPassphrases,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("Trip");
+            std::fs::create_dir_all(folder.join("day 1")).unwrap();
+            std::fs::write(folder.join("day 1/a.jpg"), [1u8; 4000]).unwrap();
+            std::fs::write(folder.join("notes.txt"), "hello").unwrap();
+            let scratch = dir.path().join("zips");
+            std::fs::create_dir(&scratch).unwrap();
+            let mut req = local(folder);
+            match ending {
+                Ending::Expired => req.expires_secs = 1,
+                Ending::WrongPassphrases => req.passphrase = Some("correct horse".into()),
+                _ => {}
+            }
+            let (events, mut seen) = broadcast::channel(256);
+            let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+            let (running, task) = start(req, "s1".into(), scratch.clone(), events, &parent, &tasks)
+                .await
+                .unwrap();
+            let link = running.info().link;
+            assert_eq!(files_in(&scratch), 1, "the folder is zipped while shared");
+            assert_eq!(running.info().zipped_files, Some(2));
+
+            let expected = match ending {
+                Ending::ByHand => {
+                    running.stop();
+                    EndReason::Stopped
+                }
+                Ending::Quit => {
+                    parent.cancel();
+                    EndReason::Stopped
+                }
+                Ending::Downloaded => {
+                    assert_eq!(status(&link, "GET", "/download", "").await, Some(200));
+                    EndReason::LimitReached
+                }
+                Ending::Expired => EndReason::Expired,
+                Ending::WrongPassphrases => {
+                    for _ in 0..5 {
+                        status(&link, "POST", "/unlock", "passphrase=guess").await;
+                    }
+                    EndReason::Locked
+                }
+            };
+            let reason = tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .unwrap_or_else(|_| panic!("{ending:?}: the share did not end"))
+                .unwrap();
+            assert_eq!(reason, expected, "{ending:?}");
+            assert!(running.has_ended(), "{ending:?}");
+            assert_eq!(files_in(&scratch), 0, "{ending:?}: the zip is left behind");
+            assert_eq!(
+                status(&link, "GET", "", "").await,
+                None,
+                "{ending:?}: the link still answers"
+            );
+            let mut ended = None;
+            while let Ok(event) = seen.try_recv() {
+                if let Event::ShareEnded { id, reason } = event {
+                    ended = Some((id, reason));
+                }
+            }
+            assert_eq!(ended, Some(("s1".into(), expected)), "{ending:?}");
+        }
+    }
+
+    /// A running share takes more downloads and more time, within the same limits as a new one, and the
+    /// more it is given is what it then allows. A share that has ended takes nothing.
+    #[tokio::test]
+    async fn a_running_share_is_extended_within_the_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, [7u8; 1000]).unwrap();
+        let mut req = local(path);
+        req.expires_secs = 1;
+        let (events, _seen) = broadcast::channel(256);
+        let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+        let (running, mut task) =
+            start(req, "s1".into(), dir.path().into(), events, &parent, &tasks)
+                .await
+                .unwrap();
+        let link = running.info().link;
+        let change = |add_downloads, extend_secs| {
+            running.change(&ChangeShare {
+                add_downloads,
+                extend_secs,
+            })
+        };
+
+        assert!(change(0, 0).is_err());
+        assert!(change(MAX_DOWNLOADS, 0).is_err(), "past the most downloads");
+        assert!(
+            change(u32::MAX, 0).is_err(),
+            "past the most downloads, by overflow"
+        );
+        assert!(
+            change(0, MAX_EXPIRY.as_secs()).is_err(),
+            "past 30 days from now"
+        );
+        assert!(
+            change(0, u64::MAX).is_err(),
+            "past 30 days from now, by overflow"
+        );
+        assert_eq!(
+            running.info().max_downloads,
+            1,
+            "a refused change changes nothing"
+        );
+
+        let before = running.info().expires_at;
+        let info = change(1, 60).unwrap();
+        assert_eq!((info.max_downloads, info.expires_at), (2, before + 60));
+        // Past the first expiry, it still runs.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), &mut task)
+                .await
+                .is_err()
+        );
+        assert_eq!(status(&link, "GET", "/download", "").await, Some(200));
+        assert_eq!(status(&link, "GET", "/download", "").await, Some(200));
+        let reason = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reason, EndReason::LimitReached);
+        assert!(change(1, 0).unwrap_err().to_string().contains("ended"));
+    }
+
+    #[test]
+    fn a_new_share_is_checked_before_anything_is_done() {
+        let ok = local(PathBuf::from("/tmp/a.bin"));
+        assert!(validate(&ok).is_ok());
+        /// What a case does to a request that is fine, to make it one that is not.
+        type Spoil = fn(&mut CreateShare);
+        let cases: [(&str, Spoil); 15] = [
+            ("relative path", |r| r.path = "a.bin".into()),
+            ("a way out of the folder", |r| {
+                r.path = "/tmp/x/../../etc/passwd".into()
+            }),
+            ("no downloads", |r| r.max_downloads = 0),
+            ("too many downloads", |r| {
+                r.max_downloads = MAX_DOWNLOADS + 1
+            }),
+            ("no time", |r| r.expires_secs = 0),
+            ("past 30 days", |r| {
+                r.expires_secs = MAX_EXPIRY.as_secs() + 1
+            }),
+            ("network and local", |r| (r.network, r.local) = (true, true)),
+            ("network with a passphrase", |r| {
+                (r.network, r.local, r.passphrase) = (true, false, Some("123456".into()));
+            }),
+            ("network with email access", |r| {
+                (r.network, r.local, r.allow) = (true, false, vec!["a@b.no".into()]);
+            }),
+            ("local with email access", |r| {
+                r.allow = vec!["a@b.no".into()]
+            }),
+            ("not an address", |r| {
+                (r.local, r.allow) = (false, vec!["ab.no".into()])
+            }),
+            ("two in one", |r| {
+                (r.local, r.allow) = (false, vec!["a@b.no,c@d.no".into()])
+            }),
+            ("space around", |r| {
+                (r.local, r.allow) = (false, vec![" a@b.no".into()])
+            }),
+            ("short passphrase", |r| r.passphrase = Some("12345".into())),
+            ("short in characters, long in bytes", |r| {
+                r.passphrase = Some("øøøøø".into())
+            }),
+        ];
+        for (what, change) in cases {
+            let mut req = ok.clone();
+            change(&mut req);
+            assert!(validate(&req).is_err(), "{what}");
+        }
+        let mut fine = ok.clone();
+        (fine.local, fine.allow, fine.passphrase) = (
+            false,
+            vec!["a@b.no".into(), "*@b.no".into()],
+            Some("øøøøøø".into()),
+        );
+        assert!(validate(&fine).is_ok());
+        assert_eq!(MAX_EXPIRY, Duration::from_secs(30 * 24 * 3600));
+        let mut edge = ok;
+        (edge.max_downloads, edge.expires_secs) = (MAX_DOWNLOADS, MAX_EXPIRY.as_secs());
+        assert!(validate(&edge).is_ok());
+    }
 
     #[test]
     fn the_tunnel_waits_for_a_slow_recipient() {

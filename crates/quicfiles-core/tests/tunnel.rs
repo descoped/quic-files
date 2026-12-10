@@ -1,0 +1,149 @@
+//! The Cloudflare tunnel, with a stand-in for cloudflared that prints what the real one does. A test binary
+//! of its own: it sets `QUICFILES_CLOUDFLARED`, which no other test may see change while it runs.
+#![cfg(unix)]
+
+use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
+
+use quicfiles_core::{
+    api::{CreateShare, EndReason},
+    engine, tunnel,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::broadcast,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+const URL: &str = "https://quiet-river-1234.trycloudflare.com";
+
+/// A cloudflared that writes its arguments and process id into `dir`, prints `lines` to stderr as the
+/// real one logs, and then runs on, or exits when `exits` is set.
+fn fake(dir: &Path, lines: &[&str], exits: bool) {
+    let print: String = lines.iter().map(|l| format!("echo '{l}' >&2\n")).collect();
+    let end = if exits { "exit 1" } else { "exec sleep 600" };
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" > '{d}/args'\necho $$ > '{d}/pid'\n{print}{end}\n",
+        d = dir.display()
+    );
+    let path = dir.join("cloudflared");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: the only test in this binary, so no other thread reads the environment meanwhile.
+    unsafe { std::env::set_var("QUICFILES_CLOUDFLARED", &path) };
+}
+
+fn running(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+async fn get(port: &str, path: &str) -> Option<(u16, String)> {
+    let mut conn = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .ok()?;
+    conn.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await
+    .ok()?;
+    let mut raw = String::new();
+    conn.read_to_string(&mut raw).await.ok()?;
+    Some((raw[9..12].parse().ok()?, raw))
+}
+
+#[tokio::test]
+async fn the_tunnel_comes_up_lingers_and_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let up = [
+        "INF Requesting new quick Tunnel on trycloudflare.com...",
+        "INF Your quick Tunnel has been created! Visit it at:",
+        "INF |  https://quiet-river-1234.trycloudflare.com  |",
+        "INF Registered tunnel connection connIndex=0 location=osl01",
+    ];
+
+    // The URL it prints, to the local server, with email access when asked for.
+    fake(dir.path(), &up, false);
+    let local = "127.0.0.1:4321".parse().unwrap();
+    let (url, child) = tunnel::open(local, &["a@b.no".into(), "*@c.no".into()])
+        .await
+        .unwrap();
+    assert_eq!(url, URL);
+    let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+    assert_eq!(
+        args.trim(),
+        "tunnel --no-autoupdate --url http://127.0.0.1:4321 --allowed-mail a@b.no,*@c.no"
+    );
+    let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+    drop(child);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!running(&pid), "a dropped tunnel keeps cloudflared running");
+
+    // One that gives up says why, in its own words.
+    fake(
+        dir.path(),
+        &["ERR failed to request quick Tunnel: 429 Too Many Requests"],
+        true,
+    );
+    let err = format!("{:#}", tunnel::open(local, &[]).await.unwrap_err());
+    assert!(err.contains("429 Too Many Requests"), "{err}");
+
+    // A share through the tunnel: once it ends, the link says so for a while instead of Cloudflare's
+    // "Bad gateway", and quitting takes the tunnel down and waits until cloudflared has exited.
+    fake(dir.path(), &up, false);
+    let file = dir.path().join("a.bin");
+    std::fs::write(&file, [1u8; 100]).unwrap();
+    let req = CreateShare {
+        path: file,
+        expires_secs: 3600,
+        max_downloads: 1,
+        allow: Vec::new(),
+        passphrase: None,
+        local: false,
+        include: Vec::new(),
+        open: false,
+        network: false,
+    };
+    let (events, _) = broadcast::channel(64);
+    let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+    let (share, task) = engine::start(req, "s1".into(), dir.path().into(), events, &parent, &tasks)
+        .await
+        .unwrap();
+    let link = share.info().link;
+    assert!(
+        link.starts_with(&format!("{URL}/")) && link.contains('#'),
+        "{link}"
+    );
+    let token = link[URL.len()..].split('#').next().unwrap().to_owned();
+    let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+    let port = args.split("127.0.0.1:").nth(1).unwrap().trim().to_owned();
+    let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+    assert_eq!(get(&port, &token).await.unwrap().0, 200);
+
+    share.stop();
+    assert_eq!(task.await.unwrap(), EndReason::Stopped);
+    let mut ended = None;
+    for _ in 0..50 {
+        ended = get(&port, &token).await;
+        if ended.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (status, page) = ended.expect("the link answers after it ended");
+    assert_eq!(status, 410);
+    assert!(page.contains("This link was stopped"), "{page}");
+    assert_eq!(get(&port, "/guess").await.unwrap().0, 404);
+    assert!(running(&pid), "the tunnel lingers");
+
+    parent.cancel();
+    tasks.close();
+    tokio::time::timeout(Duration::from_secs(5), tasks.wait())
+        .await
+        .expect("the lingering tunnel ends when the service quits");
+    assert!(!running(&pid), "cloudflared outlives the service");
+    assert!(get(&port, &token).await.is_none());
+}

@@ -317,6 +317,205 @@ fn free_name(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        manifest::FileEntry,
+        node::{Listen, Node},
+    };
+    use iroh::SecretKey;
+
+    /// How a sender breaks the protocol, or not.
+    #[derive(Debug, Clone, Copy)]
+    enum Sends {
+        /// What it offered.
+        Honestly,
+        /// The length it said, with one bit flipped at the end.
+        Damaged,
+        /// One byte more than it said it would.
+        LongerThanSaid,
+        /// The first this many bytes, then it hangs up.
+        CutOffAfter(usize),
+        /// A refusal where the file should be.
+        Nothing,
+    }
+
+    /// Fetches `content`, offered as "report.pdf", from a sender that `sends` as told, into `dest`. Returns
+    /// what the receiver made of it, and the offsets it asked for the file from.
+    async fn fetch_from(
+        sends: Sends,
+        content: &[u8],
+        dest: &Path,
+    ) -> (Result<Option<PathBuf>>, Vec<u64>) {
+        let listen = Listen {
+            loopback: true,
+            ..Listen::default()
+        };
+        let (sender, _) = Node::bind(SecretKey::generate(), &listen).await.unwrap();
+        let (receiver, _) = Node::bind(SecretKey::generate(), &listen).await.unwrap();
+        let mut route = sender.offer().unwrap();
+        let key = TransferKey {
+            sender: sender.id(),
+            addrs: sender.addrs(),
+            token: route.token,
+        };
+        let manifest = Manifest {
+            name: "report.pdf".into(),
+            folder: false,
+            files: vec![FileEntry {
+                path: "report.pdf".into(),
+                size: content.len() as u64,
+                hash: blake3::hash(content).to_hex().to_string(),
+            }],
+        };
+        let content = content.to_vec();
+        let serving = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            let Some(mut visitor) = route.incoming.recv().await else {
+                return asked;
+            };
+            let s = &mut visitor.stream;
+            wire::write(&mut s.tx, &Response::Offer { manifest })
+                .await
+                .unwrap();
+            while let Ok(request) = wire::read::<Request>(&mut s.rx).await {
+                let Request::Get { offset, .. } = request else {
+                    break;
+                };
+                asked.push(offset);
+                let mut body = content[usize::try_from(offset).unwrap()..].to_vec();
+                let mut said = body.len() as u64;
+                match sends {
+                    Sends::Honestly => {}
+                    Sends::Damaged => *body.last_mut().unwrap() ^= 1,
+                    Sends::LongerThanSaid => said -= 1,
+                    Sends::CutOffAfter(n) => body.truncate(n),
+                    Sends::Nothing => {
+                        let reason = "no".into();
+                        wire::write(&mut s.tx, &Response::Refused { reason })
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                }
+                wire::write(&mut s.tx, &Response::Data { len: said })
+                    .await
+                    .unwrap();
+                s.tx.write_all(&body).await.unwrap();
+                if matches!(sends, Sends::CutOffAfter(_)) {
+                    break;
+                }
+            }
+            let _ = s.tx.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(5), s.conn.closed()).await;
+            asked
+        });
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let got = receive(receiver.endpoint(), &key, dest, |_| async { true }, events).await;
+        receiver.close().await;
+        let asked = serving.await.unwrap();
+        sender.close().await;
+        (got, asked)
+    }
+
+    fn content() -> Vec<u8> {
+        (0..1_000_000u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A file that does not match its checksum is never saved under its name: it is thrown away, part and
+    /// all, and the next try fetches it anew from the start.
+    #[tokio::test]
+    async fn a_damaged_file_is_thrown_away_and_fetched_anew() {
+        let dest = tempfile::tempdir().unwrap();
+        let content = content();
+        let (got, _) = fetch_from(Sends::Damaged, &content, dest.path()).await;
+        assert!(got.unwrap_err().to_string().contains("arrived damaged"));
+        assert!(
+            names_in(dest.path()).is_empty(),
+            "{:?}",
+            names_in(dest.path())
+        );
+
+        let (got, asked) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+        assert_eq!(got.unwrap().unwrap(), dest.path().join("report.pdf"));
+        assert_eq!(asked, [0]);
+        assert_eq!(
+            std::fs::read(dest.path().join("report.pdf")).unwrap(),
+            content
+        );
+    }
+
+    /// A sender that does not keep to what it said, sending more than it announced or no data at all, is
+    /// refused, and nothing is saved under the file's name.
+    #[tokio::test]
+    async fn a_sender_that_breaks_its_word_is_refused() {
+        for (sends, says) in [
+            (Sends::LongerThanSaid, "a different length"),
+            (Sends::Nothing, "did not send"),
+        ] {
+            let dest = tempfile::tempdir().unwrap();
+            let (got, _) = fetch_from(sends, &content(), dest.path()).await;
+            let err = got.unwrap_err().to_string();
+            assert!(err.contains(says), "{sends:?}: {err}");
+            assert!(!dest.path().join("report.pdf").exists(), "{sends:?}");
+        }
+    }
+
+    /// A transfer cut off in the middle keeps what arrived, and the next try asks for the rest only. The
+    /// file gets its name once all of it is here and checked.
+    #[tokio::test]
+    async fn a_cut_off_file_resumes_where_it_stopped() {
+        let dest = tempfile::tempdir().unwrap();
+        let content = content();
+        let (got, _) = fetch_from(Sends::CutOffAfter(300_000), &content, dest.path()).await;
+        assert!(got.unwrap_err().to_string().contains("in the middle"));
+        let part = part_name(
+            &dest.path().join("report.pdf"),
+            &blake3::hash(&content).to_hex(),
+        );
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 300_000);
+        assert!(!dest.path().join("report.pdf").exists());
+
+        let (got, asked) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+        assert_eq!(asked, [300_000]);
+        assert_eq!(std::fs::read(got.unwrap().unwrap()).unwrap(), content);
+        assert!(!part.exists());
+    }
+
+    /// A part longer than the file itself cannot be a start of it: the file is fetched from the beginning.
+    #[tokio::test]
+    async fn a_part_longer_than_the_file_starts_over() {
+        let dest = tempfile::tempdir().unwrap();
+        let content = content();
+        let part = part_name(
+            &dest.path().join("report.pdf"),
+            &blake3::hash(&content).to_hex(),
+        );
+        std::fs::write(&part, vec![0u8; content.len() + 10]).unwrap();
+        let (got, asked) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+        assert_eq!(asked, [0]);
+        assert_eq!(std::fs::read(got.unwrap().unwrap()).unwrap(), content);
+        assert_eq!(names_in(dest.path()), ["report.pdf"]);
+    }
+
+    /// The same file, already here and whole, is not fetched again, nor saved a second time beside itself.
+    #[tokio::test]
+    async fn a_file_already_here_and_whole_is_not_fetched_again() {
+        let dest = tempfile::tempdir().unwrap();
+        let content = content();
+        std::fs::write(dest.path().join("report.pdf"), &content).unwrap();
+        let (got, asked) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(got.unwrap().unwrap(), dest.path().join("report.pdf"));
+        assert_eq!(names_in(dest.path()), ["report.pdf"]);
+    }
 
     #[test]
     fn a_part_name_is_of_this_file_and_fits() {

@@ -166,14 +166,6 @@ impl Node {
         *self.shared.contacts.lock().expect("contacts lock") = ids.into_iter().collect();
     }
 
-    pub fn is_contact(&self, id: &EndpointId) -> bool {
-        self.shared
-            .contacts
-            .lock()
-            .expect("contacts lock")
-            .contains(id)
-    }
-
     pub(crate) fn offer(&self) -> Result<Route<Visitor>> {
         Route::new(self.shared.clone(), |s| &s.offers)
     }
