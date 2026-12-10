@@ -449,3 +449,40 @@ async fn never_writes_through_a_link_in_the_destination() {
         assert!(error.contains("symbolic link"), "{link}: {error}");
     }
 }
+
+/// An invite withdrawn (its owner closed the window, say) lets nobody pair with it, though its secret
+/// and address are known.
+#[tokio::test]
+async fn a_withdrawn_invite_pairs_nobody() {
+    let (alex, _) = node().await;
+    let (kari, _) = node().await;
+    let inviting = Inviting::new(&alex, "Alex's Mac").unwrap();
+    let invite = inviting.invite().to_string().parse().unwrap();
+    drop(inviting);
+    let err = join(&kari, &invite, "Kari's PC", |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("not valid any more"), "{err}");
+}
+
+/// A machine whose code the owner does not confirm is told so and not paired, and the invite still waits
+/// for the right one: someone who sees an invite cannot use it up by trying it first.
+#[tokio::test]
+async fn an_unconfirmed_joiner_is_refused_and_the_invite_still_works() {
+    let (alex, _) = node().await;
+    let (mallory, _) = node().await;
+    let (kari, _) = node().await;
+    let inviting = Inviting::new(&alex, "Alex's Mac").unwrap();
+    let invite: quicfiles_secure::Invite = inviting.invite().to_string().parse().unwrap();
+    let waiting = tokio::spawn(inviting.run(|_code, name| async move { name == "Kari's PC" }));
+
+    let err = join(&mallory, &invite, "Mallory's PC", |_| {})
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("did not confirm"), "{err}");
+    let joined = join(&kari, &invite, "Kari's PC", |_| {}).await.unwrap();
+    let invited = waiting.await.unwrap().unwrap();
+    assert_eq!((joined.id, joined.name.as_str()), (alex.id(), "Alex's Mac"));
+    assert_eq!(
+        (invited.id, invited.name.as_str()),
+        (kari.id(), "Kari's PC")
+    );
+}

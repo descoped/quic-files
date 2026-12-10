@@ -1354,6 +1354,258 @@ mod tests {
         assert_eq!(get(addr, "/tok/chunk/9").await.0, 410);
     }
 
+    /// Serves `router` on a port of its own on loopback.
+    async fn serve(router: Router) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, router).into_future());
+        addr
+    }
+
+    /// A share of `content` behind `passphrase`, sealed or not, whose browser session is "sess".
+    fn guarded(
+        dir: &std::path::Path,
+        content: &[u8],
+        sealed: bool,
+    ) -> (Arc<Share>, broadcast::Receiver<Event>) {
+        let path = dir.join("Quarterly report.pdf");
+        std::fs::write(&path, content).unwrap();
+        let source = Source::prepare(&path, dir, &[]).unwrap();
+        let seal =
+            sealed.then(|| Sealed::new(Seal::new().unwrap(), &source, &"0".repeat(64)).unwrap());
+        let (events, rx) = broadcast::channel(64);
+        let share = Arc::new(Share::new(
+            "t".into(),
+            source,
+            "0".repeat(64),
+            "tok".into(),
+            1,
+            u64::MAX,
+            Some("correct horse".into()),
+            "sess".into(),
+            false,
+            events,
+            seal,
+        ));
+        (share, rx)
+    }
+
+    /// A POST of a form over a fresh connection, as `get_with` does a GET.
+    async fn post_form(
+        addr: std::net::SocketAddr,
+        path: &str,
+        form: &str,
+    ) -> (u16, String, Vec<u8>) {
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        conn.write_all(
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut raw = Vec::new();
+        conn.read_to_end(&mut raw).await.unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        (
+            head[9..12].parse().unwrap(),
+            head,
+            raw[split + 4..].to_vec(),
+        )
+    }
+
+    /// The passphrase stands between the link and the file: without the session it sets, the download
+    /// sends the browser back to the form, and a forged or stale session does too. The right passphrase
+    /// gives a session cookie only this link's paths carry, and the file. Each wrong one is counted and
+    /// reported; the fifth closes the link for good, the right passphrase included.
+    #[tokio::test]
+    async fn a_passphrase_guards_the_file_and_five_wrong_ones_close_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = b"the numbers".repeat(100);
+        let (share, mut events) = guarded(dir.path(), &content, false);
+        // Downloads to spare: the one below must not end the share by its limit.
+        share.max_downloads.store(10, Ordering::SeqCst);
+        let addr = serve(router(share.clone())).await;
+
+        let (status, _, page) = get(addr, "/tok").await;
+        assert_eq!(status, 200);
+        assert!(String::from_utf8_lossy(&page).contains("Type the passphrase"));
+        for cookie in [
+            "",
+            "cookie: quicfiles_session=guess\r\n",
+            "cookie: quicfiles_session=sesss\r\n",
+        ] {
+            let (status, head, body) = get_with(addr, "/tok/download", cookie).await;
+            assert_eq!(status, 303, "{cookie:?}");
+            assert!(head.contains("location: /tok"), "{head}");
+            assert!(body.is_empty());
+        }
+        // Another link's token is not found, and the guess is not counted against this one.
+        assert_eq!(
+            post_form(addr, "/tik/unlock", "passphrase=nope").await.0,
+            404
+        );
+        assert_eq!(share.wrong_passphrases.load(Ordering::SeqCst), 0);
+
+        let (status, head, _) = post_form(addr, "/tok/unlock", "passphrase=correct+horse").await;
+        assert_eq!(status, 303);
+        let cookie = head
+            .lines()
+            .find_map(|l| l.strip_prefix("set-cookie: "))
+            .expect("the right passphrase sets the session");
+        assert_eq!(
+            cookie,
+            "quicfiles_session=sess; Path=/tok; HttpOnly; SameSite=Lax"
+        );
+        let session = "cookie: quicfiles_session=sess\r\n";
+        let (status, _, body) = get_with(addr, "/tok/download", session).await;
+        assert_eq!((status, body), (200, content.clone()));
+
+        for n in 1..=4u32 {
+            let (status, _, page) =
+                post_form(addr, "/tok/unlock", "passphrase=Correct+horse").await;
+            assert_eq!(status, 401);
+            let left = 5 - n;
+            let tries = if left == 1 { "try" } else { "tries" };
+            assert!(String::from_utf8_lossy(&page).contains(&format!("{left} {tries} left")));
+            let reported = loop {
+                if let Event::WrongPassphrase { count, max, .. } = events.recv().await.unwrap() {
+                    break (count, max);
+                }
+            };
+            assert_eq!(reported, (n, 5));
+        }
+        assert_eq!(
+            post_form(addr, "/tok/unlock", "passphrase=correct+hors")
+                .await
+                .0,
+            410
+        );
+        assert_eq!(share.end_reason(), EndReason::Locked);
+        assert_eq!(
+            post_form(addr, "/tok/unlock", "passphrase=correct+horse")
+                .await
+                .0,
+            410
+        );
+        assert_eq!(get_with(addr, "/tok/download", session).await.0, 410);
+        assert_eq!(get(addr, "/tok").await.0, 410);
+    }
+
+    /// Guesses sent all at once are counted all the same: exactly five get an answer before the link closes,
+    /// so firing many in parallel buys no extra tries.
+    #[tokio::test]
+    async fn guesses_sent_at_once_get_no_more_than_five_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let (share, _events) = guarded(dir.path(), b"x", false);
+        let addr = serve(router(share.clone())).await;
+        let guesses: Vec<_> = (0..40)
+            .map(|i| {
+                tokio::spawn(async move {
+                    post_form(addr, "/tok/unlock", &format!("passphrase=guess{i}"))
+                        .await
+                        .0
+                })
+            })
+            .collect();
+        let mut statuses = Vec::new();
+        for g in guesses {
+            statuses.push(g.await.unwrap());
+        }
+        assert_eq!(
+            statuses.iter().filter(|&&s| s == 401).count(),
+            4,
+            "{statuses:?}"
+        );
+        assert_eq!(
+            statuses.iter().filter(|&&s| s == 410).count(),
+            36,
+            "{statuses:?}"
+        );
+        assert_eq!(share.wrong_passphrases.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            post_form(addr, "/tok/unlock", "passphrase=correct+horse")
+                .await
+                .0,
+            410
+        );
+    }
+
+    /// Sealed and behind a passphrase, the page names nothing before the passphrase, and the description and
+    /// the pieces answer only to the session.
+    #[tokio::test]
+    async fn a_sealed_share_behind_a_passphrase_gives_out_nothing_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (share, _events) = guarded(dir.path(), &[5u8; 1000], true);
+        let addr = serve(router(share)).await;
+        let (status, _, page) = get(addr, "/tok").await;
+        let page = String::from_utf8_lossy(&page);
+        assert_eq!(status, 200);
+        assert!(
+            page.contains("A shared file") && !page.contains("Quarterly"),
+            "{page}"
+        );
+        for path in ["/tok/meta", "/tok/chunk/0"] {
+            assert_eq!(get(addr, path).await.0, 401, "{path}");
+            assert_eq!(
+                get_with(addr, path, "cookie: quicfiles_session=nope\r\n")
+                    .await
+                    .0,
+                401,
+                "{path}"
+            );
+            assert_eq!(
+                get_with(addr, path, "cookie: quicfiles_session=sess\r\n")
+                    .await
+                    .0,
+                200,
+                "{path}"
+            );
+        }
+    }
+
+    /// After sharing ends, the link itself answers with why, on any of its paths; a path that is not this
+    /// link's is "not found", so the page tells nothing to someone guessing.
+    #[tokio::test]
+    async fn an_ended_link_says_why_and_nothing_to_a_guess() {
+        let dir = tempfile::tempdir().unwrap();
+        for (reason, says) in [
+            (EndReason::LimitReached, "has been used"),
+            (EndReason::Expired, "has expired"),
+            (EndReason::Stopped, "was stopped"),
+            (
+                EndReason::Locked,
+                "wrong passphrase was typed too many times",
+            ),
+            (EndReason::Failed, "no longer works"),
+        ] {
+            let (share, _events) = guarded(dir.path(), b"x", false);
+            share.set_end_reason(reason);
+            let addr = serve(ended_router(share)).await;
+            for path in ["/tok", "/tok/download", "/tok/chunk/0"] {
+                let (status, _, page) = get(addr, path).await;
+                assert_eq!(status, 410, "{reason:?} {path}");
+                assert!(
+                    String::from_utf8_lossy(&page).contains(says),
+                    "{reason:?} {path}"
+                );
+            }
+            assert_eq!(
+                post_form(addr, "/tok/unlock", "passphrase=correct+horse")
+                    .await
+                    .0,
+                410
+            );
+            for path in ["/", "/tik", "/tik/download", "/tok0"] {
+                assert_eq!(get(addr, path).await.0, 404, "{reason:?} {path}");
+            }
+        }
+    }
+
     #[test]
     fn ranges() {
         assert_eq!(parse_range("bytes=0-99", 1000), Some(Ok((0, 100))));
