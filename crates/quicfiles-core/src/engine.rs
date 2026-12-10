@@ -137,11 +137,7 @@ pub fn validate(req: &CreateShare) -> Result<()> {
             "email access works through the Cloudflare tunnel, so it cannot be used with a local share"
         );
     }
-    if let Some(bad) = req
-        .allow
-        .iter()
-        .find(|a| !a.contains('@') || a.contains(',') || a.trim() != *a)
-    {
+    if let Some(bad) = req.allow.iter().find(|a| !is_email_like(a)) {
         bail!("not an email address or *@domain: {bad:?}");
     }
     if req
@@ -152,6 +148,21 @@ pub fn validate(req: &CreateShare) -> Result<()> {
         bail!("the passphrase must be at least 6 characters");
     }
     Ok(())
+}
+
+/// One address, `name@example.com`, or a whole domain, `*@example.com`: one `@`, something before it and a
+/// dotted domain after it, and nothing that separates addresses (as the Mac app's `Format.isEmailLike`).
+fn is_email_like(entry: &str) -> bool {
+    if entry.contains(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        return false;
+    }
+    entry.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty()
+            && !domain.contains('@')
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+    })
 }
 
 /// Starts a share and returns once its link works. The returned task ends when sharing ends, with the
@@ -178,7 +189,7 @@ pub async fn start(
         .await?
         .context("cannot compute the checksum")?;
 
-    let (listener, base, tunnel, pin) = if req.network {
+    let (listener, base, mut tunnel, pin) = if req.network {
         // On this machine's network address only, over HTTPS with a key made for this link.
         let ip = network::local_address()?;
         let tls = network::Tls::new(ip)?;
@@ -327,17 +338,29 @@ pub async fn start(
                 .into_future(),
             ),
         };
+        let mut tunnel_exited = false;
         tokio::select! {
+            // Stopped by hand first: the stop also ends the server above, often before this is polled, and
+            // a stop must never read as the server having ended for no reason.
+            biased;
+            _ = cancel.cancelled() => {
+                share.set_end_reason(EndReason::Stopped);
+                share.stopped.store(true, Ordering::SeqCst);
+            }
             result = serve => {
                 if result.is_err() {
                     share.set_end_reason(EndReason::Failed);
                 }
             }
-            _ = cancel.cancelled() => {
-                share.set_end_reason(EndReason::Stopped);
+            // cloudflared exited: the link leads nowhere any more, though the server above still runs.
+            _ = exits(tunnel.as_mut().map(|(_, child)| child)) => {
+                share.set_end_reason(EndReason::Failed);
                 share.stopped.store(true, Ordering::SeqCst);
+                tunnel_exited = true;
             }
         }
+        // Nothing to linger for when the tunnel itself is gone.
+        let tunnel = tunnel.filter(|_| !tunnel_exited);
         ticker.abort();
         share.source.delete_zip();
         // A finished download has left this Mac but may still be on its way through Cloudflare, so the
@@ -375,7 +398,18 @@ pub async fn start(
     Ok((running, task))
 }
 
-/// Reports progress twice a second while a download runs.
+/// Ends when the tunnel's cloudflared exits; never without a tunnel.
+async fn exits(tunnel: Option<&mut tokio::process::Child>) {
+    match tunnel {
+        Some(child) => {
+            let _ = child.wait().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Reports progress twice a second while a download runs, and ends a sealed download that was left between
+/// pieces.
 async fn progress_ticker(share: Arc<Share>) {
     let mut interval = tokio::time::interval(Duration::from_millis(500));
     let mut last = (Instant::now(), share.progress.total_sent());
@@ -387,6 +421,7 @@ async fn progress_ticker(share: Arc<Share>) {
         // Smooth the speed so the number does not jump about.
         speed = 0.7 * speed + 0.3 * (now.1 - last.1) as f64 / secs;
         last = now;
+        share.end_idle_downloads(now_secs());
         if share.progress.active() > 0 {
             share.progress.set_speed(speed as u64);
             share.emit(Event::Progress {
@@ -526,6 +561,36 @@ mod tests {
         }
     }
 
+    /// Stop, as the service's control API calls it: from a task of its own on a runtime of several threads.
+    /// However the threads fall, a share stopped by hand says it was stopped, never that it failed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_share_stopped_by_hand_always_says_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, [1u8; 100]).unwrap();
+        let mut failed = 0;
+        for i in 0..100 {
+            let (events, _seen) = broadcast::channel(64);
+            let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+            let (running, task) = start(
+                local(path.clone()),
+                format!("s{i}"),
+                dir.path().into(),
+                events,
+                &parent,
+                &tasks,
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            tokio::spawn(async move { running.stop() }).await.unwrap();
+            if task.await.unwrap() != EndReason::Stopped {
+                failed += 1;
+            }
+        }
+        assert_eq!(failed, 0, "{failed} of 100 stops ended as something else");
+    }
+
     /// A running share takes more downloads and more time, within the same limits as a new one, and the
     /// more it is given is what it then allows. A share that has ended takes nothing.
     #[tokio::test]
@@ -648,6 +713,40 @@ mod tests {
         let mut edge = ok;
         (edge.max_downloads, edge.expires_secs) = (MAX_DOWNLOADS, MAX_EXPIRY.as_secs());
         assert!(validate(&edge).is_ok());
+    }
+
+    /// Email access takes whole addresses or a whole `*@domain`, one to an entry, as the Mac app does; what
+    /// Cloudflare would not read as one is refused before the folder is zipped.
+    #[test]
+    fn email_access_takes_one_address_or_domain_to_an_entry() {
+        let with = |entry: &str| {
+            let mut req = local(PathBuf::from("/tmp/a.bin"));
+            (req.local, req.allow) = (false, vec![entry.to_owned()]);
+            validate(&req)
+        };
+        for good in [
+            "name@example.com",
+            "*@example.org",
+            "first.last@mail.example.co.uk",
+        ] {
+            assert!(with(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "@",
+            "alice@",
+            "@example.com",
+            "a@b@example.com",
+            "a@example",
+            "a@.example.com",
+            "a@example.com.",
+            "a@example.com b@example.com",
+            "a@example.com;b@example.com",
+            "a@example.com,b@example.com",
+            "a@exam\tple.com",
+            "example.com",
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

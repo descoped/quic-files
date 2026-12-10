@@ -27,6 +27,18 @@ const OLDER_SERVICE: &str = "the sharing service running is older and cannot mak
 const OTHER_VERSION: &str = "the sharing service running is of another version and did not understand \
      this; quit it (quicfiles quit, once nothing is shared) and try again";
 
+/// How long a request waits for the service's answer, as the Mac app waits: it answers health at once, and
+/// most requests in a moment. A port that takes the connection and never answers (an old `control.json` whose
+/// port another program has now) is given up on rather than waited for forever.
+const HEALTH: Duration = Duration::from_secs(2);
+const SHUTDOWN: Duration = Duration::from_secs(3);
+const CALL: Duration = Duration::from_secs(10);
+/// An invite or a join answers once the node is up.
+const PAIRING: Duration = Duration::from_secs(30);
+/// A share or a direct transfer answers once every file is listed and checksummed (and a folder zipped),
+/// which takes a while for a large one.
+const PREPARE: Duration = Duration::from_secs(600);
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -34,10 +46,16 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects to the running daemon. With `start`, launches it first when none answers.
+    /// Connects to the running daemon. With `start`, launches it first when none answers, and replaces one
+    /// older than this program (it kept running while QuicFiles was updated) when nothing would be cut off
+    /// and this program has its own beside it to start instead; a busy one is kept until it is idle at a
+    /// later start.
     pub async fn connect(start: bool) -> Result<Option<Client>> {
         if let Some(client) = Self::try_running().await {
-            return Ok(Some(client));
+            let replace = start && own_daemon().is_some();
+            if !replace || !client.replace_if_older(env!("CARGO_PKG_VERSION")).await? {
+                return Ok(Some(client));
+            }
         }
         if !start {
             return Ok(None);
@@ -56,7 +74,12 @@ impl Client {
     }
 
     async fn try_running() -> Option<Client> {
-        let control = control::read().ok()??;
+        let client = Client::new(control::read().ok()??)?;
+        client.health().await.ok()?;
+        Some(client)
+    }
+
+    fn new(control: ControlInfo) -> Option<Client> {
         // The service is plain HTTP on 127.0.0.1, but a program that also links iroh gets reqwest with
         // rustls and no crypto provider, and reqwest then panics building a client. Any provider will do.
         #[allow(deprecated)]
@@ -66,12 +89,56 @@ impl Client {
             .connect_timeout(Duration::from_secs(2))
             .build()
             .ok()?;
-        let client = Client { http, control };
-        client.health().await.ok()?;
-        Some(client)
+        Some(Client { http, control })
     }
 
+    /// Stops this daemon if it is older than `current` and has nothing under way (no share, direct transfer
+    /// or pairing), and waits for it to exit. Returns whether it was stopped, so that this version's own is
+    /// started; an error when it was told to stop but has not exited, as it can no longer be used. As the
+    /// Mac app's `DaemonLauncher.replaceIfOlder`.
+    async fn replace_if_older(&self, current: &str) -> Result<bool> {
+        let Ok(health) = self.health().await else {
+            return Ok(false);
+        };
+        if !is_older(&health.version, current) {
+            return Ok(false);
+        }
+        let idle = match (
+            self.list().await,
+            self.transfers().await,
+            self.pairings().await,
+        ) {
+            (Ok(shares), Ok(transfers), Ok(pairings)) => {
+                shares.is_empty() && transfers.is_empty() && pairings.is_empty()
+            }
+            _ => false,
+        };
+        if !idle || self.shutdown().await.is_err() {
+            return Ok(false);
+        }
+        // The new one can start only once the old one has let go of its lock: wait for it to exit. Its own
+        // stop takes 5 seconds at most.
+        let lock = control::home_dir()?.join("daemon.lock");
+        for _ in 0..150 {
+            let lock = lock.clone();
+            if tokio::task::spawn_blocking(move || lock_is_free(&lock)).await? {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        bail!(
+            "the older sharing service ({}) is still stopping; try again in a moment",
+            health.version
+        )
+    }
+
+    /// A request that waits [`CALL`] for its answer at most; `.timeout` again sets another.
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.untimed(method, path).timeout(CALL)
+    }
+
+    /// A request that waits for as long as it takes: the event stream, which stays open.
+    fn untimed(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
             .request(method, format!("{}{path}", self.control.base_url()))
             .header(
@@ -81,12 +148,15 @@ impl Client {
     }
 
     pub async fn health(&self) -> Result<Health> {
-        Ok(
-            checked(self.request(Method::GET, "/v1/health").send().await?)
-                .await?
-                .json()
+        Ok(checked(
+            self.request(Method::GET, "/v1/health")
+                .timeout(HEALTH)
+                .send()
                 .await?,
         )
+        .await?
+        .json()
+        .await?)
     }
 
     pub async fn list(&self) -> Result<Vec<ShareInfo>> {
@@ -101,6 +171,7 @@ impl Client {
     pub async fn create(&self, req: &CreateShare) -> Result<ShareInfo> {
         let res = self
             .request(Method::POST, "/v1/shares")
+            .timeout(PREPARE)
             .json(req)
             .send()
             .await?;
@@ -139,7 +210,13 @@ impl Client {
     }
 
     pub async fn shutdown(&self) -> Result<()> {
-        checked(self.request(Method::POST, "/v1/shutdown").send().await?).await?;
+        checked(
+            self.request(Method::POST, "/v1/shutdown")
+                .timeout(SHUTDOWN)
+                .send()
+                .await?,
+        )
+        .await?;
         Ok(())
     }
 
@@ -156,10 +233,18 @@ impl Client {
         path: &str,
         body: &impl Serialize,
     ) -> Result<T> {
-        Ok(checked(self.request(method, path).json(body).send().await?)
-            .await?
-            .json()
-            .await?)
+        self.send_within(method, path, body, CALL).await
+    }
+
+    async fn send_within<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+        timeout: Duration,
+    ) -> Result<T> {
+        let req = self.request(method, path).timeout(timeout).json(body);
+        Ok(checked(req.send().await?).await?.json().await?)
     }
 
     /// For answers with no body.
@@ -182,7 +267,7 @@ impl Client {
     pub async fn send_direct(&self, req: &SendDirect) -> Result<TransferInfo> {
         let res = self
             .request(Method::POST, "/v1/transfers/send")
-            .timeout(Duration::from_secs(600))
+            .timeout(PREPARE)
             .json(req)
             .send()
             .await?;
@@ -232,7 +317,8 @@ impl Client {
     }
 
     pub async fn invite(&self) -> Result<PairingInfo> {
-        self.send(Method::POST, "/v1/pairings/invite", &serde_json::json!({}))
+        let body = serde_json::json!({});
+        self.send_within(Method::POST, "/v1/pairings/invite", &body, PAIRING)
             .await
     }
 
@@ -240,7 +326,8 @@ impl Client {
         let body = JoinPairing {
             invite: invite.into(),
         };
-        self.send(Method::POST, "/v1/pairings/join", &body).await
+        self.send_within(Method::POST, "/v1/pairings/join", &body, PAIRING)
+            .await
     }
 
     pub async fn answer_pairing(&self, id: &str, accept: bool) -> Result<()> {
@@ -255,12 +342,37 @@ impl Client {
     }
 
     pub async fn events(&self) -> Result<Events> {
-        let res = checked(self.request(Method::GET, "/v1/events").send().await?).await?;
+        let res = checked(self.untimed(Method::GET, "/v1/events").send().await?).await?;
         Ok(Events {
             res,
             buf: Vec::new(),
         })
     }
+}
+
+/// Whether no daemon holds its lock: none runs.
+fn lock_is_free(lock: &std::path::Path) -> bool {
+    match File::options().write(true).open(lock) {
+        Ok(file) => file.try_lock().is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether `version` comes before `other`, number by number: 0.3.5 before 0.3.10. As the Mac app's
+/// `AppVersion.isOlder`.
+fn is_older(version: &str, other: &str) -> bool {
+    let numbers = |v: &str| -> Vec<u64> { v.split('.').map(|n| n.parse().unwrap_or(0)).collect() };
+    let (mine, theirs) = (numbers(version), numbers(other));
+    for i in 0..mine.len().max(theirs.len()) {
+        let (left, right) = (
+            mine.get(i).copied().unwrap_or(0),
+            theirs.get(i).copied().unwrap_or(0),
+        );
+        if left != right {
+            return left < right;
+        }
+    }
+    false
 }
 
 /// Turns an error answer into an error, with the daemon's own message.
@@ -335,9 +447,7 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 fn daemon_path() -> PathBuf {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join(DAEMON)));
+    let beside = own_daemon();
     let in_app = cfg!(target_os = "macos")
         .then(|| PathBuf::from("/Applications/QuicFiles.app/Contents/Helpers/quicfilesd"));
     beside
@@ -345,6 +455,12 @@ fn daemon_path() -> PathBuf {
         .chain(in_app)
         .find(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from(DAEMON))
+}
+
+/// The `quicfilesd` beside this program: of its own version, as the apps and packages ship them.
+fn own_daemon() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(DAEMON)).filter(|p| p.is_file())
 }
 
 /// Starts the daemon in its own process group, so closing this terminal or pressing Ctrl-C here does not
@@ -381,6 +497,107 @@ fn spawn_daemon() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    fn client(port: u16) -> Client {
+        Client::new(ControlInfo {
+            port,
+            token: "key".into(),
+            pid: 0,
+        })
+        .unwrap()
+    }
+
+    /// A port that takes connections and never answers, as one left in an old `control.json` may now be
+    /// another program's: the command line and the apps say so in seconds rather than wait forever.
+    #[tokio::test]
+    async fn a_service_that_never_answers_is_given_up_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let asked = tokio::time::timeout(Duration::from_secs(5), client(port).health()).await;
+        assert!(
+            matches!(asked, Ok(Err(_))),
+            "health still waits after 5 seconds"
+        );
+    }
+
+    /// A stand-in for an older or newer service: it answers health with `version`, lists `pairings` as
+    /// under way, and notes every path it is asked for.
+    async fn service(
+        version: &'static str,
+        pairings: &'static str,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).await.unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head);
+                let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                seen.lock().unwrap().push(path.clone());
+                let body = match path.as_str() {
+                    "/v1/health" => format!(r#"{{"version":"{version}","pid":1}}"#),
+                    "/v1/pairings" => pairings.to_owned(),
+                    "/v1/shutdown" => String::new(),
+                    _ => "[]".to_owned(),
+                };
+                let _ = conn
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                             Connection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (port, asked)
+    }
+
+    /// After an update, a service of the version before that has nothing under way is stopped, so that this
+    /// version's own starts in its place; one with something under way is never cut off, and one of this
+    /// version or newer is kept.
+    #[tokio::test]
+    async fn an_older_idle_service_is_replaced_and_a_busy_one_kept() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: no other test of this crate reads the environment.
+        unsafe { std::env::set_var("QUICFILES_HOME", home.path()) };
+        let pairing = r#"[{"id":"p1","role":"invite","state":"waiting","code":null,"invite":"x",
+            "peer":null,"message":null,"created_at":1}]"#;
+        for (version, pairings, replaced) in [
+            ("0.3.5", "[]", true),
+            ("0.3.5", pairing, false),
+            ("0.4.0", "[]", false),
+            ("0.4", "[]", false),
+        ] {
+            let (port, asked) = service(version, pairings).await;
+            let stopped = client(port).replace_if_older("0.4.0").await.unwrap();
+            let shut = asked.lock().unwrap().iter().any(|p| p == "/v1/shutdown");
+            assert_eq!(
+                (stopped, shut),
+                (replaced, replaced),
+                "{version} {pairings}"
+            );
+        }
+    }
 
     #[test]
     fn an_event_of_a_newer_service_is_skipped() {

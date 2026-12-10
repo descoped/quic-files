@@ -94,18 +94,29 @@ pub fn validate_local_path(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// An address the whole internet can route to: not private, not link-local, not loopback.
+/// An address the whole internet can route to one machine at: not private, not link-local, not loopback, not
+/// a group (multicast) or broadcast address, which no connection ever comes from. Anything else is
+/// public, so an address of a kind not named here (NAT64's `64:ff9b::/96`, which carries an internet host's
+/// IPv4 address) is never taken for one on this network. An IPv4 address written as IPv6
+/// (`::ffff:a.b.c.d`) is judged as the IPv4 address.
 pub fn is_public(ip: std::net::IpAddr) -> bool {
-    match ip {
+    match ip.to_canonical() {
         std::net::IpAddr::V4(v4) => {
-            !(v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
                 // Carrier-grade NAT, 100.64.0.0/10: shared, not reachable from outside.
                 || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64))
         }
         std::net::IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            // Global unicast is 2000::/3; unique-local (fc00::/7) and link-local are not reachable.
-            (first & 0xe000) == 0x2000
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local())
         }
     }
 }

@@ -71,14 +71,14 @@ or only what is ticked (`include` in `CreateShare`, paths relative to the folder
 zip. The app names each ticked file, so a file that turns up in the folder after the tree was shown is not
 shared: nobody saw it to choose it.
 
-A share ends after its download limit (a download counts when it finishes, so a dropped one can resume; while
-it is under way it holds one of the downloads left, so no more people finish than the limit allows, and a
-dropped one stays its recipient's for two minutes), its expiry (at most 30 days), five wrong passphrases, or
-`quicfiles stop`. A shared folder is zipped into
-the daemon's own folder first and deleted when the share ends. Before zipping, the daemon checks that the
-disk holds the zip with room to spare (512 MB at least), and refuses at once if not; a direct transfer
-checks the receiving disk the same way before the first byte. The daemon's log is cut back to its last
-megabyte when it passes 5 MB, each time the daemon starts.
+A share ends after its download limit (a download counts when it finishes, so a dropped one can resume; while it
+is under way it holds one of the downloads left, so no more people finish than the limit allows, and a dropped one
+stays its recipient's for two minutes), its expiry (at most 30 days), five wrong passphrases, or `quicfiles stop`.
+If cloudflared exits, the link leads nowhere, so the share ends at once as failed. A shared folder is zipped into
+the daemon's own folder first and deleted when the share ends. Before zipping, the daemon checks that the disk
+holds the zip with room to spare (512 MB at least), and refuses at once if not; a direct transfer checks the
+receiving disk the same way before the first byte. The daemon's log is cut back to its last megabyte when it
+passes 5 MB, each time the daemon starts.
 
 ## Three ways to share: a sealed link, directly on your network, or curl on your network
 
@@ -347,6 +347,9 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   installing it fetches GNOME's runtime from Flathub). `just deb-build` and `just flatpak-build` make the same
   locally in Docker. Linux copies do not update themselves, and nothing goes to an app store or an apt repository
   yet: a new version is downloaded like the first.
+
+On Windows and Linux too, the sharing service of the version before an update may still be running; the app and
+the command line replace it with their own when they start and nothing is shared, sent, received or paired.
 
 Each release:
 

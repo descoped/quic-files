@@ -19,7 +19,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Starts `cloudflared` with a quick tunnel to `local` and returns the public https URL it prints. With
 /// `allow` set, Cloudflare lets only those email addresses through, after a one-time PIN sent to them.
-/// The tunnel closes when the returned child is dropped.
+/// The tunnel closes when the returned child is dropped; when the child exits, the link leads nowhere.
 pub async fn open(local: SocketAddr, allow: &[String]) -> Result<(String, Child)> {
     let mut cmd = Command::new(cloudflared_path());
     cmd.args([
@@ -66,12 +66,20 @@ pub async fn open(local: SocketAddr, allow: &[String]) -> Result<(String, Child)
     let connected = async {
         while let Ok(Some(line)) = lines.next_line().await {
             if line.contains("Registered tunnel connection") {
-                return;
+                return true;
             }
+            log.push(line);
         }
+        false
     };
-    // Past the wait the link is handed out anyway: the tunnel may still come up.
-    let _ = tokio::time::timeout(Duration::from_secs(20), connected).await;
+    // Past the wait the link is handed out anyway: the tunnel may still come up. A cloudflared that has
+    // stopped (its log ended) will not, and its link would lead nowhere.
+    if let Ok(false) = tokio::time::timeout(Duration::from_secs(20), connected).await {
+        bail!(
+            "cloudflared stopped before the tunnel connected:\n{}",
+            log.join("\n")
+        );
+    }
 
     // Keep reading cloudflared's log, or its pipe fills up and it stalls.
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });

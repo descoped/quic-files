@@ -101,7 +101,15 @@ mod tests {
 
     #[test]
     fn tells_public_addresses_from_private_ones() {
-        for public in ["203.0.113.10", "2001:db8::1"] {
+        // Fails closed: an IPv6 address is public unless it is one of the few kinds that stay on this
+        // network, so NAT64 (an internet host's IPv4 address inside IPv6) is public too.
+        for public in [
+            "203.0.113.10",
+            "2001:db8::1",
+            "64:ff9b::203.0.113.10",
+            "::ffff:203.0.113.10",
+            "4000::1",
+        ] {
             assert!(is_public(public.parse().unwrap()), "{public}");
         }
         for private in [
@@ -112,6 +120,13 @@ mod tests {
             "fde4:1ad0::1",
             "fe80::1",
             "::1",
+            "::ffff:192.168.1.10",
+            // Group and broadcast addresses reach no single machine: never a forwarded address.
+            "224.0.0.1",
+            "239.255.255.250",
+            "255.255.255.255",
+            "ff02::1",
+            "ff0e::1",
         ] {
             assert!(!is_public(private.parse().unwrap()), "{private}");
         }
@@ -126,11 +141,17 @@ mod tests {
             "100.70.1.1",
             "127.0.0.1",
             "fd00::5",
+            "fe80::1",
             "::ffff:192.168.1.10",
         ] {
             assert!(local.admits(inside.parse().unwrap()), "{inside}");
         }
-        for outside in ["203.0.113.10", "2001:db8::1", "::ffff:203.0.113.10"] {
+        for outside in [
+            "203.0.113.10",
+            "2001:db8::1",
+            "::ffff:203.0.113.10",
+            "64:ff9b::203.0.113.10",
+        ] {
             assert!(!local.admits(outside.parse().unwrap()), "{outside}");
             assert!(
                 Scope::Internet.admits(outside.parse().unwrap()),

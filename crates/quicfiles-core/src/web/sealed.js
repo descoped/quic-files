@@ -181,6 +181,19 @@
     const started = { at: performance.now(), done: have };
 
     const worker = new Worker(base + "/sealed-worker.js");
+    const fail = (text) => {
+      removeEventListener("beforeunload", leaving);
+      worker.terminate();
+      say(text, true);
+      $("go").textContent = "Try again";
+      $("go").hidden = false;
+    };
+    // The worker did not load (the link ended meanwhile, or the connection dropped), or it broke.
+    worker.onerror = (e) => {
+      e.preventDefault();
+      $("bar").hidden = true;
+      fail("The download could not start: the link may have ended, or the connection dropped. Try again; nothing received is lost.");
+    };
     worker.onmessage = (e) => {
       const m = e.data;
       if (m.type === "progress") {
@@ -193,11 +206,7 @@
         const why = m.busy ? "Someone else is downloading this just now." : "The connection dropped.";
         say(`${why} Trying again in ${Math.round(m.wait / 1000)} s; nothing received is lost.`);
       } else if (m.type === "error") {
-        removeEventListener("beforeunload", leaving);
-        worker.terminate();
-        say(m.text, true);
-        $("go").textContent = "Try again";
-        $("go").hidden = false;
+        fail(m.text);
       } else if (m.type === "done") {
         removeEventListener("beforeunload", leaving);
         worker.terminate();

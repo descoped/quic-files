@@ -32,7 +32,8 @@ The apps and the command line talk to the service through its [control API](cont
 A share ends after its download limit (a download counts when it finishes, so a dropped one can resume; while it is
 under way it holds one of the downloads left, so no more people finish than the limit allows, and a dropped one stays
 its recipient's for two minutes), its expiry
-(at most 30 days), five wrong passphrases, or when you stop it.
+(at most 30 days), five wrong passphrases, or when you stop it. If cloudflared exits, the link leads nowhere, so the
+share ends at once as failed.
 
 A shared folder is zipped into the service's own folder first and deleted when the share ends. Before zipping, the
 service checks that the disk holds the zip with room to spare (512 MB at least), and refuses at once if not; a direct
