@@ -44,8 +44,8 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   Share… (⌘N); a Share menu (Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫); Settings (⌘,); a menu
   bar icon; notifications when a download starts and finishes. Closing the window hides QuicFiles from the
   Dock and Force Quit while keeping the menu bar icon (or quits if the menu bar icon is off). Quitting stops
-  the daemon when nothing is shared; while files are shared it asks whether to keep sharing, and Quit and Stop
-  Service (⌥⌘Q) stops both at once.
+  the daemon too, asking first when links, transfers or invites are active so you do not end a download by
+  mistake.
 - **QuicFiles for Windows** (`crates/quicfiles-app`, Rust and Slint) and **QuicFiles for Linux**
   (`crates/quicfiles-gnome`, Rust, GTK 4 and libadwaita: a GNOME app) are the same app for the other two
   systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the checksum,

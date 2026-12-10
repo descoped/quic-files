@@ -273,7 +273,9 @@ private struct ServiceSettings: View {
 /// Keys of the settings more than one place reads.
 enum AppSettings {
     static let showMenuBarIcon = "showMenuBarIcon"
-    static let askOnQuit = "askOnQuit"
+    /// Fresh key after unifying Quit to always stop the service, so users who opted out under the old "keep sharing"
+    /// semantics still see the confirmation prompt.
+    static let askOnQuit = "askBeforeStoppingOnQuit"
     static let receiveFolder = "receiveFolder"
 }
 

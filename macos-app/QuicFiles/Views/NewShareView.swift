@@ -60,35 +60,6 @@ struct NewShareView: View {
     }
 }
 
-/// The open panel for one file or folder to share.
-enum FilePicker {
-    /// Presents the file chooser as an in-window sheet when a main window is available, falling back to a modal panel.
-    static func choose(in window: NSWindow? = nil, completion: @escaping @MainActor (URL) -> Void) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Share"
-        panel.message = "Choose a file or folder to share with a link."
-        NSApp.activate()
-        let host = window ?? NSApp.keyWindow ?? NSApp.mainWindow
-        if let host, !(host is NSPanel), host.isVisible {
-            guard host.attachedSheet == nil else {
-                return
-            }
-            panel.beginSheetModal(for: host) { response in
-                if response == .OK, let url = panel.url {
-                    MainActor.assumeIsolated {
-                        completion(url)
-                    }
-                }
-            }
-        } else if panel.runModal() == .OK, let url = panel.url {
-            completion(url)
-        }
-    }
-}
-
 /// How a new share goes: as a link anyone with a browser can open, over HTTPS on this network to a device with
 /// only curl (a router, a NAS), or straight to another QuicFiles on this network.
 enum ShareMode: String, CaseIterable {

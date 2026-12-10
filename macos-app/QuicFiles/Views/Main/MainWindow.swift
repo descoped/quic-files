@@ -17,7 +17,7 @@ struct MainWindow: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    FilePicker.choose { url in
+                    FilePicker.choose(preferMainWindow: true) { url in
                         store.startNewShare(url)
                     }
                 } label: {

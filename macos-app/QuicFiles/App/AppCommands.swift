@@ -19,8 +19,8 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Share…") {
                 showMainWindow()
-                Task { @MainActor in
-                    FilePicker.choose { url in
+                Task {
+                    FilePicker.choose(preferMainWindow: true) { url in
                         store.startNewShare(url)
                     }
                 }
