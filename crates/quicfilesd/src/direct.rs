@@ -804,6 +804,10 @@ impl Direct {
             // Someone turned away, or gone before the welcome: the invite waits on, and shows again.
             let back = p.clone();
             let turned_away = move |why: String| {
+                // A cancel also answers no; it ends the pairing, and is not news of someone turned away.
+                if back.cancel.is_cancelled() {
+                    return;
+                }
                 back.update(|i| {
                     i.state = PairingState::Waiting;
                     i.code = None;

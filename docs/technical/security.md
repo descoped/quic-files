@@ -20,7 +20,7 @@ Only what you chose, and only with its secret.
 
   Anyone else is closed on at once. A peer then asks for a file by its number in the list you offered, never by a
   path. A stranger gets ten seconds and 64 KB to show a secret, and no more than 32 connections are taken in at
-  once.
+  once (someone on this network can still fill them, each for 30 seconds at most).
 - **The control API** listens on `127.0.0.1` only and needs the access key in a file only you can read.
 - **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its length. A
   transfer key may wait for hours and a link may live for weeks, so if something else is put at the path meanwhile

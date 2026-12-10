@@ -260,9 +260,9 @@ mod tests {
                 "{ip}: {err}"
             );
         }
-        assert!(public_addr(Some("1.1.1.1".parse().unwrap()), Some(0)).is_err());
-        assert!(public_addr(Some("1.1.1.1".parse().unwrap()), Some(80)).is_err());
-        for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+        assert!(public_addr(Some("203.0.113.10".parse().unwrap()), Some(0)).is_err());
+        assert!(public_addr(Some("203.0.113.10".parse().unwrap()), Some(80)).is_err());
+        for ip in ["203.0.113.10", "2001:db8::1"] {
             let ip: IpAddr = ip.parse().unwrap();
             assert_eq!(
                 public_addr(Some(ip), Some(47123)).unwrap(),
@@ -270,6 +270,6 @@ mod tests {
             );
         }
         assert_eq!(public_addr(None, Some(47123)).unwrap(), None);
-        assert!(public_addr(Some("1.1.1.1".parse().unwrap()), None).is_err());
+        assert!(public_addr(Some("203.0.113.10".parse().unwrap()), None).is_err());
     }
 }

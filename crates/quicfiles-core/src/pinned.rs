@@ -78,7 +78,7 @@ impl Pinned {
     }
 
     /// Opens the file again, if it is still the file pinned and as long as it was; else an error, and
-    /// nothing is read.
+    /// nothing is read. Anything else at the path is an error of kind `Other`; nothing there, `NotFound`.
     pub fn reopen(&self) -> io::Result<File> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);

@@ -51,7 +51,8 @@ Each machine keeps the same port, so contacts find it again.
 
 - **Checked.** Every file is checked against its BLAKE3 hash before it gets its name; a damaged one is thrown away.
 - **Resumable.** A transfer that drops resumes where it stopped (run `receive` again). A file changed after it
-  was chosen is not sent, now or on a later try: the transfer ends, and both sides are told which file.
+  was chosen is not sent, now or on a later try: the transfer ends and says which file. The recipient is told
+  which too, unless the file changed while its bytes were already on their way.
 - **No copies.** A folder goes as its files, read where they are: nothing is zipped or copied. QUIC's flow control
   keeps it at the recipient's pace.
 - **Room first.** The receiving disk is checked for room before the first byte.
