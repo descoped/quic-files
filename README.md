@@ -50,7 +50,9 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   (`crates/quicfiles-gnome`, Rust, GTK 4 and libadwaita: a GNOME app) are the same app for the other two
   systems: send (directly, as a link or for curl), receive, transfers, contacts, links (with the checksum,
   one more download and one more day) and settings. Each starts `quicfilesd` from beside itself, and stops
-  it when its window closes unless links are running, files are on their way or an invite waits. On
+  it when its window closes unless links are running, files are on their way or an invite waits (the
+  Flatpak, whose sandbox would end the service with the app, then stays in the background until they are
+  done). On
   Windows an installer (Velopack) puts the app, the service, the command line and `cloudflared` in the user's
   own folder, with a Start menu shortcut and an uninstaller, and the app updates itself as the Mac app does:
   it looks once a day (and on Check for Updates… in Settings), downloads a new version and offers Install and
@@ -58,8 +60,10 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   Linux app follows GNOME's style (light or dark, the accent colour), keeps its settings in Preferences, opens
   files and folders through the desktop's portals, and sends a notification when a download starts or
   ends, or a code waits to be compared, while its window is not in front. The Slint app still builds for
-  Linux too. Not there yet in either: email access for a link, choosing some files of a folder (a folder
-  goes whole), and renaming a contact; the command line has the first (`--allow`).
+  Linux too. A link's card shows how far a download has come, and a wrong passphrase is told. Not there yet
+  in either: email access for a link, choosing some files of a folder (a folder goes whole), renaming a
+  contact, a link's QR code and activity, and the list of ended shares; the command line has the first
+  (`--allow`).
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
