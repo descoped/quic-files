@@ -91,6 +91,46 @@ async fn the_tunnel_comes_up_lingers_and_goes() {
     let err = format!("{:#}", tunnel::open(local, &[]).await.unwrap_err());
     assert!(err.contains("429 Too Many Requests"), "{err}");
 
+    // One that prints its URL and exits before the tunnel connects gives a link that leads nowhere: refused.
+    fake(dir.path(), &up[..3], true);
+    let err = format!("{:#}", tunnel::open(local, &[]).await.unwrap_err());
+    assert!(err.contains("Requesting new quick Tunnel"), "{err}");
+
+    // One that exits while the link is shared: the link leads nowhere now, so the share ends at once, as
+    // failed, rather than look shared until it expires.
+    fake(dir.path(), &up, true);
+    let folder = dir.path().join("Trip");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "hello").unwrap();
+    let zips = dir.path().join("zips");
+    std::fs::create_dir_all(&zips).unwrap();
+    let req = CreateShare {
+        path: folder,
+        expires_secs: 3600,
+        max_downloads: 1,
+        allow: Vec::new(),
+        passphrase: None,
+        local: false,
+        include: Vec::new(),
+        open: false,
+        network: false,
+    };
+    let (events, _) = broadcast::channel(64);
+    let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+    let (_share, task) = engine::start(req, "s0".into(), zips.clone(), events, &parent, &tasks)
+        .await
+        .unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the share ends when cloudflared exits")
+        .unwrap();
+    assert_eq!(reason, EndReason::Failed);
+    assert_eq!(
+        std::fs::read_dir(&zips).unwrap().count(),
+        0,
+        "the zip is left"
+    );
+
     // A share through the tunnel: once it ends, the link says so for a while instead of Cloudflare's
     // "Bad gateway", and quitting takes the tunnel down and waits until cloudflared has exited.
     fake(dir.path(), &up, false);

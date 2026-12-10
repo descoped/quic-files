@@ -8,6 +8,7 @@
 //! and pieces with the key from the link. Its plain download is not there at all.
 
 use std::{
+    collections::HashMap,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -57,8 +58,18 @@ const VISITOR: &str = "qf_visitor";
 pub struct Sealed {
     seal: Seal,
     meta: Bytes,
-    /// Unix seconds of the latest piece asked for.
-    last_piece_at: AtomicU64,
+    /// The downloads under way, by recipient: a sealed download is many pieces, asked for one by one.
+    downloads: Mutex<HashMap<String, Downloading>>,
+}
+
+/// One recipient's sealed download, from its first piece until it completes, is cut off or is left.
+struct Downloading {
+    /// Pieces being sent to them now.
+    sending: u32,
+    /// Unix seconds when a piece to them last started or ended.
+    since: u64,
+    /// How far into the file they have got.
+    at: u64,
 }
 
 impl Sealed {
@@ -74,7 +85,7 @@ impl Sealed {
         Ok(Sealed {
             seal,
             meta: meta.into(),
-            last_piece_at: AtomicU64::new(0),
+            downloads: Mutex::default(),
         })
     }
 }
@@ -172,6 +183,74 @@ impl Share {
             .lock()
             .expect("end reason lock")
             .unwrap_or(EndReason::Failed)
+    }
+
+    /// Ends, as interrupted, every sealed download whose recipient has asked for no piece for a while:
+    /// they closed the page, or lost the connection for good. Should they come back, the next piece starts
+    /// the download again, resumed.
+    pub fn end_idle_downloads(&self, now: u64) {
+        let Some(sealed) = &self.sealed else {
+            return;
+        };
+        let mut downloads = sealed.downloads.lock().expect("downloads lock");
+        downloads.retain(|_, d| {
+            let left = d.sending == 0 && now.saturating_sub(d.since) > NEW_DOWNLOAD_AFTER_SECS;
+            if left {
+                self.interrupted(d.at);
+            }
+            !left
+        });
+    }
+
+    /// A sealed piece for `who` starting at `at` goes out: it starts their download unless one is under
+    /// way. The event is sent under the lock, so that it reaches the apps in the order the downloads change.
+    fn piece_starts(&self, sealed: &Sealed, who: &str, at: u64, from: String) {
+        let now = crate::util::now_secs();
+        let mut downloads = sealed.downloads.lock().expect("downloads lock");
+        let download = downloads.entry(who.to_owned()).or_insert_with(|| {
+            self.emit(Event::DownloadStarted {
+                id: self.id.clone(),
+                from,
+                resumed_at_percent: (at > 0).then(|| self.progress.percent(at)),
+            });
+            Downloading {
+                sending: 0,
+                since: now,
+                at,
+            }
+        });
+        download.sending += 1;
+        download.since = now;
+    }
+
+    /// A sealed piece for `who` has ended, having got to `at`. Their download ends with it when it was the
+    /// last piece (`DownloadCompleted` has been sent) or when it was cut off part way; else it goes on with
+    /// the next piece.
+    fn piece_ended(&self, who: &str, at: u64, completed: bool, whole: bool) {
+        let Some(sealed) = &self.sealed else {
+            return;
+        };
+        let mut downloads = sealed.downloads.lock().expect("downloads lock");
+        // Already ended, by another piece to them that was cut off.
+        let Some(download) = downloads.get_mut(who) else {
+            return;
+        };
+        download.sending = download.sending.saturating_sub(1);
+        download.since = crate::util::now_secs();
+        download.at = download.at.max(at);
+        if completed || !whole {
+            downloads.remove(who);
+            if !completed {
+                self.interrupted(at);
+            }
+        }
+    }
+
+    fn interrupted(&self, at: u64) {
+        self.emit(Event::DownloadInterrupted {
+            id: self.id.clone(),
+            percent: self.progress.percent(at),
+        });
     }
 
     fn finish_with(&self, reason: EndReason) {
@@ -560,6 +639,7 @@ async fn download(
 
     let stream = Tracked::new(
         share.clone(),
+        None,
         held,
         Box::pin(ReaderStream::with_capacity(
             file.take(end - start),
@@ -691,8 +771,9 @@ async fn sealed_chunk(
     let Some((start, len)) = sealed::chunk_span(index, size) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let who = recipient(&headers, None);
     // Claimed before the piece is read and sealed, so that a refused recipient costs neither.
-    let Some(held) = Held::take(&share, recipient(&headers, None)) else {
+    let Some(held) = Held::take(&share, who.clone()) else {
         return busy();
     };
     // Only the very file that was shared: if something else is at its path now, nothing is sent.
@@ -709,20 +790,15 @@ async fn sealed_chunk(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
-    // Pieces asked for one after another are one download; the first, or one after a long pause, starts one.
-    let now = crate::util::now_secs();
-    let before = sealed.last_piece_at.swap(now, Ordering::SeqCst);
-    if index == 0 || now.saturating_sub(before) > NEW_DOWNLOAD_AFTER_SECS {
-        share.emit(Event::DownloadStarted {
-            id: share.id.clone(),
-            from: downloader(&headers, None),
-            resumed_at_percent: (index > 0).then(|| share.progress.percent(start)),
-        });
-    }
+    // Pieces one recipient asks for one after another are one download: their first piece starts it, and
+    // so does one after they had left off for a while.
+    share.end_idle_downloads(crate::util::now_secs());
+    share.piece_starts(sealed, &who, start, downloader(&headers, None));
 
     let body_len = body.len() as u64;
     let stream = Tracked::new(
         share.clone(),
+        Some(who),
         held,
         Box::pin(Pieces {
             data: body.into(),
@@ -775,10 +851,14 @@ impl Stream for Pieces {
 type ByteStream = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>;
 
 /// Streams one response and keeps count: progress as bytes go out, and a completed download when the end of
-/// the file has been sent.
+/// the file has been sent. A plain response is a download of its own, which ends with it: completed, or
+/// interrupted (cut off, or only a part of the file asked for). A sealed piece is part of its recipient's
+/// download, which goes on from piece to piece.
 struct Tracked {
     inner: ByteStream,
     share: Arc<Share>,
+    /// The recipient, for a sealed piece.
+    piece_for: Option<String>,
     /// The recipient's claim on this download.
     held: Held,
     /// Where in the file this response starts.
@@ -791,11 +871,15 @@ struct Tracked {
     /// Sending all of it completes a download: it carries the end of the file.
     completes: bool,
     finished: bool,
+    /// Its last byte completed a download, and it has been counted.
+    counted: bool,
 }
 
 impl Tracked {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         share: Arc<Share>,
+        piece_for: Option<String>,
         held: Held,
         inner: ByteStream,
         base: u64,
@@ -807,6 +891,7 @@ impl Tracked {
         Tracked {
             inner,
             share,
+            piece_for,
             held,
             base,
             plain_len,
@@ -814,6 +899,7 @@ impl Tracked {
             sent: 0,
             completes,
             finished: false,
+            counted: false,
         }
     }
 
@@ -826,6 +912,7 @@ impl Tracked {
         if !self.finished {
             self.finished = true;
             if self.sent == self.body_len && self.completes {
+                self.counted = true;
                 completed(&self.share, &mut self.held);
             }
         }
@@ -861,11 +948,14 @@ impl Stream for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.share.progress.end();
-        if !self.finished {
-            self.share.emit(Event::DownloadInterrupted {
-                id: self.share.id.clone(),
-                percent: self.share.progress.percent(self.offset()),
-            });
+        let at = self.offset();
+        match &self.piece_for {
+            Some(who) => {
+                let whole = self.sent == self.body_len;
+                self.share.piece_ended(who, at, self.counted, whole);
+            }
+            None if !self.counted => self.share.interrupted(at),
+            None => {}
         }
     }
 }
@@ -1603,6 +1693,85 @@ mod tests {
             for path in ["/", "/tik", "/tik/download", "/tok0"] {
                 assert_eq!(get(addr, path).await.0, 404, "{reason:?} {path}");
             }
+        }
+    }
+
+    /// Downloads started and not yet ended or interrupted: what the apps show as "downloading now".
+    fn under_way(seen: &mut broadcast::Receiver<Event>, count: &mut (u32, u32, u32)) -> i64 {
+        while let Ok(event) = seen.try_recv() {
+            match event {
+                Event::DownloadStarted { .. } => count.0 += 1,
+                Event::DownloadInterrupted { .. } => count.1 += 1,
+                Event::DownloadCompleted { .. } => count.2 += 1,
+                _ => {}
+            }
+        }
+        i64::from(count.0) - i64::from(count.1) - i64::from(count.2)
+    }
+
+    /// Every download that starts ends once, interrupted or completed, so the apps' "downloading now" goes
+    /// back to none: a part of the file fetched by a download tool, a sealed download left between pieces
+    /// and taken up later, and one whose piece is cut off and fetched again.
+    #[tokio::test]
+    async fn every_download_that_starts_ends_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, vec![3u8; 3 * sealed::CHUNK as usize]).unwrap();
+        let settle = || tokio::time::sleep(Duration::from_millis(200));
+        for sealed in [false, true] {
+            let (events, mut seen) = broadcast::channel(256);
+            let source = Source::prepare(&path, dir.path(), &[]).unwrap();
+            let seal = Sealed::new(Seal::new().unwrap(), &source, &"0".repeat(64)).unwrap();
+            let share = Arc::new(Share::new(
+                "t".into(),
+                source,
+                "0".repeat(64),
+                "tok".into(),
+                10,
+                u64::MAX,
+                None,
+                "s".into(),
+                false,
+                events,
+                sealed.then_some(seal),
+            ));
+            let addr = serve(router(share.clone())).await;
+            let mut count = (0, 0, 0);
+            let a = "cf-connecting-ip: 198.51.100.1\r\n";
+            if !sealed {
+                let (status, ..) = get_with(addr, "/tok/download", "range: bytes=0-99\r\n").await;
+                assert_eq!(status, 206);
+                settle().await;
+                assert_eq!(under_way(&mut seen, &mut count), 0, "after a part");
+                let (status, ..) = get_with(addr, "/tok/download", "range: bytes=100-\r\n").await;
+                assert_eq!(status, 206);
+                settle().await;
+                assert_eq!(under_way(&mut seen, &mut count), 0, "after the rest");
+                assert_eq!(count, (2, 1, 1));
+                continue;
+            }
+
+            // The first piece, then the recipient closes the page.
+            assert_eq!(get_with(addr, "/tok/chunk/0", a).await.0, 200);
+            settle().await;
+            assert_eq!(under_way(&mut seen, &mut count), 1, "while it may go on");
+            share.end_idle_downloads(crate::util::now_secs() + NEW_DOWNLOAD_AFTER_SECS + 1);
+            assert_eq!(under_way(&mut seen, &mut count), 0, "left between pieces");
+
+            // Back later: it goes on from the second piece. The second is cut off part way and fetched again.
+            let mut cut = tokio::net::TcpStream::connect(addr).await.unwrap();
+            cut.write_all(format!("GET /tok/chunk/1 HTTP/1.1\r\nHost: x\r\n{a}\r\n").as_bytes())
+                .await
+                .unwrap();
+            cut.read_exact(&mut [0u8; 1024]).await.unwrap();
+            drop(cut);
+            settle().await;
+            for i in 1..3 {
+                assert_eq!(get_with(addr, &format!("/tok/chunk/{i}"), a).await.0, 200);
+            }
+            settle().await;
+            assert_eq!(under_way(&mut seen, &mut count), 0, "after the last piece");
+            assert_eq!(count.2, 1, "{count:?}");
         }
     }
 

@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
+use tempfile::TempPath;
 use walkdir::WalkDir;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -26,8 +26,9 @@ pub struct Source {
     pub len: u64,
     /// Number of files, when a folder was zipped.
     pub zipped_files: Option<usize>,
-    /// Holds the zip of a folder; the file is deleted when this is dropped.
-    _temp: Option<NamedTempFile>,
+    /// The zip of a folder, deleted when this is dropped. Only its path is kept: an open file would hold
+    /// the zip's disk space after `delete_zip`, for as long as the share is.
+    _temp: Option<TempPath>,
 }
 
 impl Source {
@@ -82,10 +83,11 @@ impl Source {
             .tempfile_in(scratch)
             .with_context(|| format!("cannot create a zip in {}", scratch.display()))?;
         let files = zip_folder(path, &base, &chosen, temp.as_file())?;
+        let temp = temp.into_temp_path();
         if files == 0 {
             anyhow::bail!("there is no file to share in what was chosen");
         }
-        let (file, _) = Pinned::open(temp.path())?;
+        let (file, _) = Pinned::open(&temp)?;
         Ok(Source {
             name: format!("{base}.zip"),
             len: file.len,
@@ -307,6 +309,32 @@ mod tests {
                 "{bad}"
             );
         }
+        Ok(())
+    }
+
+    /// Once a folder's share has ended, its zip gives its disk space back at once, though the share is still
+    /// held while the tunnel lingers (up to an hour): nothing keeps the deleted zip open.
+    #[cfg(unix)]
+    #[test]
+    fn a_deleted_zip_is_not_held_open() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("Trip");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(root.join("a.txt"), "hello")?;
+        let source = Source::prepare(&root, dir.path(), &[])?;
+        let zip = std::fs::metadata(&source.file.path)?;
+
+        source.delete_zip();
+        assert!(!source.file.path.exists());
+        // An open file of this process that is the zip: same disk and inode, and no name left. Opened again
+        // through /dev/fd, as macOS reports its own device for the path itself.
+        let open = std::fs::read_dir("/dev/fd")?
+            .flatten()
+            .filter_map(|fd| File::open(fd.path()).and_then(|f| f.metadata()).ok())
+            .filter(|m| m.dev() == zip.dev() && m.ino() == zip.ino() && m.nlink() == 0)
+            .count();
+        assert_eq!(open, 0, "the deleted zip is still open");
         Ok(())
     }
 
