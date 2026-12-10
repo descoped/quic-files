@@ -124,6 +124,20 @@ struct FolderSelectionTests {
         #expect(selection.include == ["day 1/a.jpg", "day 1/raw/a.dng", "day 2/b.jpg", "notes.txt"])
     }
 
+    @Test func aFolderThatCannotBeReadIsAnErrorNotAnEmptyFolder() async throws {
+        for locked in ["", "day 1/raw"] {
+            let folder = try trip()
+            let path = locked.isEmpty ? folder.path : folder.appending(path: locked).path
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
+            let selection = FolderSelection(folder: folder)
+            await selection.load()
+            #expect(selection.root == nil)
+            let error = try #require(selection.loadError)
+            #expect(error.contains(locked.isEmpty ? "Trip" : "raw"))
+        }
+    }
+
     @Test func aFileThatTurnsUpLaterIsNotShared() async throws {
         let folder = try trip()
         let selection = FolderSelection(folder: folder)
