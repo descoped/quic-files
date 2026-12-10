@@ -14,7 +14,8 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    # TEMPORARY: sonarcloud, for a full analysis of every file before the first one of main. Remove before merging.
+    branches: [main, sonarcloud]
   workflow_dispatch:
 
 permissions: {}
@@ -52,7 +53,7 @@ jobs:
             pull_request)
               files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') ;;
             push)
-              if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+              if [ "$GITHUB_REF" != refs/heads/main ] || [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
                 both; exit 0
               fi
               files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename') ;;
