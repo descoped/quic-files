@@ -2,9 +2,9 @@
 # Fedora carries GNOME's current stack; the app asks for no more than libadwaita 1.5 (Ubuntu 24.04).
 FROM fedora:46
 RUN dnf install -y --setopt=install_weak_deps=False \
-      gcc clang pkgconf-pkg-config gtk4-devel libadwaita-devel \
+      gcc clang pkgconf-pkg-config gtk4-devel libadwaita-devel rustup \
       xorg-x11-server-Xvfb xdotool ImageMagick jq dbus-daemon dbus-x11 \
       adwaita-sans-fonts adwaita-mono-fonts adwaita-icon-theme \
     && dnf clean all \
-    && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
+    && rustup-init -y --profile minimal --component clippy,rustfmt
 ENV PATH=/root/.cargo/bin:$PATH

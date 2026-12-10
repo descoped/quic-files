@@ -33,9 +33,9 @@ final class DirectStore {
     /// The daemon to talk to; set by `ShareStore`.
     var client: () async throws -> DaemonClient = { throw DaemonError.message("The sharing service is not running.") }
     /// Called when a transfer needs the owner: to compare a code, or to take files. Or when one finished.
-    var attention: (TransferInfo) -> Void = { _ in }
+    var attention: (TransferInfo) -> Void = { _ in /* until ShareStore sets it */ }
     /// Called when the other side joined with an invite and the owner compares the code.
-    var pairingAttention: (PairingInfo) -> Void = { _ in }
+    var pairingAttention: (PairingInfo) -> Void = { _ in /* until ShareStore sets it */ }
 
     private let history: DirectHistory
 

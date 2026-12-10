@@ -1,0 +1,161 @@
+name: SonarCloud
+
+# This repository is a monorepo with two SonarCloud projects bound to it (organisation descoped), each with its
+# own analysis, quality gate and pull request check:
+#
+#   descoped_quic-files_rust    everything but macos-app/: the Rust workspace, the sealed link's page, the site,
+#                               packaging and workflows (sonar-project.properties)
+#   descoped_quic-files_macos   the Mac app in Swift (macos-app/sonar-project.properties)
+#
+# Each half runs only when something it is built from changes, runs that half's tests with coverage, and sends the
+# result to SonarCloud. A pull request fails when a project's quality gate fails, so findings are fixed before the
+# merge; main's analysis records only. A pull request from a fork is tested but not analysed: it gets no token.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer push to the same pull request or branch replaces a run still going
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.pick.outputs.rust }}
+      macos: ${{ steps.pick.outputs.macos }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          both() { echo "rust=true" >> "$GITHUB_OUTPUT"; echo "macos=true" >> "$GITHUB_OUTPUT"; }
+          case "$EVENT" in
+            pull_request)
+              files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') ;;
+            push)
+              if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+                both; exit 0
+              fi
+              files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename')
+              # The comparison lists at most 300 files: past that, analyse both rather than guess.
+              if [ "$(wc -l <<< "$files")" -ge 300 ]; then both; exit 0; fi ;;
+            *)
+              both; exit 0 ;;
+          esac
+          matches() { local pattern=$1; grep -qE "$pattern" <<< "$files" && echo true || echo false; }
+          # The Rust project is everything outside macos-app/. The Mac app carries quicfilesd and its tests run
+          # it, so the crates belong to both halves.
+          echo "rust=$(grep -qv '^macos-app/' <<< "$files" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "macos=$(matches '^(macos-app/|crates/|Cargo\.|\.github/workflows/sonar\.yml$)')" >> "$GITHUB_OUTPUT"
+
+  rust:
+    name: Rust
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # SonarCloud needs the history to attribute new code.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # What the two desktop apps compile against: GTK and libadwaita (GNOME), fonts and windowing (Slint).
+      - name: Install the system libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev \
+            libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f  # v2.90.18
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Test with coverage
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools-preview
+          mkdir -p target/sonar
+          cargo llvm-cov --workspace --locked --lcov --output-path target/sonar/lcov.info
+
+      - name: SonarCloud
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16  # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONARCLOUD_TOKEN }}
+        with:
+          args: -Dsonar.qualitygate.wait=${{ github.event_name == 'pull_request' }}
+
+  macos:
+    name: Mac app
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    # The project is kept on Xcode 27.2, which this image carries.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install XcodeGen and cloudflared
+        run: |
+          set -euo pipefail
+          sudo xcode-select --switch /Applications/Xcode_27.2.app
+          brew install xcodegen cloudflared
+          rustup show active-toolchain
+
+      # The app's build compiles quicfilesd (bundle-daemon.sh); its crates are kept between runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+
+      # No certificate here: the app and its tests are signed for this machine only, without the hardened
+      # runtime, which would keep the test bundle out of an app signed that way.
+      - name: Test with coverage
+        env:
+          TEST_RUNNER_QUICFILES_HOME: ${{ runner.temp }}/quicfiles-live-test
+        run: |
+          set -euo pipefail
+          (cd macos-app && xcodegen generate)
+          xcodebuild -project macos-app/QuicFiles.xcodeproj -scheme QuicFiles \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -enableCodeCoverage YES -resultBundlePath macos-app/build/sonar/Tests.xcresult \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= ENABLE_HARDENED_RUNTIME=NO test
+          python3 macos-app/scripts/sonar-coverage.py
+
+      - name: SonarCloud
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16  # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONARCLOUD_TOKEN }}
+        with:
+          projectBaseDir: macos-app
+          args: -Dsonar.qualitygate.wait=${{ github.event_name == 'pull_request' }}

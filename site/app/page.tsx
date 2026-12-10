@@ -54,7 +54,7 @@ const pairOf: Record<string, string> = {
 }
 
 /** A section's heading and its text */
-function Part({ name, html, children }: { name: string; html: string; children?: React.ReactNode }): React.ReactElement {
+function Part({ name, html, children }: Readonly<{ name: string; html: string; children?: React.ReactNode }>): React.ReactElement {
   return (
     <div className="row-part">
       <h2 id={idOf(name)}>{name}</h2>

@@ -34,7 +34,7 @@ export const viewport: Viewport = {
   ],
 }
 
-export default async function RootLayout({ children }: { children: React.ReactNode }): Promise<React.ReactElement> {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>): Promise<React.ReactElement> {
   const links = await docLinks()
   return (
     // The theme script sets data-theme before React hydrates, so the attribute differs from the server's HTML

@@ -6,7 +6,7 @@
 #
 #   shots.sh OUT_DIR     (the programs are taken from $CARGO_TARGET_DIR/debug, else target/debug)
 set -euo pipefail
-[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || exec dbus-run-session -- "$0" "$@"
+[[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || exec dbus-run-session -- "$0" "$@"
 
 out=$(realpath -m "${1:-shots}")
 bin=$(realpath "${CARGO_TARGET_DIR:-target}/debug")
@@ -21,7 +21,7 @@ b=$work/other               # the other person's
 
 # A free display: Xvfb writes its number once it is ready.
 Xvfb -displayfd 3 -screen 0 1400x1000x24 -nolisten tcp 3>"$work/display" >/dev/null 2>&1 &
-until [ -s "$work/display" ]; do sleep 0.2; done
+until [[ -s "$work/display" ]]; do sleep 0.2; done
 export DISPLAY=:$(cat "$work/display") GSK_RENDERER=cairo GDK_BACKEND=x11 GTK_A11Y=none
 
 api() { # HOME METHOD PATH [JSON]
@@ -33,7 +33,7 @@ api() { # HOME METHOD PATH [JSON]
 wait_for() { # SECONDS COMMAND...
     local n=$(($1 * 5)); shift
     until "$@" >/dev/null 2>&1; do
-        n=$((n - 1)); [ $n -gt 0 ] || { echo "timed out: $*" >&2; return 1; }
+        n=$((n - 1)); [[ $n -gt 0 ]] || { echo "timed out: $*" >&2; return 1; }
         sleep 0.2
     done
 }
@@ -41,12 +41,12 @@ state_of() { # HOME KIND ID -> the state of a transfer or pairing
     api "$1" GET "/v1/$2" | jq -r --arg id "$3" '.[] | select(.id == $id) | .state'
 }
 is() { # HOME KIND ID STATE: whether it is in that state now
-    [ "$(state_of "$1" "$2" "$3")" = "$4" ]
+    [[ "$(state_of "$1" "$2" "$3")" = "$4" ]]
 }
 finished() { # HOME KIND ID: done, or no longer listed (the service lists only what runs)
-    local now; now=$(state_of "$1" "$2" "$3"); [ -z "$now" ] || [ "$now" = done ]
+    local now; now=$(state_of "$1" "$2" "$3"); [[ -z "$now" ]] || [[ "$now" = done ]]
 }
-contacts() { [ "$(api "$a" GET /v1/contacts | jq length)" = "$1" ]; }
+contacts() { [[ "$(api "$a" GET /v1/contacts | jq length)" = "$1" ]]; }
 window() { xdotool search --sync --name '^QuicFiles$' | head -1; }
 app() { # ARGS...: start the app, wait for its window
     env "$@" "$bin/quicfiles-gnome" >>"$work/app.log" 2>&1 &

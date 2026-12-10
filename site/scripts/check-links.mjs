@@ -18,7 +18,7 @@ const walk = (dir) => {
 walk(OUT)
 
 // &amp; last, so an escaped entity (&amp;quot;) stays the text it was
-const decode = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+const decode = (s) => s.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&')
 const ids = new Map(pages.map((page) => [page, new Set([...readFileSync(page, 'utf8').matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]))]))
 
 const broken = []
@@ -36,9 +36,10 @@ for (const page of pages) {
     const path = withQuery.split('?')[0]
     // An absolute path is under out/; a relative one is resolved against the page's own folder
     const base = path.startsWith('/') ? OUT : dirname(page)
-    const target = path === '' ? page : join(base, path, path.endsWith('/') ? 'index.html' : '')
-    if (!existsSync(target) || statSync(target).isDirectory()) broken.push(`${page}: ${href}`)
-    else if (anchor && !(ids.get(target) ?? new Set()).has(anchor)) broken.push(`${page}: ${href}`)
+    const index = path.endsWith('/') ? 'index.html' : ''
+    const target = path === '' ? page : join(base, path, index)
+    const missing = !existsSync(target) || statSync(target).isDirectory()
+    if (missing || (anchor && !(ids.get(target) ?? new Set()).has(anchor))) broken.push(`${page}: ${href}`)
   }
 }
 

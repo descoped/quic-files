@@ -76,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationDidFinishLaunching(_: Notification) {
         guard !isTesting else {
             return
         }
@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    @objc private func handleReopenRequest(_ notification: Notification) {
+    @objc private func handleReopenRequest(_: Notification) {
         reopenMainWindow()
     }
 
@@ -139,18 +139,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Closing the last window leaves the app in the menu bar.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
         false
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         if !isTesting {
             reopenMainWindow()
         }
         return true
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func applicationWillTerminate(_: Notification) {
         isTerminating = true
     }
 
@@ -191,17 +191,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = question.text
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Stop Sharing & Quit").hasDestructiveAction = true
-        switch alert.runModal() {
-        case .alertSecondButtonReturn:
+        if alert.runModal() == .alertSecondButtonReturn {
             return stopServiceAndTerminate(sender)
-        default:
-            let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
-            if !hasOpenAppWindow(), !showMenuBarIcon {
-                Self.activateForWindow()
-                Self.openMainWindow?()
-            }
-            return .terminateCancel
         }
+        let showMenuBarIcon = UserDefaults.standard.object(forKey: AppSettings.showMenuBarIcon) as? Bool ?? true
+        if !hasOpenAppWindow(), !showMenuBarIcon {
+            Self.activateForWindow()
+            Self.openMainWindow?()
+        }
+        return .terminateCancel
     }
 
     private func stopServiceAndTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -270,13 +268,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func application(_ application: NSApplication, open urls: [URL]) {
+    func application(_: NSApplication, open urls: [URL]) {
         share(urls.filter(\.isFileURL))
     }
 
     /// The Finder's Services menu: "Share with Link". The selector is named in Info.plist (NSMessage).
     @objc func shareWithLink(
-        _ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
+        _ pasteboard: NSPasteboard, userData _: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
     ) {
         let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
             as? [URL] ?? []

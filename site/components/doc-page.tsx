@@ -44,10 +44,10 @@ export async function docMetadata(collection: DocCollection, slug: string): Prom
 export async function DocPage({
   collection,
   slug,
-}: {
+}: Readonly<{
   collection: DocCollection
   slug: string
-}): Promise<React.ReactElement> {
+}>): Promise<React.ReactElement> {
   const doc = await site.loader.getPublished({ collection, slug })
   if (!doc) notFound()
   const links = await docLinks()

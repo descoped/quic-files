@@ -5,20 +5,25 @@ Each crate is fetched from static.crates.io and checked against the checksum Car
 config tells cargo to take them from the vendored folder. Every dependency of QuicFiles comes from
 crates.io (none from git), which this script checks.
 
-    python3 packaging/flatpak/cargo-sources.py Cargo.lock packaging/flatpak/cargo-sources.json
+    python3 packaging/flatpak/cargo-sources.py
 
+Reads the repository's Cargo.lock and writes cargo-sources.json beside this script; fixed paths, no arguments.
 Run it again whenever Cargo.lock changes.
 """
 import json
+import os
 import sys
 import tomllib
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 VENDOR = "cargo/vendor"
+HERE = os.path.dirname(os.path.realpath(__file__))
+LOCK = os.path.join(HERE, "..", "..", "Cargo.lock")
+OUT = os.path.join(HERE, "cargo-sources.json")
 
 
-def main(lock_path: str, out_path: str) -> None:
-    with open(lock_path, "rb") as f:
+def main() -> None:
+    with open(LOCK, "rb") as f:
         lock = tomllib.load(f)
     sources = []
     for package in lock["package"]:
@@ -51,11 +56,11 @@ def main(lock_path: str, out_path: str) -> None:
         "dest": "cargo",
         "dest-filename": "config.toml",
     })
-    with open(out_path, "w") as f:
+    with open(OUT, "w") as f:
         json.dump(sources, f, indent=1)
         f.write("\n")
     print(f"{len(sources) // 2} crates")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main()

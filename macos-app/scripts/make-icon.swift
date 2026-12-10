@@ -74,11 +74,11 @@ var images: [[String: String]] = []
 for point in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let name = "icon_\(point)x\(point)\(scale == 2 ? "@2x" : "").png"
-        try! draw(size: CGFloat(point * scale)).write(to: out.appending(path: name))
+        try draw(size: CGFloat(point * scale)).write(to: out.appending(path: name))
         images.append(["idiom": "mac", "size": "\(point)x\(point)", "scale": "\(scale)x", "filename": name])
     }
 }
 let contents: [String: Any] = ["images": images, "info": ["author": "xcode", "version": 1]]
-try! JSONSerialization.data(withJSONObject: contents, options: [.prettyPrinted, .sortedKeys])
+try JSONSerialization.data(withJSONObject: contents, options: [.prettyPrinted, .sortedKeys])
     .write(to: out.appending(path: "Contents.json"))
 print("Wrote \(images.count) icon sizes to \(out.path)")

@@ -35,8 +35,8 @@
 
   function fromBase64url(text) {
     try {
-      const b64 = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
-      return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const b64 = text.replaceAll("-", "+").replaceAll("_", "/") + "===".slice((text.length + 3) % 4);
+      return Uint8Array.from(atob(b64), (c) => c.codePointAt(0));
     } catch {
       return null;
     }
@@ -49,7 +49,10 @@
       n /= 1000;
       i++;
     }
-    return (i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)) + " " + units[i];
+    if (i === 0) {
+      return `${n} ${units[i]}`;
+    }
+    return `${n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
   }
 
   function ended(status) {
@@ -60,7 +63,7 @@
   }
 
   async function storageDir() {
-    if (!navigator.storage || !navigator.storage.getDirectory || !window.Worker) {
+    if (!navigator.storage?.getDirectory || !window.Worker) {
       return null;
     }
     try {
@@ -96,7 +99,7 @@
 
   async function main() {
     const raw = fromBase64url(keyText);
-    if (!raw || raw.length !== 32) {
+    if (raw?.length !== 32) {
       $("what").textContent = "";
       return stop("This link is incomplete: the part after # is missing or cut short. Copy the whole link from the message again.");
     }
@@ -134,9 +137,8 @@
 
     $("name").textContent = meta.name;
     document.title = meta.name;
-    $("what").textContent = meta.zipped_files
-      ? `${human(meta.size)}, a folder of ${meta.zipped_files} file${meta.zipped_files === 1 ? "" : "s"} as a zip`
-      : human(meta.size);
+    const files = meta.zipped_files === 1 ? "1 file" : `${meta.zipped_files} files`;
+    $("what").textContent = meta.zipped_files ? `${human(meta.size)}, a folder of ${files} as a zip` : human(meta.size);
     $("sha").textContent = meta.sha256;
     $("sum").hidden = false;
 
@@ -144,7 +146,8 @@
     if (!root) {
       return stop("This browser cannot hold the download. Open the link in a current Chrome, Edge, Firefox or Safari, not in a private window.");
     }
-    tidy(root);
+    // Best effort: what cannot be tidied now is tried again on the next visit.
+    tidy(root).catch(() => {});
 
     const have = await partSize(root);
     if (have === meta.size && meta.size > 0) {
@@ -198,7 +201,7 @@
       } else if (m.type === "done") {
         removeEventListener("beforeunload", leaving);
         worker.terminate();
-        finished(root, meta, "");
+        finished(root, meta, "").catch((err) => say(`The file arrived but could not be saved: ${err}`, true));
       }
     };
     worker.postMessage({ base, raw, meta, part });

@@ -95,19 +95,22 @@ async fn main() -> Result<()> {
     let home = control::ensure_home()?;
 
     // One daemon at a time: the lock is held for as long as this process lives.
-    let lock = File::options()
+    let lock: File = tokio::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(home.join("daemon.lock"))?;
+        .open(home.join("daemon.lock"))
+        .await?
+        .into_std()
+        .await;
     if lock.try_lock().is_err() {
         bail!("quicfilesd is already running");
     }
 
     // Zips left by a daemon that did not stop cleanly are of no use to anyone: remove them.
     let zips = control::zips_dir()?;
-    let _ = std::fs::remove_dir_all(&zips);
-    std::fs::create_dir_all(&zips)?;
+    let _ = tokio::fs::remove_dir_all(&zips).await;
+    tokio::fs::create_dir_all(&zips).await?;
 
     let (events, _) = broadcast::channel(1024);
     let stop_all = CancellationToken::new();

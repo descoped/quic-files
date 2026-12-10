@@ -28,6 +28,39 @@ function ended(status) {
   return "This link no longer works: it was used up, ran out of time or was stopped. Ask the sender for a new one.";
 }
 
+// Opens piece i with the key: only a piece sealed as this one, of the size it should have, is ever written.
+async function open(body, key, i, last, want) {
+  let plain;
+  try {
+    plain = new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: body.subarray(0, 12), additionalData: aad(i, last) },
+        key,
+        body.subarray(12),
+      ),
+    );
+  } catch {
+    throw new Fatal(
+      "A piece of the file did not match its seal: it was changed on the way. The download stopped, and the changed piece was not kept.",
+    );
+  }
+  if (plain.byteLength !== want) {
+    throw new Fatal("A piece of the file had the wrong size. The download stopped.");
+  }
+  return plain;
+}
+
+// What to tell the recipient when the download stops.
+function explain(err) {
+  if (err instanceof Fatal) {
+    return err.message;
+  }
+  if (err?.name === "QuotaExceededError") {
+    return "The browser ran out of room for this site. Free some disk space, then try again: what arrived is kept.";
+  }
+  return "The download stopped: " + err + ". Try again: what arrived is kept.";
+}
+
 async function fetchPiece(base, key, i, meta) {
   const last = i === meta.chunks - 1;
   const want = last ? meta.size - (meta.chunks - 1) * meta.chunk_size : meta.chunk_size;
@@ -51,24 +84,7 @@ async function fetchPiece(base, key, i, meta) {
       }
     }
     if (body) {
-      let plain;
-      try {
-        plain = new Uint8Array(
-          await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: body.subarray(0, 12), additionalData: aad(i, last) },
-            key,
-            body.subarray(12),
-          ),
-        );
-      } catch {
-        throw new Fatal(
-          "A piece of the file did not match its seal: it was changed on the way. The download stopped, and the changed piece was not kept.",
-        );
-      }
-      if (plain.byteLength !== want) {
-        throw new Fatal("A piece of the file had the wrong size. The download stopped.");
-      }
-      return plain;
+      return open(body, key, i, last, want);
     }
     postMessage({ type: "retry", wait, busy });
     await sleep(wait);
@@ -113,14 +129,6 @@ onmessage = async (e) => {
         // Closing is all that is left to do.
       }
     }
-    let text;
-    if (err instanceof Fatal) {
-      text = err.message;
-    } else if (err && err.name === "QuotaExceededError") {
-      text = "The browser ran out of room for this site. Free some disk space, then try again: what arrived is kept.";
-    } else {
-      text = "The download stopped: " + err + ". Try again: what arrived is kept.";
-    }
-    postMessage({ type: "error", text });
+    postMessage({ type: "error", text: explain(err) });
   }
 };
