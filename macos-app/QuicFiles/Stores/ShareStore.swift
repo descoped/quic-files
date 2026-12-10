@@ -253,14 +253,6 @@ final class ShareStore {
         }
     }
 
-    /// Stops every share and the daemon, then quits the app without asking.
-    func quitAndStopSharing() {
-        Task {
-            await stopService()
-            AppDelegate.quitWithoutAsking()
-        }
-    }
-
     /// Stops every share and the daemon.
     func stopService() async {
         eventsTask?.cancel()

@@ -53,8 +53,7 @@ private struct GeneralSettings: View {
             } footer: {
                 Text(
                     "Closing the window keeps QuicFiles in the menu bar, or quits it if the menu bar icon is off. "
-                        + "Quitting stops the sharing service when nothing is shared; active shares keep working unless "
-                        + "you choose Stop Sharing."
+                        + "Quitting stops the sharing service and ends any active shares."
                 )
             }
             UpdateSettings()

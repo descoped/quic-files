@@ -33,21 +33,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openMainWindow = action
     }
 
-    /// Switches back to a regular Dock app and activates it before showing a window.
+    /// Switches back to a regular Dock app and brings the app and its window to the front.
     static func activateForWindow() {
         guard !isTesting else {
             return
         }
-        if NSApp.activationPolicy() != .regular {
+        let wasAccessory = NSApp.activationPolicy() != .regular
+        if wasAccessory {
             NSApp.setActivationPolicy(.regular)
         }
         NSApp.activate()
+        bringAppWindowToFront()
+        if wasAccessory {
+            // Re-activate once WindowServer finishes the .accessory -> .regular switch and SwiftUI presents the window.
+            Task { @MainActor in
+                NSApp.activate()
+                bringAppWindowToFront()
+            }
+        }
     }
 
-    /// Quits at once: the owner has already said what happens to the shares.
-    static func quitWithoutAsking() {
-        quitDecided = true
-        NSApp.terminate(nil)
+    /// Deminiaturizes and orders the frontmost visible app window key.
+    private static func bringAppWindowToFront() {
+        let candidate = NSApp.orderedWindows.first { isAppWindow($0) && $0.isVisible }
+            ?? NSApp.windows.first { isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+        guard let window = candidate else {
+            return
+        }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Closes the menu bar popover panel when handing off to the main window or Settings.
+    static func dismissMenuBarPanel() {
+        guard !isTesting else {
+            return
+        }
+        if let panel = NSApp.keyWindow as? NSPanel, panel.isVisible {
+            panel.close()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -62,10 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSUpdateDynamicServices()
         observeWindows()
         observeReopenRequests()
-        // Sync activation policy once the initial Window scene has mounted (handles login-item and Sparkle relaunches).
-        Task { @MainActor [weak self] in
-            self?.syncActivationPolicy(closing: nil)
-        }
     }
 
     /// Ensures only one QuicFiles instance runs at a time, even across different bundle paths.
@@ -80,7 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().postNotificationName(
                 Self.reopenNotification, object: bundleID, userInfo: nil, deliverImmediately: true
             )
-            running.first { $0.processIdentifier != myPID && !$0.isTerminated }?.activate()
+            if let existing = running.first(where: { $0.processIdentifier != myPID && !$0.isTerminated }) {
+                NSApp.yieldActivation(to: existing)
+                existing.activate()
+            }
             Self.quitDecided = true
             isTerminating = true
             NSApp.terminate(nil)
@@ -106,6 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.activateForWindow()
         if !hasOpenAppWindow() {
             Self.openMainWindow?()
+            Task { @MainActor in
+                NSApp.activate()
+                Self.bringAppWindowToFront()
+            }
         }
     }
 
@@ -142,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             quitDecided: Self.quitDecided
         )
         switch action {
-        case .quitKeepingService:
+        case .quitOnly:
             isTerminating = true
             return .terminateNow
         case .stopServiceAndQuit:
@@ -157,19 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = question.title
         alert.informativeText = question.text
-        alert.addButton(withTitle: "Keep Sharing")
-        alert.addButton(withTitle: "Stop Sharing").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Always keep sharing, don't ask again"
-        let answer = alert.runModal()
-        if alert.suppressionButton?.state == .on, answer == .alertFirstButtonReturn {
-            UserDefaults.standard.set(false, forKey: AppSettings.askOnQuit)
-        }
-        switch answer {
-        case .alertFirstButtonReturn:
-            isTerminating = true
-            return .terminateNow
+        alert.addButton(withTitle: "Stop Sharing & Quit").hasDestructiveAction = true
+        switch alert.runModal() {
         case .alertSecondButtonReturn:
             return stopServiceAndTerminate(sender)
         default:
@@ -234,8 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch WindowLifecycle.state(hasOpenWindow: hasOpenAppWindow(closing: closing), showMenuBarIcon: showMenuBarIcon) {
         case .regular:
             if NSApp.activationPolicy() != .regular {
-                NSApp.setActivationPolicy(.regular)
-                NSApp.activate()
+                Self.activateForWindow()
             }
         case .accessory:
             if NSApp.activationPolicy() != .accessory {
@@ -326,14 +344,14 @@ nonisolated enum WindowLifecycle: Equatable {
     }
 }
 
-/// What quitting does given whether anything is active in the service and whether to ask first.
+/// What quitting does given whether the service is connected and whether anything is active.
 nonisolated enum QuitAction: Equatable {
-    /// Nothing is active: stop the sharing service too, then quit cleanly.
+    /// Stop the sharing service and quit cleanly.
     case stopServiceAndQuit
-    /// Something is active and asking is on: ask whether to keep sharing or stop sharing.
+    /// Something is active and asking is on: ask whether to stop sharing and quit or cancel.
     case ask(QuitQuestion)
-    /// Something is active and asking is off (or quit was already decided): quit without stopping the service again.
-    case quitKeepingService
+    /// Duplicate instance exiting or daemon not connected yet: quit without touching the service.
+    case quitOnly
 
     static func decide(
         connected: Bool,
@@ -342,17 +360,17 @@ nonisolated enum QuitAction: Equatable {
         quitDecided: Bool
     ) -> QuitAction {
         if quitDecided || !connected {
-            return .quitKeepingService
+            return .quitOnly
         }
         guard let question else {
             return .stopServiceAndQuit
         }
-        return askOnQuit ? .ask(question) : .quitKeepingService
+        return askOnQuit ? .ask(question) : .stopServiceAndQuit
     }
 }
 
-/// What quitting asks when something runs through the service: links, direct transfers, invites. Stop
-/// Sharing stops the service, which ends all of them, so the question names each.
+/// What quitting asks when something runs through the service: links, direct transfers, invites. Quitting
+/// stops the service, which ends all of them, so the question names each.
 nonisolated struct QuitQuestion: Equatable {
     let title: String
     let text: String
@@ -361,9 +379,10 @@ nonisolated struct QuitQuestion: Equatable {
         guard links + transfers + pairings > 0 else {
             return nil
         }
-        title = links + transfers + pairings == 1
-            ? "Keep sharing after you quit?"
-            : "Keep sharing \(links + transfers + pairings) items after you quit?"
+        let count = links + transfers + pairings
+        title = count == 1
+            ? "Stop sharing and quit?"
+            : "Stop sharing \(count) items and quit?"
         var ends: [String] = []
         if links > 0 {
             ends.append(links == 1 ? "the link stops working" : "every link stops working")
@@ -376,7 +395,7 @@ nonisolated struct QuitQuestion: Equatable {
         }
         let last = ends.removeLast()
         let list = ends.isEmpty ? last : ends.joined(separator: ", ") + " and " + last
-        text = "They go on while QuicFiles is closed, and the app shows them again when you open it. "
-            + "If you stop sharing, \(list) at once."
+        text = "Quitting stops the sharing service, so \(list) at once. "
+            + "Close the window instead to keep sharing in the menu bar."
     }
 }

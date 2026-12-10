@@ -36,16 +36,16 @@ struct DirectTests {
             == .transferProgress(id: "d1", done: 600, total: 1200, bytesPerSec: 300))
     }
 
-    /// Stop Sharing ends direct transfers and invites too, so quitting asks about them, and names them.
+    /// Quitting stops the service and ends direct transfers and invites too, so the prompt names each.
     @Test
     func quittingAsksAboutTransfersAndInvitesToo() throws {
         #expect(QuitQuestion(links: 0, transfers: 0, pairings: 0) == nil)
         let transfer = try #require(QuitQuestion(links: 0, transfers: 1, pairings: 0))
-        #expect(transfer.title == "Keep sharing after you quit?")
-        #expect(transfer.text.hasSuffix("If you stop sharing, the direct transfer under way ends at once."))
+        #expect(transfer.title == "Stop sharing and quit?")
+        #expect(transfer.text.contains("the direct transfer under way ends at once."))
         let all = try #require(QuitQuestion(links: 2, transfers: 3, pairings: 1))
-        #expect(all.title == "Keep sharing 6 items after you quit?")
-        #expect(all.text.hasSuffix("every link stops working, the 3 direct transfers under way end and "
+        #expect(all.title == "Stop sharing 6 items and quit?")
+        #expect(all.text.contains("every link stops working, the 3 direct transfers under way end and "
             + "the invite waiting stops working at once."))
     }
 

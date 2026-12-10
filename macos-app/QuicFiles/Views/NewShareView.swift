@@ -35,7 +35,7 @@ struct NewShareView: View {
                     .frame(maxWidth: 380)
             }
             Button("Choose…") {
-                if let url = FilePicker.choose() {
+                FilePicker.choose { url in
                     item = url
                 }
             }
@@ -62,7 +62,8 @@ struct NewShareView: View {
 
 /// The open panel for one file or folder to share.
 enum FilePicker {
-    static func choose() -> URL? {
+    /// Presents the file chooser as an in-window sheet when a main window is available, falling back to a modal panel.
+    static func choose(in window: NSWindow? = nil, completion: @escaping @MainActor (URL) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -70,7 +71,21 @@ enum FilePicker {
         panel.prompt = "Share"
         panel.message = "Choose a file or folder to share with a link."
         NSApp.activate()
-        return panel.runModal() == .OK ? panel.url : nil
+        let host = window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        if let host, !(host is NSPanel), host.isVisible {
+            guard host.attachedSheet == nil else {
+                return
+            }
+            panel.beginSheetModal(for: host) { response in
+                if response == .OK, let url = panel.url {
+                    MainActor.assumeIsolated {
+                        completion(url)
+                    }
+                }
+            }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            completion(url)
+        }
     }
 }
 

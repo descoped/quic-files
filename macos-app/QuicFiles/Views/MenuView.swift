@@ -4,6 +4,8 @@ import SwiftUI
 struct MenuView: View {
     @Environment(ShareStore.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
     @State private var item: URL?
 
     private var activeTransfers: [TransferInfo] { store.direct.active }
@@ -118,23 +120,22 @@ struct MenuView: View {
             .buttonStyle(.borderedProminent)
             .keyboardShortcut("o")
             Spacer()
-            SettingsLink {
+            Button {
+                dismissMenuBar()
+                AppDelegate.activateForWindow()
+                openSettings()
+            } label: {
                 Image(systemName: "gearshape")
             }
             .help("Settings")
             .accessibilityLabel("Settings")
-            Menu {
-                Button("Quit QuicFiles") { NSApp.terminate(nil) }
-                    .keyboardShortcut("q")
-                Button("Quit and Stop Service") { store.quitAndStopSharing() }
-                    .keyboardShortcut("q", modifiers: [.command, .option])
+            Button {
+                NSApp.terminate(nil)
             } label: {
                 Label("Quit", systemImage: "power")
-            } primaryAction: {
-                NSApp.terminate(nil)
             }
-            .fixedSize()
-            .help("Quit QuicFiles (click the arrow for Quit and Stop Service)")
+            .keyboardShortcut("q")
+            .help("Quit QuicFiles")
         }
     }
 
@@ -142,8 +143,14 @@ struct MenuView: View {
         if let selection {
             store.selection = selection
         }
+        dismissMenuBar()
         AppDelegate.activateForWindow()
         openWindow(id: MainWindowID.value)
+    }
+
+    private func dismissMenuBar() {
+        dismiss()
+        AppDelegate.dismissMenuBarPanel()
     }
 }
 
