@@ -66,8 +66,8 @@ final class DirectStore {
 
     /// `text` is a transfer key this Mac made for sending: it goes to the recipient, it cannot be received here.
     func isOwn(_ text: String) -> Bool {
-        let clean = text.filter { !$0.isWhitespace }
-        return !clean.isEmpty && transfers.contains { $0.transferKey == clean }
+        let clean = text.filter { !$0.isWhitespace }.lowercased() // the service reads a key in any case, so here too
+        return !clean.isEmpty && transfers.contains { $0.transferKey?.lowercased() == clean }
     }
 
     func transfer(_ id: String) -> TransferInfo? {
