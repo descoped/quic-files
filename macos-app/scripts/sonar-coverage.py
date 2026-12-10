@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Turns an Xcode result bundle's line coverage into SonarCloud's generic coverage XML.
+"""Turns the line coverage of the Mac app's tests into SonarCloud's generic coverage XML.
 
-    sonar-coverage.py Tests.xcresult macos-app/ coverage.xml
-
-Only the files under the given folder are kept, with their paths relative to it.
+Reads macos-app/build/sonar/Tests.xcresult (xcodebuild test -enableCodeCoverage YES -resultBundlePath ...) and
+writes macos-app/build/sonar/coverage.xml, with the paths of the app's files relative to macos-app/. Fixed paths,
+no arguments: nothing from outside picks what is read, run or written.
 """
 
 import json
@@ -12,17 +12,20 @@ import subprocess
 import sys
 from xml.sax.saxutils import quoteattr
 
+APP = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
+RESULT = os.path.join(APP, "build", "sonar", "Tests.xcresult")
+OUT = os.path.join(APP, "build", "sonar", "coverage.xml")
 
-def main(result: str, base: str, out: str) -> None:
+
+def main() -> None:
     report = subprocess.run(
-        ["xcrun", "xccov", "view", "--archive", "--json", result],
+        ["xcrun", "xccov", "view", "--archive", "--json", RESULT],
         check=True,
         capture_output=True,
     ).stdout
-    base = os.path.realpath(base) + os.sep
-    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    base = APP + os.sep
     files = 0
-    with open(out, "w", encoding="utf-8") as xml:
+    with open(OUT, "w", encoding="utf-8") as xml:
         xml.write('<coverage version="1">\n')
         for path, lines in sorted(json.loads(report).items()):
             real = os.path.realpath(path)
@@ -38,8 +41,8 @@ def main(result: str, base: str, out: str) -> None:
         xml.write("</coverage>\n")
     if files == 0:
         sys.exit(f"no coverage for any file under {base}")
-    print(f"coverage of {files} files written to {out}")
+    print(f"coverage of {files} files written to {OUT}")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main()
