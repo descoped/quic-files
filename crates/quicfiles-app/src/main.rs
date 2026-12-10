@@ -13,7 +13,7 @@ mod updates;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc, Mutex, RwLock,
@@ -629,8 +629,9 @@ impl Drop for Busy {
     }
 }
 
-/// Opens a folder in the system's file manager.
-fn open_folder(path: &str) {
+/// Opens, in the system's file manager, the folder that was saved, or the one a saved file is in.
+fn open_folder(saved: &str) {
+    let folder = folder_of(Path::new(saved));
     let opener = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -638,7 +639,25 @@ fn open_folder(path: &str) {
     } else {
         "xdg-open"
     };
-    let _ = std::process::Command::new(opener).arg(path).spawn();
+    let mut command = std::process::Command::new(opener);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Always quoted: Explorer reads a comma outside quotes as the end of the path. No path has a quote.
+        command.raw_arg(format!("\"{}\"", folder.display()));
+    }
+    #[cfg(not(windows))]
+    command.arg(&folder);
+    let _ = command.spawn();
+}
+
+/// `path` when it is a folder; otherwise the folder it is in. A file is never handed to the file manager.
+fn folder_of(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.to_owned()
+    } else {
+        path.parent().unwrap_or(path).to_owned()
+    }
 }
 
 /// Connects the window's buttons to the service.
@@ -905,6 +924,18 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A received file's name is the sender's choice, and Explorer runs a program it is handed.
+    #[test]
+    fn open_folder_opens_a_folder_never_a_received_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("invoice.exe");
+        std::fs::write(&file, "MZ").unwrap();
+        assert_eq!(folder_of(&file), dir.path());
+        assert_eq!(folder_of(dir.path()), dir.path());
+        // Moved or deleted since: still not a path that could be run.
+        assert_eq!(folder_of(&dir.path().join("gone.bat")), dir.path());
+    }
 
     #[test]
     fn a_local_test_link_is_told_apart() {
