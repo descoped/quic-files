@@ -203,7 +203,9 @@ Only what you chose, and only with its secret:
 - **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its
   length. A transfer key may wait for hours and a link may live for weeks, so if something else is put at the
   path meanwhile (a link to a private file, by another program, another user or a synced folder), it is
-  refused, not sent. Symbolic links inside a shared folder are never followed.
+  refused, not sent. Links inside a shared folder are never followed, nor a folder inside it swapped for a link
+  (on Windows, a directory junction) while it is read: every file is reached only through the folders inside
+  the shared one.
 
 What it cannot protect: a program running as you on your own Mac can do whatever you can, here as
 anywhere; whoever has the whole link (and its passphrase) can download it; and Cloudflare sees who
