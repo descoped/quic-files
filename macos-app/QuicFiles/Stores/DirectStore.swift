@@ -60,6 +60,12 @@ final class DirectStore {
     var active: [TransferInfo] { transfers.filter { !$0.state.isFinished } }
     var isMoving: Bool { transfers.contains { $0.state == .transferring } }
 
+    /// `text` is a transfer key this Mac made for sending: it goes to the recipient, it cannot be received here.
+    func isOwn(_ text: String) -> Bool {
+        let clean = text.filter { !$0.isWhitespace }
+        return !clean.isEmpty && transfers.contains { $0.transferKey == clean }
+    }
+
     func transfer(_ id: String) -> TransferInfo? {
         transfers.first { $0.id == id }
     }

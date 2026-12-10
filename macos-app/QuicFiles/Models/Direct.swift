@@ -133,6 +133,23 @@ nonisolated enum TransferKey {
     }
 }
 
+/// What "Paste Transfer Key" finds on the clipboard.
+nonisolated enum PastedKey: Equatable {
+    case receive(String)
+    case problem(String)
+
+    init(_ clipboard: String?, isOwn: (String) -> Bool) {
+        let clean = (clipboard ?? "").filter { !$0.isWhitespace }
+        if !TransferKey.looksValid(clean) {
+            self = .problem("The clipboard holds no transfer key. Copy the whole key, which starts with qf1-.")
+        } else if isOwn(clean) {
+            self = .problem("This Mac made that transfer key for sending: give it to the recipient.")
+        } else {
+            self = .receive(clean)
+        }
+    }
+}
+
 // MARK: Contacts and pairing
 
 /// A Mac or PC paired with this one: files go between them directly, without transfer keys or codes.
