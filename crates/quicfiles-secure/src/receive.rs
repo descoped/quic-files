@@ -184,7 +184,7 @@ async fn fetch(
             .split('/')
             .fold(root.clone(), |p, part| p.join(part));
         if let Some(dir) = target.parent() {
-            refuse_links(dest, dir)?;
+            refuse_links(dest, dir).await?;
             tokio::fs::create_dir_all(dir).await?;
         }
         // Already here and whole, from an earlier try: nothing to fetch.
@@ -194,7 +194,7 @@ async fn fetch(
             continue;
         }
         let part = part_name(&target, &entry.hash);
-        refuse_links(dest, &part)?;
+        refuse_links(dest, &part).await?;
         let mut offset = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
         if offset > entry.size {
             offset = 0;
@@ -277,11 +277,14 @@ fn part_name(target: &Path, hash: &str) -> PathBuf {
 
 /// Fails when anything between `dest` and `path` is a symbolic link: writing through one would put a
 /// received file outside the folder it was accepted into. `dest` itself is the owner's choice, link or not.
-fn refuse_links(dest: &Path, path: &Path) -> Result<()> {
+async fn refuse_links(dest: &Path, path: &Path) -> Result<()> {
     let mut at = dest.to_owned();
     for part in path.strip_prefix(dest)?.components() {
         at.push(part);
-        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink()) {
+        if tokio::fs::symlink_metadata(&at)
+            .await
+            .is_ok_and(|m| m.is_symlink())
+        {
             bail!(
                 "{} is a symbolic link, so nothing is written through it; move it away and try again",
                 at.display()

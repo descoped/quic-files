@@ -12,6 +12,8 @@ struct Claim {
     who: String,
     /// Responses to them being sent now.
     open: u32,
+    /// Some of the file has gone to them, so there is something to go on with.
+    got: bool,
     /// Unix seconds when one last started or ended.
     since: u64,
 }
@@ -29,6 +31,7 @@ impl Claims {
             self.0.push(Claim {
                 who: who.to_owned(),
                 open: 1,
+                got: false,
                 since: now,
             });
         } else {
@@ -37,11 +40,17 @@ impl Claims {
         true
     }
 
-    /// A response to `who` ended without finishing their download.
-    pub fn let_go(&mut self, who: &str, now: u64) {
-        if let Some(claim) = self.0.iter_mut().find(|c| c.who == who) {
+    /// A response to `who` ended without finishing their download; `got` when some of the file was in it. One
+    /// that never got any holds nothing once their last response has ended.
+    pub fn let_go(&mut self, who: &str, got: bool, now: u64) {
+        if let Some(at) = self.0.iter().position(|c| c.who == who) {
+            let claim = &mut self.0[at];
             claim.open = claim.open.saturating_sub(1);
+            claim.got |= got;
             claim.since = now;
+            if claim.open == 0 && !claim.got {
+                self.0.remove(at);
+            }
         }
     }
 
@@ -61,11 +70,24 @@ mod tests {
         assert!(claims.take("a", 1, 1000));
         // However long it takes, while it is being sent.
         assert!(!claims.take("b", 1, 1000 + 10 * HELD_SECS));
-        claims.let_go("a", 5000);
+        claims.let_go("a", true, 5000);
         assert!(!claims.take("b", 1, 5000 + HELD_SECS - 1));
         // Given up on: someone else's now.
         assert!(claims.take("b", 1, 5000 + HELD_SECS));
         assert!(!claims.take("a", 1, 5000 + HELD_SECS));
+    }
+
+    #[test]
+    fn a_request_that_never_got_a_byte_holds_nothing() {
+        let mut claims = Claims::default();
+        assert!(claims.take("a", 1, 0));
+        claims.let_go("a", false, 0);
+        assert!(claims.take("b", 1, 0));
+        // One that had some keeps it, whatever their next try gets.
+        claims.let_go("b", true, 0);
+        assert!(claims.take("b", 1, 0));
+        claims.let_go("b", false, 0);
+        assert!(!claims.take("a", 1, 0));
     }
 
     #[test]

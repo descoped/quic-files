@@ -208,15 +208,45 @@ impl Share {
         }
         cookies(headers, COOKIE).any(|v| secret_matches(v, &self.session))
     }
+}
 
-    /// Whether `who` gets bytes of the file: not while the downloads left are all others' to finish.
-    fn hold(&self, who: &str) -> bool {
-        let mut claims = self.claims.lock().expect("claims lock");
-        let left = self
+/// A recipient's claim on one of the downloads left, for as long as one response to them lasts. Dropping it,
+/// however the response ends, gives it back.
+struct Held {
+    share: Arc<Share>,
+    /// None once their download has finished and been counted.
+    who: Option<String>,
+    /// Some of the file went out in this response.
+    got: bool,
+}
+
+impl Held {
+    /// None while the downloads left are all others' to finish.
+    fn take(share: &Arc<Share>, who: String) -> Option<Held> {
+        let mut claims = share.claims.lock().expect("claims lock");
+        let left = share
             .max_downloads
             .load(Ordering::SeqCst)
-            .saturating_sub(self.completed.load(Ordering::SeqCst));
-        claims.take(who, left, crate::util::now_secs())
+            .saturating_sub(share.completed.load(Ordering::SeqCst));
+        claims
+            .take(&who, left, crate::util::now_secs())
+            .then(|| Held {
+                share: share.clone(),
+                who: Some(who),
+                got: false,
+            })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(who) = &self.who {
+            self.share.claims.lock().expect("claims lock").let_go(
+                who,
+                self.got,
+                crate::util::now_secs(),
+            );
+        }
     }
 }
 
@@ -518,10 +548,9 @@ async fn download(
     }
 
     let peer = extensions.get::<ConnectInfo<Peer>>().map(|c| c.0);
-    let who = recipient(&headers, peer);
-    if !share.hold(&who) {
+    let Some(held) = Held::take(&share, recipient(&headers, peer)) else {
         return busy();
-    }
+    };
 
     share.emit(Event::DownloadStarted {
         id: share.id.clone(),
@@ -531,7 +560,7 @@ async fn download(
 
     let stream = Tracked::new(
         share.clone(),
-        who,
+        held,
         Box::pin(ReaderStream::with_capacity(
             file.take(end - start),
             64 * 1024,
@@ -662,6 +691,10 @@ async fn sealed_chunk(
     let Some((start, len)) = sealed::chunk_span(index, size) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Claimed before the piece is read and sealed, so that a refused recipient costs neither.
+    let Some(held) = Held::take(&share, recipient(&headers, None)) else {
+        return busy();
+    };
     // Only the very file that was shared: if something else is at its path now, nothing is sent.
     let Ok(mut file) = share.source.file.reopen_async().await else {
         return changed();
@@ -675,11 +708,6 @@ async fn sealed_chunk(
     let Ok(body) = sealed.seal.seal_chunk(index, chunks, &plain) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-
-    let who = recipient(&headers, None);
-    if !share.hold(&who) {
-        return busy();
-    }
 
     // Pieces asked for one after another are one download; the first, or one after a long pause, starts one.
     let now = crate::util::now_secs();
@@ -695,7 +723,7 @@ async fn sealed_chunk(
     let body_len = body.len() as u64;
     let stream = Tracked::new(
         share.clone(),
-        who,
+        held,
         Box::pin(Pieces {
             data: body.into(),
             at: 0,
@@ -751,8 +779,8 @@ type ByteStream = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>;
 struct Tracked {
     inner: ByteStream,
     share: Arc<Share>,
-    /// Whose download it is part of.
-    who: String,
+    /// The recipient's claim on this download.
+    held: Held,
     /// Where in the file this response starts.
     base: u64,
     /// How much of the file it carries.
@@ -768,7 +796,7 @@ struct Tracked {
 impl Tracked {
     fn new(
         share: Arc<Share>,
-        who: String,
+        held: Held,
         inner: ByteStream,
         base: u64,
         plain_len: u64,
@@ -779,7 +807,7 @@ impl Tracked {
         Tracked {
             inner,
             share,
-            who,
+            held,
             base,
             plain_len,
             body_len,
@@ -798,7 +826,7 @@ impl Tracked {
         if !self.finished {
             self.finished = true;
             if self.sent == self.body_len && self.completes {
-                completed(&self.share, &self.who);
+                completed(&self.share, &mut self.held);
             }
         }
     }
@@ -815,6 +843,7 @@ impl Stream for Tracked {
         match &polled {
             Poll::Ready(Some(Ok(chunk))) => {
                 self.sent += chunk.len() as u64;
+                self.held.got = true;
                 let offset = self.offset();
                 self.share.progress.sent(offset, chunk.len() as u64);
                 // The server may stop polling once Content-Length bytes are out, so finish on the last byte.
@@ -832,11 +861,6 @@ impl Stream for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.share.progress.end();
-        self.share
-            .claims
-            .lock()
-            .expect("claims lock")
-            .let_go(&self.who, crate::util::now_secs());
         if !self.finished {
             self.share.emit(Event::DownloadInterrupted {
                 id: self.share.id.clone(),
@@ -846,11 +870,13 @@ impl Drop for Tracked {
     }
 }
 
-fn completed(share: &Share, who: &str) {
+fn completed(share: &Share, held: &mut Held) {
     let n = {
         // Counted and no longer held in one step, so nobody is let in between the two.
         let mut claims = share.claims.lock().expect("claims lock");
-        claims.done(who);
+        if let Some(who) = held.who.take() {
+            claims.done(&who);
+        }
         share.completed.fetch_add(1, Ordering::SeqCst) + 1
     };
     let max = share.max_downloads.load(Ordering::SeqCst);
@@ -1060,7 +1086,7 @@ mod tests {
             first
                 .write_all(
                     format!(
-                        "GET {what} HTTP/1.1\r\nHost: x\r\ncf-connecting-ip: 192.0.2.1\r\n\r\n"
+                        "GET {what} HTTP/1.1\r\nHost: x\r\ncf-connecting-ip: 198.51.100.1\r\n\r\n"
                     )
                     .as_bytes(),
                 )
@@ -1068,14 +1094,52 @@ mod tests {
                 .unwrap();
             first.read_exact(&mut [0u8; 1024]).await.unwrap();
 
-            let other = "cf-connecting-ip: 192.0.2.2\r\n";
+            let other = "cf-connecting-ip: 198.51.100.2\r\n";
             assert_eq!(get_with(addr, what, other).await.0, 423, "{what}");
             // The first one's connection drops: it is still theirs to go on with, and they can.
             drop(first);
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert_eq!(get_with(addr, what, other).await.0, 423, "{what}");
-            let (status, ..) = get_with(addr, what, "cf-connecting-ip: 192.0.2.1\r\n").await;
+            let (status, ..) = get_with(addr, what, "cf-connecting-ip: 198.51.100.1\r\n").await;
             assert_eq!(status, 200, "{what}");
+        }
+    }
+
+    /// A request that ends with nothing sent, here because the file changed, gives its claim back.
+    #[tokio::test]
+    async fn a_piece_that_cannot_be_sent_holds_no_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, vec![1u8; 1000]).unwrap();
+        let (events, _) = broadcast::channel(16);
+        let source = Source::prepare(&path, dir.path(), &[]).unwrap();
+        let seal = Sealed::new(Seal::new().unwrap(), &source, &"0".repeat(64)).unwrap();
+        let share = Arc::new(Share::new(
+            "t".into(),
+            source,
+            "0".repeat(64),
+            "tok".into(),
+            1,
+            u64::MAX,
+            None,
+            "s".into(),
+            false,
+            events,
+            Some(seal),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, router(share.clone())).into_future());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, vec![2u8; 1000]).unwrap();
+
+        for who in ["198.51.100.1", "198.51.100.2"] {
+            let header = format!("cf-connecting-ip: {who}\r\n");
+            assert_eq!(
+                get_with(addr, "/tok/chunk/0", &header).await.0,
+                409,
+                "{who}"
+            );
         }
     }
 
