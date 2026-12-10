@@ -1,7 +1,7 @@
 //! What is offered: the files, with their sizes and BLAKE3 hashes, by path relative to what was shared.
 
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -30,7 +30,9 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn total(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum()
+        self.files
+            .iter()
+            .fold(0, |sum, f| sum.saturating_add(f.size))
     }
 
     /// Lists `path` (a file, or every regular file in a folder; symbolic links and `.DS_Store` are left
@@ -47,6 +49,9 @@ impl Manifest {
         let mut files = Vec::new();
         let mut sources = Vec::new();
         if meta.is_file() {
+            if !include.is_empty() {
+                bail!("a part can be chosen only from a folder");
+            }
             let (pinned, hash) = pin_and_hash(path)?;
             files.push(FileEntry {
                 path: name.clone(),
@@ -59,8 +64,8 @@ impl Manifest {
             chosen.check_in(path)?;
             let mut walk = Vec::new();
             collect(path, Path::new(""), &chosen, &mut walk)?;
-            for rel in walk {
-                let (pinned, hash) = pin_and_hash(&path.join(&rel))?;
+            for (rel, seen) in walk {
+                let (pinned, hash) = pin_and_hash_seen(&path.join(&rel), &seen)?;
                 files.push(FileEntry {
                     path: rel
                         .components()
@@ -91,6 +96,16 @@ impl Manifest {
     pub fn check(&self) -> Result<()> {
         if !is_plain_name(&self.name) {
             bail!("the offer has an unsafe name: {:?}", self.name);
+        }
+        // Sizes that add up past what a number holds would wrap round to a few bytes: a tiny offer to the
+        // eye, and one that passes the check for free space.
+        if self
+            .files
+            .iter()
+            .try_fold(0u64, |sum, f| sum.checked_add(f.size))
+            .is_none()
+        {
+            bail!("the offer is larger than any disk");
         }
         let mut seen = std::collections::HashSet::new();
         for f in &self.files {
@@ -127,8 +142,14 @@ fn is_plain_name(s: &str) -> bool {
         && !DEVICES.iter().any(|d| d.eq_ignore_ascii_case(stem))
 }
 
-/// Every chosen regular file under `rel`, by path relative to the shared folder, in name order.
-fn collect(root: &Path, rel: &Path, chosen: &Chosen, out: &mut Vec<PathBuf>) -> Result<()> {
+/// Every chosen regular file under `rel`, by path relative to the shared folder, in name order, with what
+/// the listing saw of it.
+fn collect(
+    root: &Path,
+    rel: &Path,
+    chosen: &Chosen,
+    out: &mut Vec<(PathBuf, Metadata)>,
+) -> Result<()> {
     let dir = root.join(rel);
     let mut entries: Vec<_> = std::fs::read_dir(&dir)
         .with_context(|| format!("cannot read {}", dir.display()))?
@@ -140,7 +161,8 @@ fn collect(root: &Path, rel: &Path, chosen: &Chosen, out: &mut Vec<PathBuf>) -> 
         if kind.is_dir() && chosen.enters(&child) {
             collect(root, &child, chosen, out)?;
         } else if kind.is_file() && entry.file_name() != ".DS_Store" && chosen.holds(&child) {
-            out.push(child);
+            // The entry itself, not what a link points at.
+            out.push((child, entry.metadata()?));
         }
     }
     Ok(())
@@ -150,6 +172,15 @@ fn collect(root: &Path, rel: &Path, chosen: &Chosen, out: &mut Vec<PathBuf>) -> 
 fn pin_and_hash(path: &Path) -> Result<(Pinned, String)> {
     let (pinned, file) =
         Pinned::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let hash = hash_reader(file)?;
+    Ok((pinned, hash))
+}
+
+/// [`pin_and_hash`] for a file of a shared folder, as the listing saw it (`seen`): something put at its
+/// path since, a link to a file elsewhere or a FIFO, is refused, not followed or waited on.
+fn pin_and_hash_seen(path: &Path, seen: &Metadata) -> Result<(Pinned, String)> {
+    let (pinned, file) =
+        Pinned::open_seen(path, seen).with_context(|| format!("cannot read {}", path.display()))?;
     let hash = hash_reader(file)?;
     Ok((pinned, hash))
 }
@@ -181,6 +212,67 @@ mod tests {
             size: 1,
             hash: "0".repeat(64),
         }
+    }
+
+    /// Sizes a sender made up to add past what a number can hold would wrap round to a few bytes: the offer
+    /// would look tiny and pass the free-space check. Such an offer is refused, and counting it never fails.
+    #[test]
+    fn refuses_sizes_that_add_up_past_any_disk() {
+        let mut huge = entry("a.bin");
+        huge.size = u64::MAX;
+        let m = Manifest {
+            name: "Trip".into(),
+            folder: true,
+            files: vec![huge, entry("b.bin")],
+        };
+        assert!(m.check().is_err(), "the sizes wrap round");
+        assert_eq!(m.total(), u64::MAX);
+    }
+
+    /// A part can be chosen only from a folder, as for a link: a single file with a part chosen is refused,
+    /// not sent whole.
+    #[test]
+    fn a_part_of_a_single_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret.pdf");
+        std::fs::write(&file, "secret").unwrap();
+        let err = Manifest::read(&file, &[PathBuf::from("readme.txt")]).unwrap_err();
+        assert!(err.to_string().contains("only from a folder"), "{err}");
+        Manifest::read(&file, &[]).unwrap();
+    }
+
+    /// A file of a shared folder swapped, after the folder was listed, for a link to a file elsewhere is not
+    /// followed, and one swapped for a FIFO is not waited on for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_after_the_listing_is_not_followed_nor_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("private.key");
+        std::fs::write(&outside, "secret").unwrap();
+        let trip = dir.path().join("Trip");
+        std::fs::create_dir(&trip).unwrap();
+        let photo = trip.join("photo.jpg");
+        std::fs::write(&photo, "photo").unwrap();
+        let seen = std::fs::symlink_metadata(&photo).unwrap();
+        pin_and_hash_seen(&photo, &seen).unwrap();
+
+        std::fs::remove_file(&photo).unwrap();
+        std::os::unix::fs::symlink(&outside, &photo).unwrap();
+        assert!(
+            pin_and_hash_seen(&photo, &seen).is_err(),
+            "the link was followed"
+        );
+
+        std::fs::remove_file(&photo).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&photo).status();
+        assert!(made.unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = photo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(pin_and_hash_seen(&at, &seen).is_err());
+        });
+        let refused = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(refused, Ok(true), "the FIFO was waited on");
     }
 
     #[test]

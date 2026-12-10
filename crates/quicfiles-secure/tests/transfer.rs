@@ -243,13 +243,16 @@ async fn paired() -> (Side, Side) {
     let (code_tx, code_rx) = unbounded_channel();
     // The owner compares the code the other side reads out, once it shows one.
     let code_rx = Arc::new(tokio::sync::Mutex::new(code_rx));
-    let waiting = tokio::spawn(inviting.run(move |code, name| {
-        let code_rx = code_rx.clone();
-        async move {
-            let shown = code_rx.lock().await.recv().await;
-            name == "Kari's PC" && shown == Some(code)
-        }
-    }));
+    let waiting = tokio::spawn(inviting.run(
+        move |code, name| {
+            let code_rx = code_rx.clone();
+            async move {
+                let shown = code_rx.lock().await.recv().await;
+                name == "Kari's PC" && shown == Some(code)
+            }
+        },
+        |_| {},
+    ));
     let joined = join(&kari, &invite, "Kari's PC", move |code| {
         code_tx.send(code).unwrap();
     })
@@ -472,12 +475,19 @@ async fn an_unconfirmed_joiner_is_refused_and_the_invite_still_works() {
     let (kari, _) = node().await;
     let inviting = Inviting::new(&alex, "Alex's Mac").unwrap();
     let invite: quicfiles_secure::Invite = inviting.invite().to_string().parse().unwrap();
-    let waiting = tokio::spawn(inviting.run(|_code, name| async move { name == "Kari's PC" }));
+    let (told_tx, mut told) = unbounded_channel();
+    let waiting = tokio::spawn(inviting.run(
+        |_code, name| async move { name == "Kari's PC" },
+        move |why| told_tx.send(why).unwrap(),
+    ));
 
     let err = join(&mallory, &invite, "Mallory's PC", |_| {})
         .await
         .unwrap_err();
     assert!(err.to_string().contains("did not confirm"), "{err}");
+    // The owner's side hears of it too, to show the invite again.
+    let why = told.recv().await.unwrap();
+    assert!(why.contains("Mallory's PC"), "{why}");
     let joined = join(&kari, &invite, "Kari's PC", |_| {}).await.unwrap();
     let invited = waiting.await.unwrap().unwrap();
     assert_eq!((joined.id, joined.name.as_str()), (alex.id(), "Alex's Mac"));
@@ -485,4 +495,117 @@ async fn an_unconfirmed_joiner_is_refused_and_the_invite_still_works() {
         (invited.id, invited.name.as_str()),
         (kari.id(), "Kari's PC")
     );
+}
+
+/// A file changed after it was chosen is never sent as it is now, and trying again cannot bring it: the
+/// sender stops and says why, the recipient is told why, and a push does not fall back to a transfer key
+/// that could not work either.
+#[tokio::test]
+async fn a_file_changed_since_it_was_chosen_ends_the_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    // With a transfer key.
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+    let transfer_key = sender.transfer_key().clone();
+    std::fs::write(trip.join("notes.txt"), "hello, edited").unwrap();
+    let (stx, _srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_| async { true }, stx));
+    let (rtx, _) = unbounded_channel();
+    let err = receive(
+        receiving_node.endpoint(),
+        &transfer_key,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("notes.txt changed"), "{err:#}");
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(10), sending)
+        .await
+        .expect("the sender went on waiting")
+        .unwrap();
+    let err = sent.unwrap_err();
+    assert!(format!("{err:#}").contains("notes.txt changed"), "{err:#}");
+
+    // Pushed to a contact.
+    let ((alex, _, _), (kari, mut kari_inbox, _)) = paired().await;
+    let sender = Sender::prepare(&alex, &trip, &[]).await.unwrap();
+    std::fs::write(trip.join("notes.txt"), "hello, edited again").unwrap();
+    let (stx, mut srx) = unbounded_channel();
+    let pushing = tokio::spawn(sender.push(push_to(&kari), |_| async { true }, stx));
+    let (rtx, _) = unbounded_channel();
+    let err = kari_inbox
+        .recv()
+        .await
+        .unwrap()
+        .accept(&dest, rtx)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("notes.txt changed"), "{err:#}");
+    let pushed = tokio::time::timeout(std::time::Duration::from_secs(10), pushing)
+        .await
+        .expect("the sender went on waiting")
+        .unwrap();
+    let err = pushed.unwrap_err();
+    assert!(format!("{err:#}").contains("notes.txt changed"), "{err:#}");
+    while let Ok(e) = srx.try_recv() {
+        assert!(!matches!(e, SendEvent::Unreachable { .. }), "{e:?}");
+    }
+}
+
+/// A joiner the owner confirmed but who left before the welcome reached it is not paired; the owner's side
+/// is told, and the invite waits for it to join again.
+#[tokio::test]
+async fn a_joiner_gone_before_the_welcome_leaves_the_invite_waiting() {
+    let (alex, _) = node().await;
+    let (kari, _) = node().await;
+    let inviting = Inviting::new(&alex, "Alex's Mac").unwrap();
+    let invite: quicfiles_secure::Invite = inviting.invite().to_string().parse().unwrap();
+    let gone = Arc::new(tokio::sync::Notify::new());
+    let first = Arc::new(AtomicBool::new(true));
+    let (told_tx, mut told) = unbounded_channel();
+    let waiting = {
+        let gone = gone.clone();
+        tokio::spawn(inviting.run(
+            move |_code, _name| {
+                let (gone, first) = (gone.clone(), first.swap(false, Ordering::SeqCst));
+                async move {
+                    // The first time, the owner confirms only once the joiner has left.
+                    if first {
+                        gone.notified().await;
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                    true
+                }
+            },
+            move |why| told_tx.send(why).unwrap(),
+        ))
+    };
+    let (code_tx, code_rx) = tokio::sync::oneshot::channel();
+    let first_try = {
+        let (kari, invite) = (kari.clone(), invite.clone());
+        tokio::spawn(async move {
+            join(&kari, &invite, "Kari's PC", move |code| {
+                let _ = code_tx.send(code);
+            })
+            .await
+        })
+    };
+    code_rx.await.unwrap();
+    first_try.abort();
+    let _ = first_try.await;
+    gone.notify_one();
+    let why = told.recv().await.unwrap();
+    assert!(why.contains("Kari's PC left"), "{why}");
+
+    let joined = join(&kari, &invite, "Kari's PC", |_| {}).await.unwrap();
+    let invited = waiting.await.unwrap().unwrap();
+    assert_eq!(joined.id, alex.id());
+    assert_eq!(invited.id, kari.id());
 }

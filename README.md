@@ -169,8 +169,8 @@ quicfiles secure receive qf1-… --to ~/Downloads     # the recipient runs this
   read. If a contact cannot be reached, the sender falls back to a transfer key. Contacts live in the daemon's
   `contacts.json`; each machine keeps the same port, so contacts find it again.
 - **Checked, resumable, no copies.** Every file is checked against its BLAKE3 hash before it gets its name;
-  a damaged one is thrown away. A transfer that drops resumes where it stopped (run `receive` again). A
-  folder goes as its files, read where they are: nothing is zipped or copied. QUIC's flow control keeps it
+  a damaged one is thrown away. A transfer that drops resumes where it stopped (run `receive` again); a file
+  changed after it was chosen is not sent, and the transfer ends saying which. A folder goes as its files, read where they are: nothing is zipped or copied. QUIC's flow control keeps it
   at the recipient's pace.
 - **Safe to receive.** Paths are checked before anything is written: nothing outside the chosen folder, no
   name Windows would turn into a device, and nothing already there is overwritten (`name (2).ext`).
@@ -196,7 +196,8 @@ Only what you chose, and only with its secret:
   outside the private address ranges are dropped unanswered) answers three kinds of connection. With a transfer key's 128-bit secret, the files go only after you confirmed the code, unless it is
   the contact you sent them to. With an invite's secret, pairing happens only after you confirmed the code.
   A contact may offer you files; anyone else is closed on at once. A peer then asks for a file by its
-  number in the list you offered, never by a path. A stranger gets ten seconds and 64 KB to show a secret.
+  number in the list you offered, never by a path. A stranger gets ten seconds and 64 KB to show a secret,
+  and no more than 32 connections are taken in at once.
 - **The control API** listens on `127.0.0.1` only and needs the access key in a file only you can read.
 - **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its
   length. A transfer key may wait for hours and a link may live for weeks, so if something else is put at the

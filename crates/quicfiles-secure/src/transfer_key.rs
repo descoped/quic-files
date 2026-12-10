@@ -63,7 +63,12 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
 ) -> Result<T> {
     // Chat apps break long lines and add spaces; those are not part of it.
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    let Some(body) = clean.strip_prefix(prefix) else {
+    // Its first letter capitalised by a chat app or phone is still it.
+    let Some(body) = clean
+        .get(..prefix.len())
+        .filter(|start| start.eq_ignore_ascii_case(prefix))
+        .map(|_| &clean[prefix.len()..])
+    else {
         bail!("this is not a QuicFiles {what} (it should start with {prefix})");
     };
     let json = BASE32_NOPAD
@@ -75,6 +80,40 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Chat apps and phones capitalise the first letter of a message: the transfer key and the invite still
+    /// work, as the app's own check already says they do.
+    #[test]
+    fn a_capitalised_prefix_is_still_read() {
+        let transfer_key = TransferKey {
+            sender: iroh::SecretKey::generate().public(),
+            addrs: vec!["192.168.1.10:4433".parse().unwrap()],
+            token: [7; 16],
+        };
+        let text = transfer_key.to_string();
+        for prefix in ["Qf1-", "QF1-", "qF1-"] {
+            let typed = format!("{prefix}{}", &text[4..]);
+            assert_eq!(
+                typed.parse::<TransferKey>().unwrap(),
+                transfer_key,
+                "{typed}"
+            );
+        }
+        let invite = crate::Invite {
+            inviter: transfer_key.sender,
+            addrs: transfer_key.addrs.clone(),
+            token: [9; 16],
+            name: "Kari's PC".into(),
+        };
+        let text = invite.to_string();
+        let typed = format!("Qf1P-{}", &text[5..]);
+        assert_eq!(typed.parse::<crate::Invite>().unwrap(), invite);
+        assert!(
+            format!("qf2-{}", &text[5..])
+                .parse::<crate::Invite>()
+                .is_err()
+        );
+    }
 
     #[test]
     fn round_trips_through_text_with_line_breaks() {

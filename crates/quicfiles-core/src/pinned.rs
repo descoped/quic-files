@@ -29,7 +29,38 @@ impl Pinned {
     /// Opens the regular file at `path` and pins it. The open file is returned too, so that what is read
     /// from it now (a checksum) is of the file pinned.
     pub fn open(path: &Path) -> io::Result<(Pinned, File)> {
-        let file = File::open(path)?;
+        Pinned::pin(path, File::open(path)?)
+    }
+
+    /// [`Pinned::open`] for a file a folder's listing found, by what the listing saw of it (`seen`: the
+    /// entry itself, not where a link leads). On Unix a symbolic link put at the path since is refused, not
+    /// followed; a FIFO is not waited on; and it has to be the very file listed. (On Windows a link needs
+    /// privilege or Developer Mode, and this is not checked.)
+    pub fn open_seen(path: &Path, seen: &Metadata) -> io::Result<(Pinned, File)> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        );
+        let (pinned, file) = Pinned::pin(path, options.open(path)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if pinned.id != FileId(seen.dev(), seen.ino()) {
+                return Err(io::Error::other(format!(
+                    "{} changed while the folder was read",
+                    path.display()
+                )));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = seen;
+        Ok((pinned, file))
+    }
+
+    fn pin(path: &Path, file: File) -> io::Result<(Pinned, File)> {
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(io::Error::other(format!(
@@ -49,7 +80,12 @@ impl Pinned {
     /// Opens the file again, if it is still the file pinned and as long as it was; else an error, and
     /// nothing is read.
     pub fn reopen(&self) -> io::Result<File> {
-        let file = File::open(&self.path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // A FIFO put at the path is not waited on: it is refused below, as anything but the file pinned is.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let file = options.open(&self.path)?;
         let meta = file.metadata()?;
         if !meta.is_file()
             || FileId::of(&file, &meta)? != self.id
@@ -145,6 +181,48 @@ mod tests {
 
         // A folder is not a file to share.
         assert!(Pinned::open(dir.path()).is_err());
+        Ok(())
+    }
+
+    /// A file of a folder is opened only as the listing saw it: not through a link put in its place, not
+    /// another file moved in over it, and a FIFO is not waited on, then or when it is sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_of_a_folder_is_opened_only_as_it_was_listed() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photo = dir.path().join("photo.jpg");
+        std::fs::write(&photo, "photo")?;
+        let seen = std::fs::symlink_metadata(&photo)?;
+        let (pinned, _kept) = Pinned::open_seen(&photo, &seen)?;
+
+        let other = dir.path().join("other.jpg");
+        std::fs::write(&other, "other")?;
+        std::fs::rename(&other, &photo)?;
+        assert!(Pinned::open_seen(&photo, &seen).is_err(), "another file");
+
+        std::fs::remove_file(&photo)?;
+        std::os::unix::fs::symlink("/etc/hosts", &photo)?;
+        let seen_link = std::fs::symlink_metadata(&photo)?;
+        assert!(Pinned::open_seen(&photo, &seen_link).is_err(), "a link");
+
+        std::fs::remove_file(&photo)?;
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&photo)
+                .status()?
+                .success()
+        );
+        let fifo = std::fs::symlink_metadata(&photo)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = photo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((
+                Pinned::open_seen(&at, &fifo).is_err(),
+                pinned.reopen().is_err(),
+            ));
+        });
+        let refused = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(refused, Ok((true, true)), "a FIFO was waited on");
         Ok(())
     }
 

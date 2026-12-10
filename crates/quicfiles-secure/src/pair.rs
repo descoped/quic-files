@@ -82,10 +82,12 @@ impl Inviting {
 
     /// Waits for the other side. `confirm` gets the code and the name it gives itself, and says whether
     /// the other side read the same code; until then nothing is told. Someone not confirmed is turned away, and
-    /// the invite waits on.
+    /// the invite waits on; so does one that leaves before the welcome reaches it. Either way `turned_away`
+    /// is told why, as the question `confirm` put is over.
     pub async fn run<F: Future<Output = bool>>(
         mut self,
         mut confirm: impl FnMut(String, String) -> F,
+        mut turned_away: impl FnMut(String),
     ) -> Result<Paired> {
         loop {
             let Some(joiner) = self.route.incoming.recv().await else {
@@ -112,6 +114,7 @@ impl Inviting {
             }
             let code = verification_code(&self.invite.token, &self.node.id(), &peer, &challenge);
             if !confirm(code, name.clone()).await {
+                turned_away(format!("you did not confirm the code of {name}"));
                 if wire::write(
                     &mut stream.tx,
                     &Pair::Refused {
@@ -136,6 +139,7 @@ impl Inviting {
             .await
             .is_err()
             {
+                turned_away(format!("{name} left before pairing finished"));
                 continue;
             }
             match tokio::time::timeout(Duration::from_secs(30), wire::read(&mut stream.rx)).await {

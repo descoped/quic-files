@@ -87,6 +87,23 @@ enum Outcome {
     NotConfirmed,
 }
 
+/// A file no longer as it was chosen: it is never sent as it is now, and trying again cannot send it as it
+/// was, so the transfer ends rather than wait for the recipient to come back.
+#[derive(Debug)]
+struct Changed(String);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "not sent: {} changed or was removed since it was chosen; send it again to send it as it is now",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Changed {}
+
 impl Sender {
     /// Lists and checksums what is shared and makes the transfer key for it on `node`.
     pub async fn prepare(node: &Arc<Node>, path: &Path, include: &[PathBuf]) -> Result<Sender> {
@@ -150,6 +167,8 @@ impl Sender {
                 Ok(Outcome::Finished) => return Ok(true),
                 Ok(Outcome::Declined) => return Ok(false),
                 Ok(Outcome::NotConfirmed) => "the contact did not answer".to_owned(),
+                // The transfer key could not bring it either.
+                Err(e) if e.is::<Changed>() => return Err(e),
                 Err(e) => format!("{e:#}"),
             },
             Ok(Err(e)) => format!("{e:#}"),
@@ -217,6 +236,7 @@ impl Sender {
                         reason: "you did not confirm the code, so nothing was sent".into(),
                     });
                 }
+                Err(e) if e.is::<Changed>() => return Err(e),
                 Err(e) => {
                     let _ = events.send(SendEvent::Interrupted {
                         reason: format!("{e:#}"),
@@ -331,8 +351,20 @@ impl Sender {
                 entry.path
             );
         }
-        // If something else is at the path now, nothing of it is sent.
-        let mut file = source.reopen_async().await?;
+        // If something else is at the path now, nothing of it is sent, and the recipient is told why rather
+        // than see the connection drop and try again in vain.
+        let Ok(mut file) = source.reopen_async().await else {
+            let refused = Response::Refused {
+                reason: format!(
+                    "{} changed on the sender's side since it was chosen; ask them to send it again",
+                    entry.path
+                ),
+            };
+            if wire::write(&mut stream.tx, &refused).await.is_ok() {
+                deliver(&mut stream.tx).await;
+            }
+            return Err(Changed(entry.path.clone()).into());
+        };
         file.seek(SeekFrom::Start(offset)).await?;
         let len = entry.size - offset;
         wire::write(&mut stream.tx, &Response::Data { len }).await?;
@@ -344,7 +376,7 @@ impl Sender {
             let want = usize::try_from((len - sent).min(buf.len() as u64))?;
             let n = file.read(&mut buf[..want]).await?;
             if n == 0 {
-                bail!("{} became shorter while it was being sent", entry.path);
+                return Err(Changed(entry.path.clone()).into());
             }
             stream.tx.write_all(&buf[..n]).await?;
             sent += n as u64;
