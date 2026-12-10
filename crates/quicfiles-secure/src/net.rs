@@ -121,6 +121,12 @@ mod tests {
             "fe80::1",
             "::1",
             "::ffff:192.168.1.10",
+            // Group and broadcast addresses reach no single machine: never a forwarded address.
+            "224.0.0.1",
+            "239.255.255.250",
+            "255.255.255.255",
+            "ff02::1",
+            "ff0e::1",
         ] {
             assert!(!is_public(private.parse().unwrap()), "{private}");
         }
