@@ -35,7 +35,8 @@ Quit) while shares keep going in the background, and opens again from the menu b
 the sharing service too, asking first when links or transfers are active so you do not end a download by mistake.
 On Windows and Linux, the sharing service goes on after the window closes while links run, files are on their way or
 an invite waits, and the window finds them again when it opens. The Flatpak cannot leave the service running without
-it, so there QuicFiles stays in the background (GNOME lists it under Background Apps) until they are done.
+it, so there QuicFiles stays in the background (GNOME lists it under Background Apps) until they are done; Quit
+does the same, and the close button in Background Apps ends it and its shares.
 
 ## Contacts
 

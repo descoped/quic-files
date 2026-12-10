@@ -284,7 +284,10 @@ impl App {
             "QuicFiles keeps your links, transfers and invites going after its window closes.",
         );
         options.insert("autostart", false);
-        let token = format!("quicfiles{}", std::process::id());
+        // A request of its own each time, also while an earlier one still waits for the owner's answer.
+        static REQUESTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = format!("quicfiles{}_{n}", std::process::id());
         options.insert("handle_token", token.as_str());
         // The portal answers on this request's object path, made of the bus name and the token.
         let sender = bus
@@ -303,11 +306,18 @@ impl App {
             move |signal| {
                 let Some(app) = weak.upgrade() else { return };
                 app.background_request.take();
+                // Allowed when the portal says so, or answers success without saying; an answer that failed
+                // or was refused counts as no, and the window comes back.
                 let allowed = signal
                     .parameters
                     .get::<(u32, glib::VariantDict)>()
-                    .and_then(|(_, results)| results.lookup::<bool>("background").ok().flatten())
-                    .unwrap_or(true);
+                    .is_some_and(|(response, results)| {
+                        results
+                            .lookup::<bool>("background")
+                            .ok()
+                            .flatten()
+                            .unwrap_or(response == 0)
+                    });
                 if !allowed && app.background.replace(false) {
                     app.ui.window.present();
                     app.toast(

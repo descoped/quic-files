@@ -1262,8 +1262,6 @@ mod window_tests {
         assert_eq!(ui.get_page(), PAGE_TRANSFERS, "Space on Transfers");
     }
 
-    /// The service gives the transfer key when a contact cannot be reached, a connection dropped or a code was
-    /// refused, and says so in the message: the card shows both.
     #[test]
     fn a_link_card_shows_its_download() {
         let ui = window();
@@ -1298,6 +1296,8 @@ mod window_tests {
         assert!(bars.is_empty());
     }
 
+    /// The service gives the transfer key when a contact cannot be reached, a connection dropped or a code was
+    /// refused, and says so in the message: the card shows both.
     #[test]
     fn a_card_with_the_transfer_key_still_says_why() {
         let ui = window();
