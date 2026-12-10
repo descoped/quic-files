@@ -103,7 +103,7 @@ struct VersionTests {
         #expect(WindowLifecycle.state(hasOpenWindow: false, showMenuBarIcon: false) == .terminate)
     }
 
-    @Test("Quitting stops an idle service, keeps an unconnected one, asks when busy, and honours decided quits")
+    @Test("Quitting stops the service, asks when busy if enabled, and skips the service for duplicate or unconnected exits")
     func quitAction() throws {
         #expect(
             QuitAction.decide(connected: true, question: nil, askOnQuit: true, quitDecided: false)
@@ -115,7 +115,7 @@ struct VersionTests {
         )
         #expect(
             QuitAction.decide(connected: false, question: nil, askOnQuit: true, quitDecided: false)
-                == .quitKeepingService
+                == .quitOnly
         )
         let expected = try #require(QuitQuestion(links: 1, transfers: 0, pairings: 0))
         #expect(
@@ -124,11 +124,11 @@ struct VersionTests {
         )
         #expect(
             QuitAction.decide(connected: true, question: expected, askOnQuit: false, quitDecided: false)
-                == .quitKeepingService
+                == .stopServiceAndQuit
         )
         #expect(
             QuitAction.decide(connected: true, question: nil, askOnQuit: true, quitDecided: true)
-                == .quitKeepingService
+                == .quitOnly
         )
     }
 

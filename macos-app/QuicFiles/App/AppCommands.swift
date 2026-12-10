@@ -19,8 +19,10 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Share…") {
                 showMainWindow()
-                if let url = FilePicker.choose() {
-                    store.startNewShare(url)
+                Task {
+                    FilePicker.choose(preferMainWindow: true) { url in
+                        store.startNewShare(url)
+                    }
                 }
             }
             .keyboardShortcut("n")
@@ -46,12 +48,6 @@ struct AppCommands: Commands {
                 .disabled(store.selectedShare == nil)
             Button("Stop All Shares") { store.stopAll() }
                 .disabled(store.shares.isEmpty)
-        }
-        CommandGroup(before: .appTermination) {
-            Button("Quit and Stop Service") {
-                store.quitAndStopSharing()
-            }
-            .keyboardShortcut("q", modifiers: [.command, .option])
         }
         CommandGroup(replacing: .help) {
             Button("Show the Service's Log") {

@@ -35,7 +35,7 @@ struct NewShareView: View {
                     .frame(maxWidth: 380)
             }
             Button("Choose…") {
-                if let url = FilePicker.choose() {
+                FilePicker.choose { url in
                     item = url
                 }
             }
@@ -57,20 +57,6 @@ struct NewShareView: View {
             item = url
             return true
         } isTargeted: { isTargeted = $0 }
-    }
-}
-
-/// The open panel for one file or folder to share.
-enum FilePicker {
-    static func choose() -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Share"
-        panel.message = "Choose a file or folder to share with a link."
-        NSApp.activate()
-        return panel.runModal() == .OK ? panel.url : nil
     }
 }
 

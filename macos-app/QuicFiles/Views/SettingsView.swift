@@ -53,8 +53,7 @@ private struct GeneralSettings: View {
             } footer: {
                 Text(
                     "Closing the window keeps QuicFiles in the menu bar, or quits it if the menu bar icon is off. "
-                        + "Quitting stops the sharing service when nothing is shared; active shares keep working unless "
-                        + "you choose Stop Sharing."
+                        + "Quitting stops the sharing service and ends any active shares."
                 )
             }
             UpdateSettings()
@@ -274,7 +273,9 @@ private struct ServiceSettings: View {
 /// Keys of the settings more than one place reads.
 enum AppSettings {
     static let showMenuBarIcon = "showMenuBarIcon"
-    static let askOnQuit = "askOnQuit"
+    /// Fresh key after unifying Quit to always stop the service, so users who opted out under the old "keep sharing"
+    /// semantics still see the confirmation prompt.
+    static let askOnQuit = "askBeforeStoppingOnQuit"
     static let receiveFolder = "receiveFolder"
 }
 

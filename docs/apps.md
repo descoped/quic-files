@@ -32,8 +32,7 @@ more download or more time.
 
 Closing the window does not stop your shares: on a Mac, QuicFiles moves to the menu bar (leaving the Dock and Force
 Quit) while shares keep going in the background, and opens again from the menu bar icon or Applications. Quitting stops
-the sharing service when nothing is shared; while files are shared it asks whether to keep sharing, and **Quit and Stop
-Service** (⌥⌘Q) shuts down both the app and the service at once.
+the sharing service too, asking first when links or transfers are active so you do not end a download by mistake.
 
 ## Contacts
 
