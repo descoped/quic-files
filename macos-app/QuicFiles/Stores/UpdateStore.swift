@@ -107,15 +107,15 @@ private final class FeedChoice: NSObject, SPUUpdaterDelegate {
         self.feed = feed
     }
 
-    func feedURLString(for updater: SPUUpdater) -> String? {
+    func feedURLString(for _: SPUUpdater) -> String? {
         feed
     }
 
-    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+    func updaterWillRelaunchApplication(_: SPUUpdater) {
         isRelaunching = true
     }
 
-    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+    func updater(_: SPUUpdater, didAbortWithError _: any Error) {
         isRelaunching = false
     }
 }

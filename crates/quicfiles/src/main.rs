@@ -190,7 +190,8 @@ async fn send(args: SendArgs) -> Result<()> {
         None
     };
     // The daemon runs elsewhere, so it needs the full path.
-    let path = std::fs::canonicalize(&args.path)
+    let path = tokio::fs::canonicalize(&args.path)
+        .await
         .with_context(|| format!("cannot find {}", args.path.display()))?;
     let req = CreateShare {
         path: path.clone(),

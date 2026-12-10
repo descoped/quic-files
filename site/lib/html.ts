@@ -14,14 +14,14 @@ export interface TocEntry {
 
 const decode = (text: string): string =>
   text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&')
 
 const escape = (text: string): string =>
-  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
 /** The languages of the code blocks in the documentation, and the name each is labelled with */
 const languages: Record<string, string> = {
@@ -69,7 +69,9 @@ async function highlight(lang: string, escaped: string, title?: string): Promise
     : `<pre class="shiki"><code>${escape(code)}</code></pre>`
   // An answer can be long: the page shows it in an area of its own height that scrolls. An answer, a console session
   // and a block of text (a message, a log) wrap their long lines; code keeps its lines and scrolls sideways.
-  const kind = lang === 'http' ? ' code-answer code-wrap' : lang === 'console' || !label ? ' code-wrap' : ''
+  let kind = ''
+  if (lang === 'http') kind = ' code-answer code-wrap'
+  else if (lang === 'console' || !label) kind = ' code-wrap'
   return `<div class="code-block${kind}"><div class="code-head"><span class="code-lang">${title ? escape(decode(title)) : (label ?? 'Text')}</span></div>${pre}</div>`
 }
 
@@ -107,7 +109,7 @@ function textOf(html: string): string {
     before = text
     text = text.replace(/<[^>]*>/g, '')
   }
-  return text.replace(/</g, '')
+  return text.replaceAll('<', '')
 }
 
 export async function prepareHtml(

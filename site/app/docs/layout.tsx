@@ -2,7 +2,7 @@ import { NavLink } from '../../components/nav-link'
 import { docLinks } from '../../lib/krantho'
 
 /** The documentation: the sidebar of every page, grouped by the folder of docs/ it is in; beside it, the page. */
-export default async function DocsLayout({ children }: { children: React.ReactNode }): Promise<React.ReactElement> {
+export default async function DocsLayout({ children }: Readonly<{ children: React.ReactNode }>): Promise<React.ReactElement> {
   const links = await docLinks()
   const groups = [...new Set(links.map((link) => link.group))]
   return (

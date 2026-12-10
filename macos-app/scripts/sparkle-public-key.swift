@@ -11,13 +11,23 @@
 import CryptoKit
 import Foundation
 
+/// The public key of `key`, a 96-byte key of an older Sparkle or a 32-byte seed; nil for any other length.
+func publicKey(of key: Data) -> Data? {
+    switch key.count {
+    case 96:
+        return key.suffix(32)
+    case 32:
+        return try? Curve25519.Signing.PrivateKey(rawRepresentation: key).publicKey.rawRepresentation
+    default:
+        return nil
+    }
+}
+
 let arguments = CommandLine.arguments
 guard arguments.count == 2,
       let text = try? String(contentsOfFile: arguments[1], encoding: .utf8),
       let key = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-      let publicKey = key.count == 96
-        ? key.suffix(32)
-        : key.count == 32 ? try? Curve25519.Signing.PrivateKey(rawRepresentation: key).publicKey.rawRepresentation : nil
+      let publicKey = publicKey(of: key)
 else {
     FileHandle.standardError.write(Data("usage: sparkle-public-key.swift <private-key-file> (base64, as generate_keys -x writes it)\n".utf8))
     exit(1)

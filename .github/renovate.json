@@ -47,7 +47,7 @@
       "description": "The Flatpak build runs offline from packaging/flatpak/cargo-sources.json, which must stay in sync with Cargo.lock",
       "matchManagers": ["cargo"],
       "prBodyNotes": [
-        "Before merging: run `just check`, and regenerate `packaging/flatpak/cargo-sources.json` with `python3 packaging/flatpak/cargo-sources.py Cargo.lock packaging/flatpak/cargo-sources.json`."
+        "Before merging: run `just check`, and regenerate `packaging/flatpak/cargo-sources.json` with `python3 packaging/flatpak/cargo-sources.py`."
       ]
     },
     {

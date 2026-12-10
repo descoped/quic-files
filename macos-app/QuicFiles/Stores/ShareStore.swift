@@ -148,7 +148,7 @@ final class ShareStore {
             }
             transfers[id] = nil
             record(id, "checkmark.circle", "Download \(completed) of \(max) complete.")
-            tell(id, "Download complete", "\(name(id)) arrived (\(completed) of \(max)).")
+            tell("Download complete", "\(name(id)) arrived (\(completed) of \(max)).")
         case let .downloadInterrupted(id, percent):
             downloadInterrupted(id, at: percent)
         case let .wrongPassphrase(id, count, max):
@@ -166,7 +166,7 @@ final class ShareStore {
             record(id, "arrow.clockwise.circle", "Download resumed at \(resumedAt)% from \(from).")
         } else {
             record(id, "arrow.down.circle", "Download started from \(from).")
-            tell(id, "Download started", "\(name(id)) is downloading from \(from).")
+            tell("Download started", "\(name(id)) is downloading from \(from).")
         }
     }
 
@@ -184,7 +184,7 @@ final class ShareStore {
             let entry = EndedShare(share, reason: reason, at: Date(), activity: log[id] ?? [])
             ended = Array(([entry] + ended.filter { $0.id != id }).prefix(HistoryStore.limit))
             if reason != .stopped {
-                tell(id, "Sharing ended", "\(share.name): \(reason.sentence)")
+                tell("Sharing ended", "\(share.name): \(reason.sentence)")
             }
         }
         shares.removeAll { $0.id == id }
@@ -278,7 +278,7 @@ final class ShareStore {
         shares.first { $0.id == id }?.name ?? "A file"
     }
 
-    private func tell(_ id: String, _ title: String, _ body: String) {
+    private func tell(_ title: String, _ body: String) {
         if notificationsOn {
             notifier.post(title: title, body: body)
         }

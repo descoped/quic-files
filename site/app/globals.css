@@ -230,6 +230,9 @@ a {
   margin: 0 auto;
   max-width: var(--width-content);
   padding: 0 var(--gutter) var(--space-8);
+  /* A soft glow of the app's blue behind the hero */
+  background:
+    radial-gradient(60rem 28rem at 78% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent), transparent 70%);
 }
 
 .row {
@@ -1069,13 +1072,8 @@ a {
   }
 }
 
-/* The landing page's look: a soft glow of the app's blue behind the hero, the columns of a row as cards, the three
-   steps numbered, and the downloads in a tinted panel */
-.landing {
-  background:
-    radial-gradient(60rem 28rem at 78% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent), transparent 70%);
-}
-
+/* The landing page's look: the columns of a row as cards, the three steps numbered, and the downloads in a tinted
+   panel (the glow behind the hero is with .landing above) */
 .landing .row-thirds .row-column {
   background: var(--color-surface);
   border: 1px solid var(--color-border);

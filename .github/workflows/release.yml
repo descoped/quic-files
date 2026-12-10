@@ -94,7 +94,7 @@ jobs:
             -T /usr/bin/codesign -T /usr/bin/security
           rm -f "$RUNNER_TEMP/developer-id.p12"
           # The intermediate certificate, from Apple, so that codesign can build the chain.
-          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
           security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
@@ -180,9 +180,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/app
-          curl -fsSL -o dist/app/cloudflared.exe \
+          curl -fsSL --proto '=https' --tlsv1.2 -o dist/app/cloudflared.exe \
             "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/cloudflared-windows-amd64.exe"
-          curl -fsSL -o dist/app/cloudflared-LICENSE \
+          curl -fsSL --proto '=https' --tlsv1.2 -o dist/app/cloudflared-LICENSE \
             "https://raw.githubusercontent.com/cloudflare/cloudflared/$CLOUDFLARED_VERSION/LICENSE"
           printf '%s  %s\n' "$CLOUDFLARED_SHA256" dist/app/cloudflared.exe \
             "$CLOUDFLARED_LICENSE_SHA256" dist/app/cloudflared-LICENSE | sha256sum -c -
@@ -272,7 +272,7 @@ jobs:
           SHA256: ${{ matrix.cloudflared_sha256 }}
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/cloudflared" \
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/cloudflared" \
             "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/cloudflared-linux-$ARCH"
           echo "$SHA256  $RUNNER_TEMP/cloudflared" | sha256sum -c -
 

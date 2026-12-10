@@ -262,30 +262,7 @@ impl Data {
                     });
                 }
             }
-            Event::TransferUpdated { transfer } => {
-                let before = self.transfers.get(&transfer.id).map(|t| t.state);
-                // The first transfer opens the service's node: whether it can be reached is known now.
-                if before.is_none() {
-                    effects.push(Effect::RefreshReach);
-                }
-                let asks = matches!(
-                    transfer.state,
-                    TransferState::ConfirmCode | TransferState::Offered
-                );
-                if asks && self.asked.insert(asked_key(&transfer.id, transfer.state)) {
-                    effects.push(Effect::Show(Page::Transfers));
-                    effects.extend(transfer_notification(&transfer));
-                } else if !asks && before != Some(transfer.state) {
-                    effects.extend(transfer_notification(&transfer));
-                }
-                if transfer.state.is_finished() {
-                    self.speeds.remove(&transfer.id);
-                    for state in [TransferState::ConfirmCode, TransferState::Offered] {
-                        self.asked.remove(&asked_key(&transfer.id, state));
-                    }
-                }
-                self.transfers.insert(transfer.id.clone(), transfer);
-            }
+            Event::TransferUpdated { transfer } => self.transfer_updated(transfer, &mut effects),
             Event::TransferProgress {
                 id,
                 done,
@@ -333,6 +310,32 @@ impl Data {
             Event::Progress { .. } | Event::WrongPassphrase { .. } => {}
         }
         effects
+    }
+
+    /// A transfer changed: shown, and told to the owner when it asks something of them or reaches an end.
+    fn transfer_updated(&mut self, transfer: TransferInfo, effects: &mut Vec<Effect>) {
+        let before = self.transfers.get(&transfer.id).map(|t| t.state);
+        // The first transfer opens the service's node: whether it can be reached is known now.
+        if before.is_none() {
+            effects.push(Effect::RefreshReach);
+        }
+        let asks = matches!(
+            transfer.state,
+            TransferState::ConfirmCode | TransferState::Offered
+        );
+        if asks && self.asked.insert(asked_key(&transfer.id, transfer.state)) {
+            effects.push(Effect::Show(Page::Transfers));
+            effects.extend(transfer_notification(&transfer));
+        } else if !asks && before != Some(transfer.state) {
+            effects.extend(transfer_notification(&transfer));
+        }
+        if transfer.state.is_finished() {
+            self.speeds.remove(&transfer.id);
+            for state in [TransferState::ConfirmCode, TransferState::Offered] {
+                self.asked.remove(&asked_key(&transfer.id, state));
+            }
+        }
+        self.transfers.insert(transfer.id.clone(), transfer);
     }
 
     /// Forgets one finished transfer.

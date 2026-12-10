@@ -68,8 +68,10 @@ struct ShareDetailView: View {
                                   systemImage: store.copiedShareID == share.id ? "checkmark" : "doc.on.doc")
                         }
                         .buttonStyle(.borderedProminent)
-                        ShareLink(item: URL(string: share.link) ?? URL(fileURLWithPath: "/")) {
-                            Label("Send…", systemImage: "square.and.arrow.up")
+                        if let link = URL(string: share.link) {
+                            ShareLink(item: link) {
+                                Label("Send…", systemImage: "square.and.arrow.up")
+                            }
                         }
                     }
                     TimelineView(.periodic(from: .now, by: 15)) { context in

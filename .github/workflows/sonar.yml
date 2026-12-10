@@ -60,7 +60,7 @@ jobs:
             *)
               both; exit 0 ;;
           esac
-          matches() { grep -qE "$1" <<< "$files" && echo true || echo false; }
+          matches() { local pattern=$1; grep -qE "$pattern" <<< "$files" && echo true || echo false; }
           # The Mac app carries quicfilesd and its tests run it, so the crates belong to both halves.
           echo "rust=$(matches '^(crates/|Cargo\.|site/|packaging/|docker/|\.github/|sonar-project\.properties$)')" >> "$GITHUB_OUTPUT"
           echo "macos=$(matches '^(macos-app/|crates/|Cargo\.|\.github/workflows/sonar\.yml$)')" >> "$GITHUB_OUTPUT"
