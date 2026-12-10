@@ -120,7 +120,7 @@ pub struct Share {
     pub events: broadcast::Sender<Event>,
     /// Signalled when sharing should end on its own: download limit reached, or too many wrong passphrases.
     pub done: Notify,
-    /// Set when sharing is stopped by hand: downloads under way are cut off.
+    /// Set when sharing is stopped by hand, or its tunnel has gone: downloads under way are cut off.
     pub stopped: AtomicBool,
     /// Set for a sealed share: the file goes out only in sealed pieces.
     pub sealed: Option<Sealed>,
@@ -226,6 +226,9 @@ impl Share {
     /// A sealed piece for `who` has ended, having got to `at`. Their download ends with it when it was the
     /// last piece (`DownloadCompleted` has been sent) or when it was cut off part way; else it goes on with
     /// the next piece.
+    /// One piece at a time to a recipient (as `sealed-worker.js` fetches them) keeps the count exact: should
+    /// pieces to one recipient ever go out side by side, a last piece that completes after another was cut
+    /// off would send `DownloadCompleted` for a download that has already ended.
     fn piece_ended(&self, who: &str, at: u64, completed: bool, whole: bool) {
         let Some(sealed) = &self.sealed else {
             return;

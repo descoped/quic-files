@@ -47,13 +47,15 @@ pub struct Client {
 
 impl Client {
     /// Connects to the running daemon. With `start`, launches it first when none answers, and replaces one
-    /// older than this program (it kept running while QuicFiles was updated) when nothing would be cut off;
-    /// a busy one is kept until it is idle at a later start.
+    /// older than this program (it kept running while QuicFiles was updated) when nothing would be cut off
+    /// and this program has its own beside it to start instead; a busy one is kept until it is idle at a
+    /// later start.
     pub async fn connect(start: bool) -> Result<Option<Client>> {
-        if let Some(client) = Self::try_running().await
-            && (!start || !client.replace_if_older(env!("CARGO_PKG_VERSION")).await)
-        {
-            return Ok(Some(client));
+        if let Some(client) = Self::try_running().await {
+            let replace = start && own_daemon().is_some();
+            if !replace || !client.replace_if_older(env!("CARGO_PKG_VERSION")).await? {
+                return Ok(Some(client));
+            }
         }
         if !start {
             return Ok(None);
@@ -92,13 +94,14 @@ impl Client {
 
     /// Stops this daemon if it is older than `current` and has nothing under way (no share, direct transfer
     /// or pairing), and waits for it to exit. Returns whether it was stopped, so that this version's own is
-    /// started. As the Mac app's `DaemonLauncher.replaceIfOlder`.
-    async fn replace_if_older(&self, current: &str) -> bool {
+    /// started; an error when it was told to stop but has not exited, as it can no longer be used. As the
+    /// Mac app's `DaemonLauncher.replaceIfOlder`.
+    async fn replace_if_older(&self, current: &str) -> Result<bool> {
         let Ok(health) = self.health().await else {
-            return false;
+            return Ok(false);
         };
         if !is_older(&health.version, current) {
-            return false;
+            return Ok(false);
         }
         let idle = match (
             self.list().await,
@@ -111,23 +114,22 @@ impl Client {
             _ => false,
         };
         if !idle || self.shutdown().await.is_err() {
-            return false;
+            return Ok(false);
         }
-        // The new one can start only once the old one has let go of its lock: wait for it to exit.
-        let Ok(lock) = control::home_dir().map(|home| home.join("daemon.lock")) else {
-            return false;
-        };
-        for _ in 0..50 {
-            let free = match File::options().write(true).open(&lock) {
-                Ok(file) => file.try_lock().is_ok(),
-                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-            };
-            if free {
-                return true;
+        // The new one can start only once the old one has let go of its lock: wait for it to exit. Its own
+        // stop takes 5 seconds at most.
+        let lock = control::home_dir()?.join("daemon.lock");
+        for _ in 0..150 {
+            let lock = lock.clone();
+            if tokio::task::spawn_blocking(move || lock_is_free(&lock)).await? {
+                return Ok(true);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        false
+        bail!(
+            "the older sharing service ({}) is still stopping; try again in a moment",
+            health.version
+        )
     }
 
     /// A request that waits [`CALL`] for its answer at most; `.timeout` again sets another.
@@ -348,6 +350,14 @@ impl Client {
     }
 }
 
+/// Whether no daemon holds its lock: none runs.
+fn lock_is_free(lock: &std::path::Path) -> bool {
+    match File::options().write(true).open(lock) {
+        Ok(file) => file.try_lock().is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Whether `version` comes before `other`, number by number: 0.3.5 before 0.3.10. As the Mac app's
 /// `AppVersion.isOlder`.
 fn is_older(version: &str, other: &str) -> bool {
@@ -437,9 +447,7 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 fn daemon_path() -> PathBuf {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join(DAEMON)));
+    let beside = own_daemon();
     let in_app = cfg!(target_os = "macos")
         .then(|| PathBuf::from("/Applications/QuicFiles.app/Contents/Helpers/quicfilesd"));
     beside
@@ -447,6 +455,12 @@ fn daemon_path() -> PathBuf {
         .chain(in_app)
         .find(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from(DAEMON))
+}
+
+/// The `quicfilesd` beside this program: of its own version, as the apps and packages ship them.
+fn own_daemon() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(DAEMON)).filter(|p| p.is_file())
 }
 
 /// Starts the daemon in its own process group, so closing this terminal or pressing Ctrl-C here does not
@@ -575,7 +589,7 @@ mod tests {
             ("0.4", "[]", false),
         ] {
             let (port, asked) = service(version, pairings).await;
-            let stopped = client(port).replace_if_older("0.4.0").await;
+            let stopped = client(port).replace_if_older("0.4.0").await.unwrap();
             let shut = asked.lock().unwrap().iter().any(|p| p == "/v1/shutdown");
             assert_eq!(
                 (stopped, shut),
