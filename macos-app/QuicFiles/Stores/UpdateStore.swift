@@ -69,6 +69,9 @@ final class UpdateStore {
         )
     }
 
+    /// Sparkle is about to quit the app to install an update.
+    var isRelaunching: Bool { feed.isRelaunching }
+
     /// The owner asked: check now and show what was found.
     func check() {
         controller?.checkForUpdates(nil)
@@ -94,9 +97,11 @@ final class UpdateStore {
     }
 }
 
-/// Tells Sparkle which feed to read: the trial's, or the one in Info.plist.
-private final class FeedChoice: NSObject, SPUUpdaterDelegate, Sendable {
+/// Tells Sparkle which feed to read (the trial's, or the one in Info.plist), and hears when it is about to quit
+/// the app to install.
+private final class FeedChoice: NSObject, SPUUpdaterDelegate {
     let feed: String?
+    private(set) var isRelaunching = false
 
     init(feed: String?) {
         self.feed = feed
@@ -104,5 +109,13 @@ private final class FeedChoice: NSObject, SPUUpdaterDelegate, Sendable {
 
     func feedURLString(for updater: SPUUpdater) -> String? {
         feed
+    }
+
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        isRelaunching = true
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        isRelaunching = false
     }
 }

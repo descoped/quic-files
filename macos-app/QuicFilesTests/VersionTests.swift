@@ -117,6 +117,15 @@ struct VersionTests {
             QuitAction.decide(connected: false, question: nil, askOnQuit: true, quitDecided: false)
                 == .quitOnly
         )
+        // Quitting to install an update leaves the service, and what it shares, running.
+        let busy = QuitQuestion(links: 1, transfers: 1, pairings: 0)
+        for askOnQuit in [true, false] {
+            #expect(
+                QuitAction.decide(
+                    connected: true, question: busy, askOnQuit: askOnQuit, quitDecided: false, forUpdate: true
+                ) == .quitOnly
+            )
+        }
         let expected = try #require(QuitQuestion(links: 1, transfers: 0, pairings: 0))
         #expect(
             QuitAction.decide(connected: true, question: expected, askOnQuit: true, quitDecided: false)

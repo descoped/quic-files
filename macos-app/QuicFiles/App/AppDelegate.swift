@@ -170,7 +170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             connected: store.connection == .ready,
             question: question,
             askOnQuit: ask,
-            quitDecided: Self.quitDecided
+            quitDecided: Self.quitDecided,
+            forUpdate: updates.isRelaunching
         )
         switch action {
         case .quitOnly:
