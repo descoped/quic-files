@@ -1,5 +1,12 @@
 fn main() {
-    slint_build::compile("ui/app.slint").expect("the user interface compiles");
+    // Debug builds (and so the tests) carry what Slint's testing backend needs to find the window's elements as
+    // a screen reader does; a release build does not.
+    let debug = std::env::var("PROFILE").as_deref() == Ok("debug");
+    slint_build::compile_with_config(
+        "ui/app.slint",
+        slint_build::CompilerConfiguration::new().with_debug_info(debug),
+    )
+    .expect("the user interface compiles");
 
     // The Windows program carries the app's icon (for its window, the taskbar, the Start menu shortcut the
     // installer makes and Explorer) and the name Task Manager shows. The target, not this build script's own

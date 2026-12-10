@@ -281,16 +281,15 @@ mod windows {
             });
         }
 
-        /// Install and Restart: now when nothing is shared or on its way, else once nothing is.
+        /// Install and Restart: now when nothing is shared or on its way, else once nothing is. It waits
+        /// first and then looks: the last share may end between a look and the wait, and its event would
+        /// find no update waiting.
         pub(crate) fn install_update(self: &Arc<Self>) {
-            if self.busy() {
-                self.updates.state.lock().expect("update lock").waiting = true;
-                let _ = self
-                    .ui
-                    .upgrade_in_event_loop(|ui| ui.set_update_waiting(true));
-                return;
-            }
-            self.install_now();
+            self.updates.state.lock().expect("update lock").waiting = true;
+            let _ = self
+                .ui
+                .upgrade_in_event_loop(|ui| ui.set_update_waiting(true));
+            self.install_when_idle();
         }
 
         /// Not Now, to an update waiting for the service: it no longer waits.
@@ -301,8 +300,8 @@ mod windows {
                 .upgrade_in_event_loop(|ui| ui.set_update_waiting(false));
         }
 
-        /// After each event: an update waiting for the service is installed once nothing is shared or on
-        /// its way.
+        /// After each event, and after the lists are loaded again: an update waiting for the service is
+        /// installed once nothing is shared or on its way.
         pub(crate) fn install_when_idle(self: &Arc<Self>) {
             let waiting = self.updates.state.lock().expect("update lock").waiting;
             if waiting && !self.busy() {
