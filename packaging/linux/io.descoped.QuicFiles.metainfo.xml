@@ -59,7 +59,7 @@
   <releases>
     <release version="0.3.7" date="2026-12-11">
       <description>
-        <p>An ended link says so on the recipient's page, only what you shared goes out of a folder, links you stop say stopped, and the Flatpak keeps links going in the background.</p>
+        <p>An ended link says so on the recipient's page, only what you shared goes out of a folder, links you stop say stopped, a direct transfer ends with the reason when a file changes, and the Flatpak keeps links going in the background.</p>
       </description>
     </release>
     <release version="0.3.6" date="2026-12-10">
