@@ -21,6 +21,10 @@ A new link can take up to a minute before it opens.
 They open the link in Chrome, Edge, Firefox or Safari (not in a private window). The page fetches the file and saves
 it to their Downloads. If the connection drops, it carries on where it stopped, even after the computer restarts.
 
+When the link stops working while the page is open (its last download is done, its time is up, or you stopped it),
+the page says so: the Download button turns grey and reads "No longer available", with the reason beside it. Opening
+the link afterwards shows the same.
+
 The browser needs room for the file twice while it downloads. Firefox lets a page use only about a tenth of the disk,
 so for a very large file, another browser is better.
 

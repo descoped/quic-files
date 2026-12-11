@@ -23,6 +23,19 @@ struct DirectTests {
         #expect(why.contains("recipient"))
     }
 
+    /// A transfer key is read without regard to case, by the service as by the app: this Mac's own key,
+    /// pasted back with its letters in another case, is still its own.
+    @Test @MainActor
+    func thisMacsOwnKeyIsKnownInAnyCase() {
+        let store = DirectStore()
+        store.updated(Self.transfer(.waiting))
+        #expect(store.isOwn("qf1-abc"))
+        #expect(store.isOwn(" QF1-ABC\n"))
+        #expect(store.isOwn("Qf1-aBc"))
+        #expect(!store.isOwn("qf1-abd"))
+        #expect(!store.isOwn(""))
+    }
+
     static let json = """
     {"type":"transfer_updated","transfer":{"id":"d1a2b3c4d","direction":"send","name":"Contract",
     "path":"/Users/me/Contract","transfer_key":"qf1-abc","reachable_from_internet":false,"state":"confirm_code",

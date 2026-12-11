@@ -46,6 +46,7 @@ use crate::{
 /// The recipient's page for a sealed share, and its worker that fetches, opens and keeps the pieces.
 const SEALED_JS: &str = include_str!("web/sealed.js");
 const SEALED_WORKER_JS: &str = include_str!("web/sealed-worker.js");
+const LINK_JS: &str = include_str!("web/link.js");
 /// The sealed page runs only its own scripts and talks only to this link.
 const SEALED_CSP: &str = "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; \
 style-src 'unsafe-inline'; img-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -284,6 +285,24 @@ impl Share {
         self.used_up() || self.locked() || self.expired() || self.stopped.load(Ordering::SeqCst)
     }
 
+    /// Why a closed link no longer works: what ended it, or, while it is still ending, what closed it.
+    fn closed_reason(&self) -> EndReason {
+        if let Some(reason) = *self.end_reason.lock().expect("end reason lock") {
+            return reason;
+        }
+        if self.locked() {
+            EndReason::Locked
+        } else if self.used_up() {
+            EndReason::LimitReached
+        } else if self.expired() {
+            EndReason::Expired
+        } else if self.stopped.load(Ordering::SeqCst) {
+            EndReason::Stopped
+        } else {
+            EndReason::Failed
+        }
+    }
+
     fn unlocked(&self, headers: &HeaderMap) -> bool {
         if self.passphrase.is_none() {
             return true;
@@ -380,6 +399,7 @@ pub fn router(share: Arc<Share>) -> Router {
         .route("/{token}", get(landing))
         .route("/{token}/unlock", post(unlock))
         .route("/{token}/download", get(download))
+        .route("/{token}/link.js", get(link_script))
         .route("/{token}/sealed.js", get(sealed_script))
         .route("/{token}/sealed-worker.js", get(sealed_worker))
         .route("/{token}/meta", get(sealed_meta))
@@ -410,38 +430,55 @@ async fn ended(
     ended_page(share.end_reason())
 }
 
-/// The page of a link that has stopped working, saying why.
+/// The page of a link that has stopped working, saying why. The open link page's script (web/link.js)
+/// reads `reason`, `why` and the icon from it to say the same in place.
 pub fn ended_page(reason: EndReason) -> Response {
-    let (title, text) = match reason {
+    let (title, text, icon) = match reason {
         EndReason::LimitReached => (
             "This link has been used",
             "The file has been downloaded as many times as the sender allowed.",
+            ICON_DONE,
         ),
         EndReason::Expired => (
             "This link has expired",
             "The time the sender set has run out.",
+            ICON_CLOCK,
         ),
         EndReason::Stopped => (
             "This link was stopped",
             "The sender stopped sharing the file.",
+            ICON_STOP,
         ),
         EndReason::Locked => (
             "This link was closed",
             "The wrong passphrase was typed too many times.",
+            ICON_LOCK,
         ),
         EndReason::Failed => (
             "This link no longer works",
             "Something went wrong at the sender's end.",
+            ICON_ALERT,
         ),
     };
     page(
         StatusCode::GONE,
         title,
         &format!(
-            "<h1>{title}</h1><p>{text} Ask the sender for a new link if you still need it.</p>"
+            r#"<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{icon}</svg>
+<h1 id="reason">{title}</h1><p id="why">{text}</p>
+<p><button class="btn" type="button" disabled>No longer available</button></p>
+<p class="note">Ask the sender for a new link if you still need it.</p>"#
         ),
     )
 }
+
+// Outline icons (24 by 24, drawn with the stroke) for the ended page.
+const ICON_DONE: &str = r#"<circle cx="12" cy="12" r="9.5"/><path d="m8 12.5 2.7 2.7L16.2 9"/>"#;
+const ICON_CLOCK: &str = r#"<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5.2l3.3 2"/>"#;
+const ICON_STOP: &str =
+    r#"<circle cx="12" cy="12" r="9.5"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#;
+const ICON_LOCK: &str = r#"<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>"#;
+const ICON_ALERT: &str = r#"<circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.5h.01"/>"#;
 
 /// The page the link opens. Link previewers (chat apps, mail scanners) fetch this page but do not press its
 /// button, so they never use up a download.
@@ -454,7 +491,7 @@ async fn landing(
         return StatusCode::NOT_FOUND.into_response();
     }
     if share.closed() {
-        return gone();
+        return gone(&share);
     }
     if !share.unlocked(&headers) {
         return passphrase_page(&share, &token, None, StatusCode::OK);
@@ -471,15 +508,17 @@ async fn landing(
         ),
         None => human_size(share.source.len),
     };
-    let res = page(
+    let res = with_csp(page(
         StatusCode::OK,
         &share.source.name,
         &format!(
-            r#"<h1>{name}</h1><p>{what}</p><p><a class="btn" href="/{token}/download">Download</a></p>
-<p class="sum">SHA-256 to check the file arrived intact:<br><code>{sha}</code></p>"#,
+            r#"<h1>{name}</h1><p>{what}</p><p><a class="btn" id="dl" href="/{token}/download">Download</a>{GONE}</p>
+{ENDED}
+<p class="sum">SHA-256 to check the file arrived intact:<br><code>{sha}</code></p>
+<script src="/{token}/link.js"></script>"#,
             sha = share.sha256
         ),
-    );
+    ));
     mark(&share, &token, &headers, res)
 }
 
@@ -504,7 +543,7 @@ async fn unlock(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if share.closed() {
-        return gone();
+        return gone(&share);
     }
     if secret_matches(&form.passphrase, expected) {
         drop(guess);
@@ -529,7 +568,7 @@ async fn unlock(
     });
     if wrong >= MAX_WRONG_PASSPHRASES {
         share.finish_with(EndReason::Locked);
-        return gone();
+        return gone(&share);
     }
     let left = MAX_WRONG_PASSPHRASES - wrong;
     let msg = format!(
@@ -554,7 +593,7 @@ async fn download(
         return Redirect::to(&format!("/{token}")).into_response();
     }
     if share.closed() {
-        return gone();
+        return gone(&share);
     }
 
     let len = share.source.len;
@@ -669,6 +708,13 @@ fn downloader(headers: &HeaderMap, peer: Option<Peer>) -> String {
         .to_owned()
 }
 
+/// On an open link page, what web/link.js shows once the link stops working: a disabled button in place
+/// of Download, and why, as the ended page says it.
+const GONE: &str =
+    r#"<button class="btn" id="gone" type="button" disabled hidden>No longer available</button>"#;
+const ENDED: &str = r#"<div class="ended" id="ended" role="status" hidden><div><strong id="ended-reason"></strong>
+<span id="ended-why"></span></div></div>"#;
+
 /// The recipient's page of a sealed share. It names nothing: the file's name and size are sealed, and the
 /// page's script opens them with the key from the link.
 fn sealed_page(token: &str) -> Response {
@@ -677,16 +723,18 @@ fn sealed_page(token: &str) -> Response {
         "A shared file",
         &format!(
             r#"<h1 id="name">A shared file</h1><p id="what">Opening the link…</p>
-<p><button class="btn" id="go" type="button" hidden>Download</button></p>
+<p><button class="btn" id="go" type="button" hidden>Download</button>{GONE}</p>
 <p id="bar" hidden><progress id="progress" max="1000" value="0"></progress><br><span id="count"></span></p>
 <p id="status" role="status"></p>
+{ENDED}
 <p id="after" hidden><button class="btn" id="save" type="button">Save again</button>
 <button class="btn2" id="forget" type="button">Remove the browser's copy</button></p>
 <p class="sum" id="sum" hidden>SHA-256 to check the file arrived intact:<br><code id="sha"></code></p>
 <p class="note">End-to-end encrypted. The key is the part of the link after #, which your browser never sends
 anywhere: the file passes through Cloudflare, but only this browser can open it.</p>
 <noscript><p class="err">This page needs JavaScript: the file is encrypted, and your browser opens it.</p></noscript>
-<script src="/{token}/sealed.js"></script>"#
+<script src="/{token}/sealed.js"></script>
+<script src="/{token}/link.js"></script>"#
         ),
     ))
 }
@@ -705,6 +753,13 @@ fn with_csp(mut res: Response) -> Response {
     res
 }
 
+async fn link_script(State(share): State<Arc<Share>>, Path(token): Path<String>) -> Response {
+    if !secret_matches(&token, &share.token) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    js(LINK_JS)
+}
+
 async fn sealed_script(State(share): State<Arc<Share>>, Path(token): Path<String>) -> Response {
     script(&share, &token, SEALED_JS)
 }
@@ -713,17 +768,21 @@ async fn sealed_worker(State(share): State<Arc<Share>>, Path(token): Path<String
     script(&share, &token, SEALED_WORKER_JS)
 }
 
-fn script(share: &Share, token: &str, js: &'static str) -> Response {
+fn script(share: &Share, token: &str, code: &'static str) -> Response {
     if !secret_matches(token, &share.token) || share.sealed.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
+    js(code)
+}
+
+fn js(code: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        js,
+        code,
     )
         .into_response()
 }
@@ -743,7 +802,7 @@ fn sealed_gate<'a>(
         return Err(StatusCode::UNAUTHORIZED.into_response());
     }
     if share.closed() {
-        return Err(gone());
+        return Err(gone(share));
     }
     Ok(sealed)
 }
@@ -1054,12 +1113,9 @@ fn changed() -> Response {
     )
 }
 
-fn gone() -> Response {
-    page(
-        StatusCode::GONE,
-        "Link closed",
-        "<h1>This link no longer works</h1><p>Ask the sender for a new one.</p>",
-    )
+/// The answer of a link that closed while its share is still ending: the ended page, with the reason.
+fn gone(share: &Share) -> Response {
+    ended_page(share.closed_reason())
 }
 
 fn page(status: StatusCode, title: &str, body: &str) -> Response {
@@ -1073,7 +1129,11 @@ h1{{font-size:1.6rem;margin:0 0 .3rem;overflow-wrap:anywhere}}p{{color:#444}}
 input{{display:block;width:100%;box-sizing:border-box;font-size:1rem;padding:.6rem;margin:.3rem 0 .8rem;border:1.5px solid #999;border-radius:.4rem}}
 .sum{{font-size:.85rem;margin-top:2rem}}code{{overflow-wrap:anywhere}}.err{{color:#b00020;font-weight:600}}
 .btn2{{padding:.7rem 1.3rem;border:0;border-radius:.5rem;background:#e5e7eb;color:#111;font:600 1rem system-ui;cursor:pointer}}
-progress{{width:100%;height:1rem}}.note{{font-size:.85rem;color:#555;margin-top:2rem}}</style>
+progress{{width:100%;height:1rem}}.note{{font-size:.85rem;color:#555;margin-top:2rem}}[hidden]{{display:none!important}}
+.btn:disabled{{background:#e5e7eb;color:#6b7280;cursor:not-allowed}}
+.icon{{display:block;width:3rem;height:3rem;margin-bottom:.8rem;fill:none;stroke:#6b7280;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}}
+.ended{{display:flex;gap:.75rem;align-items:flex-start;margin:1rem 0;padding:.9rem 1rem;border-radius:.75rem;background:#f3f4f6;color:#374151}}
+.ended .icon{{width:1.6rem;height:1.6rem;margin:0;flex:none}}.ended span{{display:block}}</style>
 </head><body>{body}</body></html>"#,
         title = html_escape(title)
     );
@@ -1695,6 +1755,105 @@ mod tests {
             );
             for path in ["/", "/tik", "/tik/download", "/tok0"] {
                 assert_eq!(get(addr, path).await.0, 404, "{reason:?} {path}");
+            }
+        }
+    }
+
+    /// A HEAD request, as the open page's script sends to learn whether the link still works.
+    async fn status_of(addr: std::net::SocketAddr, path: &str) -> u16 {
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        conn.write_all(
+            format!("HEAD {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut raw = Vec::new();
+        conn.read_to_end(&mut raw).await.unwrap();
+        assert!(raw.len() >= 12, "no status line: {raw:?}");
+        String::from_utf8_lossy(&raw[9..12]).parse().unwrap()
+    }
+
+    /// A recipient whose page is open when the link closes (used up by this browser or another, or stopped)
+    /// is told so in place: the page loads the script that watches, the link answers its check with 410, and
+    /// the link's own pages say why, with the Download button disabled, before the share has even ended.
+    #[tokio::test]
+    async fn an_open_page_learns_why_the_link_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Quarterly report.pdf");
+        std::fs::write(&path, vec![5u8; 100_000]).unwrap();
+        for sealed in [false, true] {
+            let (events, _) = broadcast::channel(64);
+            let source = Source::prepare(&path, dir.path(), &[]).unwrap();
+            let seal = Sealed::new(Seal::new().unwrap(), &source, &"0".repeat(64)).unwrap();
+            let share = Arc::new(Share::new(
+                "t".into(),
+                source,
+                "0".repeat(64),
+                "tok".into(),
+                1,
+                u64::MAX,
+                None,
+                "s".into(),
+                false,
+                events,
+                sealed.then_some(seal),
+            ));
+            let addr = serve(router(share.clone())).await;
+
+            let (status, head, page) = get(addr, "/tok").await;
+            assert_eq!(status, 200);
+            assert!(
+                head.to_lowercase().contains("content-security-policy"),
+                "{sealed}"
+            );
+            let page = String::from_utf8_lossy(&page).to_string();
+            assert!(
+                page.contains(r#"<script src="/tok/link.js">"#),
+                "{sealed}: {page}"
+            );
+            assert!(
+                page.contains(r#"id="gone""#) && page.contains(r#"id="ended""#),
+                "{sealed}"
+            );
+            let (status, head, _) = get(addr, "/tok/link.js").await;
+            assert_eq!(status, 200, "{sealed}");
+            assert!(head.contains("text/javascript"), "{sealed}");
+            assert_eq!(status_of(addr, "/tok").await, 200, "{sealed}");
+
+            // A plain link is used up by its one download; a sealed one here is stopped by the sender.
+            let says = if sealed {
+                share.stopped.store(true, Ordering::SeqCst);
+                "This link was stopped"
+            } else {
+                let (status, _, body) = get(addr, "/tok/download").await;
+                assert_eq!((status, body.len()), (200, 100_000));
+                "This link has been used"
+            };
+            let mut closed = 0;
+            for _ in 0..40 {
+                closed = status_of(addr, "/tok").await;
+                if closed == 410 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(closed, 410, "{sealed}");
+            for path in ["/tok", "/tok/download", "/tok/meta"] {
+                let (status, _, page) = get(addr, path).await;
+                if status == 404 {
+                    continue; // a sealed link has no /download, a plain one no /meta
+                }
+                let page = String::from_utf8_lossy(&page).to_string();
+                assert_eq!(status, 410, "{sealed} {path}");
+                assert!(
+                    page.contains(&format!(r#"<h1 id="reason">{says}</h1>"#)),
+                    "{sealed} {path}: {page}"
+                );
+                assert!(page.contains(r#"<p id="why">"#), "{sealed} {path}");
+                assert!(
+                    page.contains("disabled>No longer available</button>"),
+                    "{sealed} {path}"
+                );
             }
         }
     }
