@@ -8,8 +8,9 @@ One folder per release, `<version>/`, written before the release is tagged, with
 | `windows.md` | people with the Windows app | the Windows app's update (Velopack), and the GitHub release under **Windows** |
 | `linux.md` | people with the Linux app (.deb, Flatpak) | the GitHub release under **Linux**; its gist is the `<release>` in `packaging/linux/io.descoped.QuicFiles.metainfo.xml`, which GNOME Software and Discover show |
 
-The release refuses to start without all three (`release.sh --check`, which `just release-tag` runs, and the
-release workflow).
+The release refuses to start without all three, each with some text (`release.sh --check`, which
+`just release-tag` runs, and the release workflow). `just app-publish`, the Mac-only release made from this Mac
+without the workflow, puts only `macos.md` in its GitHub release, as it carries only the Mac app.
 
 How to write them:
 - **Each file is for the people using that app, and only for them.** It says what changed for them, in that

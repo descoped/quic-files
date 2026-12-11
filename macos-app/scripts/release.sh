@@ -161,7 +161,7 @@ git merge-base --is-ancestor HEAD origin/main 2>/dev/null ||
   refuse "HEAD is not on origin/main; a release is built from main."
 # One text per app (release-notes/README.md): the Mac app's update offer shows macos.md.
 for app in macos windows linux; do
-  [ -s "$app_dir/../release-notes/$version/$app.md" ] ||
+  grep -q '[^[:space:]]' "$app_dir/../release-notes/$version/$app.md" 2>/dev/null ||
     refuse "there are no release notes in release-notes/$version/$app.md; each app's update shows its own."
 done
 notes=$app_dir/../release-notes/$version/macos.md
