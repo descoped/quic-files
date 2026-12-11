@@ -33,6 +33,10 @@ more download or more time.
 Closing the window does not stop your shares: on a Mac, QuicFiles moves to the menu bar (leaving the Dock and Force
 Quit) while shares keep going in the background, and opens again from the menu bar icon or Applications. Quitting stops
 the sharing service too, asking first when links or transfers are active so you do not end a download by mistake.
+On Windows and Linux, the sharing service goes on after the window closes while links run, files are on their way or
+an invite waits, and the window finds them again when it opens. The Flatpak cannot leave the service running without
+it, so there QuicFiles stays in the background (GNOME lists it under Background Apps) until they are done; Quit
+does the same, and the close button in Background Apps ends it and its shares.
 
 ## Contacts
 
@@ -49,7 +53,9 @@ Pair once with someone you send to often, and after that files go between you wi
 - **Shortcuts:** New Share ⌘N, Receive with a Transfer Key ⌥⌘N, Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫.
 
 On Windows and Linux, a few things are not there yet: limiting a link to certain email addresses, choosing some files
-of a folder (a folder goes whole), and renaming a contact.
+of a folder (a folder goes whole), renaming a contact, a link's QR code and who opened it, and the list of shares that
+have ended. A link's card does show how far a download has come, and QuicFiles tells you when someone types a wrong
+passphrase.
 
 ## On Linux
 

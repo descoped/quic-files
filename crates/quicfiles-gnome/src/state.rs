@@ -9,6 +9,8 @@ use quicfiles_core::api::{
     TransferState,
 };
 
+use quicfiles_core::follow::{LinkNews, Links, Questions};
+
 use crate::format;
 
 /// The pages in the sidebar, in its order.
@@ -163,11 +165,6 @@ pub enum Effect {
     RefreshReach,
 }
 
-/// The question a transfer or pairing in this state asks, as kept in [`Data::asked`].
-fn asked_key(id: &str, state: impl std::fmt::Debug) -> String {
-    format!("{id}/{state:?}")
-}
-
 /// What the service has said.
 #[derive(Default)]
 pub struct Data {
@@ -175,9 +172,8 @@ pub struct Data {
     pub speeds: HashMap<String, u64>,
     pub contacts: Vec<ContactInfo>,
     pub pairings: BTreeMap<String, PairingInfo>,
-    pub shares: BTreeMap<String, ShareInfo>,
-    /// Questions already brought to the owner's attention, so each one is only once.
-    asked: HashSet<String>,
+    pub links: Links,
+    questions: Questions,
 }
 
 impl Data {
@@ -199,7 +195,7 @@ impl Data {
         }
         self.transfers
             .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
-        self.shares = shares.into_iter().map(|s| (s.id.clone(), s)).collect();
+        self.links.load(shares);
         self.contacts = contacts;
         self.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
     }
@@ -207,7 +203,7 @@ impl Data {
     /// Whether closing the window must leave the service running: links run, files are on their way or
     /// an invite waits.
     pub fn busy(&self) -> bool {
-        !self.shares.is_empty()
+        !self.links.shares.is_empty()
             || self.transfers.values().any(|t| !t.state.is_finished())
             || self.pairings.values().any(|p| !p.state.is_finished())
     }
@@ -215,53 +211,6 @@ impl Data {
     pub fn apply(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = Vec::new();
         match event {
-            Event::ShareStarted { share } | Event::ShareChanged { share } => {
-                self.shares.insert(share.id.clone(), share);
-            }
-            Event::DownloadStarted { id, from, .. } => {
-                if let Some(s) = self.shares.get_mut(&id) {
-                    s.active_downloads += 1;
-                    effects.push(Effect::Notify {
-                        id: format!("link-{id}"),
-                        title: "Download started".into(),
-                        body: format!("{} is downloading from {from}.", s.name),
-                    });
-                }
-            }
-            Event::DownloadInterrupted { id, .. } => {
-                if let Some(s) = self.shares.get_mut(&id) {
-                    s.active_downloads = s.active_downloads.saturating_sub(1);
-                }
-            }
-            Event::DownloadCompleted {
-                id,
-                completed,
-                max_downloads,
-            } => {
-                if let Some(s) = self.shares.get_mut(&id) {
-                    s.completed = completed;
-                    s.active_downloads = s.active_downloads.saturating_sub(1);
-                    effects.push(Effect::Notify {
-                        id: format!("link-{id}"),
-                        title: "Download complete".into(),
-                        body: format!("{} arrived ({completed} of {max_downloads}).", s.name),
-                    });
-                }
-            }
-            Event::ShareEnded { id, reason } => {
-                if let Some(s) = self.shares.remove(&id) {
-                    effects.push(Effect::Notice(format!(
-                        "The link for {} ended: {}.",
-                        s.name,
-                        reason.describe()
-                    )));
-                    effects.push(Effect::Notify {
-                        id: format!("link-{id}"),
-                        title: "Sharing ended".into(),
-                        body: format::sentence(&format!("{}: {}", s.name, reason.describe())),
-                    });
-                }
-            }
             Event::TransferUpdated { transfer } => self.transfer_updated(transfer, &mut effects),
             Event::TransferProgress {
                 id,
@@ -275,41 +224,45 @@ impl Data {
                 }
                 self.speeds.insert(id, bytes_per_sec);
             }
-            Event::PairingUpdated { pairing } => match pairing.state {
-                PairingState::Done | PairingState::Failed | PairingState::Cancelled => {
-                    self.pairings.remove(&pairing.id);
-                    self.asked
-                        .remove(&asked_key(&pairing.id, PairingState::ConfirmCode));
-                    if pairing.state != PairingState::Cancelled
-                        && let Some(message) = pairing.message
-                    {
-                        effects.push(Effect::Notice(message));
-                    }
-                }
-                _ => {
-                    if pairing.state == PairingState::ConfirmCode
-                        && self.asked.insert(asked_key(&pairing.id, pairing.state))
-                    {
-                        effects.push(Effect::Show(Page::Contacts));
-                        effects.push(Effect::Notify {
-                            id: format!("pairing-{}", pairing.id),
-                            title: "Check the code".into(),
-                            body: format!(
-                                "{} wants to become a contact. Compare the code.",
-                                pairing.peer.as_deref().unwrap_or("Someone")
-                            ),
-                        });
-                    }
-                    self.pairings.insert(pairing.id.clone(), pairing);
-                }
-            },
+            Event::PairingUpdated { pairing } => self.pairing_updated(pairing, &mut effects),
             Event::ContactsChanged { contacts } => {
                 self.contacts = contacts;
                 effects.push(Effect::RefreshReach);
             }
-            Event::Progress { .. } | Event::WrongPassphrase { .. } => {}
+            // The rest is about links.
+            event => {
+                if let Some(news) = self.links.apply(event) {
+                    effects.extend(news.notice().map(Effect::Notice));
+                    effects.extend(link_notification(&news));
+                }
+            }
         }
         effects
+    }
+
+    /// An invite changed: asks the owner to compare the code, or tells how it ended.
+    fn pairing_updated(&mut self, pairing: PairingInfo, effects: &mut Vec<Effect>) {
+        let asking = pairing.state == PairingState::ConfirmCode;
+        let code = pairing.code.as_deref();
+        if self.questions.ask(&pairing.id, asking, pairing.state, code) {
+            effects.push(Effect::Show(Page::Contacts));
+            effects.push(Effect::Notify {
+                id: format!("pairing-{}", pairing.id),
+                title: "Check the code".into(),
+                body: format!(
+                    "{} wants to become a contact. Compare the code.",
+                    pairing.peer.as_deref().unwrap_or("Someone")
+                ),
+            });
+        }
+        if !pairing.state.is_finished() {
+            self.pairings.insert(pairing.id.clone(), pairing);
+            return;
+        }
+        self.pairings.remove(&pairing.id);
+        if pairing.state != PairingState::Cancelled {
+            effects.extend(pairing.message.map(Effect::Notice));
+        }
     }
 
     /// A transfer changed: shown, and told to the owner when it asks something of them or reaches an end.
@@ -323,7 +276,10 @@ impl Data {
             transfer.state,
             TransferState::ConfirmCode | TransferState::Offered
         );
-        if asks && self.asked.insert(asked_key(&transfer.id, transfer.state)) {
+        if self
+            .questions
+            .ask(&transfer.id, asks, transfer.state, transfer.code.as_deref())
+        {
             effects.push(Effect::Show(Page::Transfers));
             effects.extend(transfer_notification(&transfer));
         } else if !asks && before != Some(transfer.state) {
@@ -331,9 +287,6 @@ impl Data {
         }
         if transfer.state.is_finished() {
             self.speeds.remove(&transfer.id);
-            for state in [TransferState::ConfirmCode, TransferState::Offered] {
-                self.asked.remove(&asked_key(&transfer.id, state));
-            }
         }
         self.transfers.insert(transfer.id.clone(), transfer);
     }
@@ -399,8 +352,57 @@ impl Data {
     }
 
     pub fn link_rows(&self) -> Vec<LinkRow> {
-        self.shares.values().map(LinkRow::new).collect()
+        self.links
+            .shares
+            .values()
+            .map(|s| {
+                let mut row = LinkRow::new(s);
+                if let Some(d) = self.links.download(&s.id) {
+                    row.fraction = d.fraction();
+                    row.progress = format!(
+                        "{}% · {} of {} · {}/s",
+                        (row.fraction * 100.0) as u32,
+                        format::bytes(d.sent),
+                        format::bytes(d.len),
+                        format::bytes(d.bytes_per_sec)
+                    );
+                }
+                row
+            })
+            .collect()
     }
+}
+
+/// What the Mac app says when a link's download starts or completes, or the link ends.
+fn link_notification(news: &LinkNews) -> Option<Effect> {
+    let (id, title, body) = match news {
+        LinkNews::DownloadStarted { id, name, from } => (
+            id,
+            "Download started",
+            format!("{name} is downloading from {from}."),
+        ),
+        LinkNews::DownloadCompleted {
+            id,
+            name,
+            completed,
+            max_downloads,
+        } => (
+            id,
+            "Download complete",
+            format!("{name} arrived ({completed} of {max_downloads})."),
+        ),
+        LinkNews::Ended { id, name, reason } => (
+            id,
+            "Sharing ended",
+            format::sentence(&format!("{name}: {}", reason.describe())),
+        ),
+        LinkNews::WrongPassphrase { .. } => return None,
+    };
+    Some(Effect::Notify {
+        id: format!("link-{id}"),
+        title: title.into(),
+        body,
+    })
 }
 
 /// What the Mac app says when a transfer waits for the owner, or finished.
@@ -554,6 +556,15 @@ impl TransferRow {
         self.sending && self.state == TransferState::Waiting && self.show_transfer_key
     }
 
+    /// What the service says about the transfer, under the card's body: beside the transfer key too (a contact
+    /// who could not be reached, a connection that dropped, a code refused), as the Mac app does. Waiting for a
+    /// contact, the waiting line says it.
+    pub fn note(&self) -> Option<&str> {
+        let in_waiting_line = self.state == TransferState::Waiting && !self.gives_transfer_key();
+        (!self.finished() && !in_waiting_line && !self.message.is_empty())
+            .then_some(self.message.as_str())
+    }
+
     /// The card's state, in a few words, for its first line.
     pub fn status(&self) -> &'static str {
         match self.state {
@@ -653,7 +664,7 @@ impl LinkKind {
 }
 
 /// A running link, as its card shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LinkRow {
     pub id: String,
     pub name: String,
@@ -666,6 +677,9 @@ pub struct LinkRow {
     /// The file's SHA-256, for the recipient to check what arrived.
     pub sha256: String,
     pub detail: String,
+    /// How far the download has come, while one runs; empty when none does.
+    pub fraction: f64,
+    pub progress: String,
 }
 
 impl LinkRow {
@@ -702,6 +716,8 @@ impl LinkRow {
             curl_windows: s.curl_windows.clone().unwrap_or_default(),
             sha256: s.sha256.clone(),
             detail,
+            fraction: 0.0,
+            progress: String::new(),
         }
     }
 
@@ -913,6 +929,26 @@ pub(crate) mod tests {
         assert!(!TransferRow::new(&receiving, 0).gives_transfer_key());
     }
 
+    /// The service gives the transfer key when a contact cannot be reached, a connection dropped or a code was
+    /// refused, and says so in the message: the card shows both, as the Mac app does.
+    #[test]
+    fn a_card_with_the_transfer_key_still_says_why() {
+        let why = "The connection dropped. Give the recipient the transfer key again to resume.";
+        let mut t = transfer("d1", Direction::Send, TransferState::Waiting);
+        t.message = Some(why.into());
+        let row = TransferRow::new(&t, 0);
+        assert!(row.gives_transfer_key());
+        assert_eq!(row.note(), Some(why));
+        // Pushed to a contact, the waiting line is the message: it is not said twice.
+        t.show_transfer_key = false;
+        assert_eq!(TransferRow::new(&t, 0).note(), None);
+        t.state = TransferState::Transferring;
+        assert_eq!(TransferRow::new(&t, 0).note(), Some(why));
+        // At the end, the end says it.
+        t.state = TransferState::Failed;
+        assert_eq!(TransferRow::new(&t, 0).note(), None);
+    }
+
     #[test]
     fn progress_does_not_redraw_the_body() {
         let t = transfer("d1", Direction::Send, TransferState::Transferring);
@@ -958,6 +994,52 @@ pub(crate) mod tests {
         );
     }
 
+    /// The recipient's connection dropped, or the sender said the codes were not the same: the transfer waits
+    /// again, and the next one to connect brings a new code, which is a new question.
+    #[test]
+    fn a_new_code_is_a_new_question() {
+        let mut d = Data::default();
+        let asking = transfer("d1", Direction::Send, TransferState::ConfirmCode);
+        d.apply(Event::TransferUpdated {
+            transfer: asking.clone(),
+        });
+        let waiting = TransferInfo {
+            state: TransferState::Waiting,
+            ..asking.clone()
+        };
+        assert!(
+            d.apply(Event::TransferUpdated { transfer: waiting })
+                .is_empty()
+        );
+        let again = TransferInfo {
+            code: Some("222222".into()),
+            ..asking
+        };
+        let effects = d.apply(Event::TransferUpdated { transfer: again });
+        assert_eq!(effects[0], Effect::Show(Page::Transfers));
+        assert!(matches!(&effects[1], Effect::Notify { title, .. } if title == "Check the code"));
+
+        // An invite stays open after a code is declined; the next to join brings a new code.
+        let invite = PairingInfo {
+            code: Some("111111".into()),
+            ..pairing("p1", PairingRole::Invite, PairingState::ConfirmCode)
+        };
+        d.apply(Event::PairingUpdated {
+            pairing: invite.clone(),
+        });
+        let next = PairingInfo {
+            code: Some("222222".into()),
+            ..invite
+        };
+        let effects = d.apply(Event::PairingUpdated {
+            pairing: next.clone(),
+        });
+        assert_eq!(effects[0], Effect::Show(Page::Contacts));
+        assert!(matches!(&effects[1], Effect::Notify { title, .. } if title == "Check the code"));
+        // The same code again is the same question.
+        assert!(d.apply(Event::PairingUpdated { pairing: next }).is_empty());
+    }
+
     #[test]
     fn questions_are_forgotten_when_their_transfer_finishes() {
         let mut d = Data::default();
@@ -965,14 +1047,15 @@ pub(crate) mod tests {
         d.apply(Event::TransferUpdated {
             transfer: asking.clone(),
         });
-        assert_eq!(d.asked.len(), 1);
         d.apply(Event::TransferUpdated {
             transfer: TransferInfo {
                 state: TransferState::Done,
-                ..asking
+                ..asking.clone()
             },
         });
-        assert!(d.asked.is_empty());
+        // Forgotten: the same question again is brought again.
+        let effects = d.apply(Event::TransferUpdated { transfer: asking });
+        assert_eq!(effects[0], Effect::Show(Page::Transfers));
     }
 
     #[test]
@@ -1030,7 +1113,7 @@ pub(crate) mod tests {
         });
         assert!(matches!(&started[..], [Effect::Notify { title, body, .. }]
             if title == "Download started" && body == "report.pdf is downloading from 203.0.113.7."));
-        assert_eq!(d.shares["a1"].active_downloads, 1);
+        assert_eq!(d.links.shares["a1"].active_downloads, 1);
         let done = d.apply(Event::DownloadCompleted {
             id: "a1".into(),
             completed: 2,
@@ -1039,8 +1122,8 @@ pub(crate) mod tests {
         assert!(
             matches!(&done[..], [Effect::Notify { body, .. }] if body == "report.pdf arrived (2 of 3).")
         );
-        assert_eq!(d.shares["a1"].active_downloads, 0);
-        assert_eq!(d.shares["a1"].completed, 2);
+        assert_eq!(d.links.shares["a1"].active_downloads, 0);
+        assert_eq!(d.links.shares["a1"].completed, 2);
         let ended = d.apply(Event::ShareEnded {
             id: "a1".into(),
             reason: EndReason::LimitReached,
@@ -1058,6 +1141,77 @@ pub(crate) mod tests {
                 resumed_at_percent: None,
             })
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_link_shows_how_far_its_download_has_come() {
+        let mut d = Data::default();
+        d.apply(Event::ShareStarted { share: share("a1") });
+        d.apply(Event::DownloadStarted {
+            id: "a1".into(),
+            from: "203.0.113.7".into(),
+            resumed_at_percent: None,
+        });
+        assert_eq!(d.link_rows()[0].progress, "");
+        let progress = d.apply(Event::Progress {
+            id: "a1".into(),
+            sent: 1_200_000,
+            len: 2_400_000,
+            bytes_per_sec: 300_000,
+        });
+        assert!(progress.is_empty());
+        let row = &d.link_rows()[0];
+        assert!((row.fraction - 0.5).abs() < 1e-9);
+        assert_eq!(row.progress, "50% · 1.2 MB of 2.4 MB · 300.0 KB/s");
+        // Done, the bar goes; a link that is not known draws none.
+        d.apply(Event::DownloadCompleted {
+            id: "a1".into(),
+            completed: 2,
+            max_downloads: 3,
+        });
+        assert_eq!(d.link_rows()[0].progress, "");
+        d.apply(Event::Progress {
+            id: "zz".into(),
+            sent: 1,
+            len: 2,
+            bytes_per_sec: 1,
+        });
+        assert_eq!(d.link_rows().len(), 1);
+        // A download that stops halfway takes its bar with it, once no other runs.
+        d.apply(Event::DownloadStarted {
+            id: "a1".into(),
+            from: "203.0.113.7".into(),
+            resumed_at_percent: None,
+        });
+        d.apply(Event::Progress {
+            id: "a1".into(),
+            sent: 1,
+            len: 2,
+            bytes_per_sec: 1,
+        });
+        d.apply(Event::DownloadInterrupted {
+            id: "a1".into(),
+            percent: 50,
+        });
+        assert_eq!(d.link_rows()[0].progress, "");
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_told() {
+        let mut d = Data::default();
+        let mut s = share("a1");
+        s.passphrase = true;
+        d.apply(Event::ShareStarted { share: s });
+        assert_eq!(
+            d.apply(Event::WrongPassphrase {
+                id: "a1".into(),
+                count: 2,
+                max: 5,
+            }),
+            [Effect::Notice(
+                "Someone typed a wrong passphrase for report.pdf (2 of 5).".into()
+            )]
         );
     }
 

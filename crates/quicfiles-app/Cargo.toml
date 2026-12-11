@@ -26,6 +26,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Slint's own backend for tests: the window without a screen, its elements found as a screen reader finds them.
+# Pinned to Slint's version, as it is made for that one.
+i-slint-backend-testing = "=1.19.1"
 
 [build-dependencies]
 slint-build = "1.19.1"

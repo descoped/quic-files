@@ -28,6 +28,7 @@ use quicfiles_core::api::{
     ChangeShare, ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole,
     PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
+use quicfiles_core::follow::{Download, Links, Questions};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -44,9 +45,98 @@ struct Data {
     speeds: HashMap<String, u64>,
     contacts: Vec<ContactInfo>,
     pairings: BTreeMap<String, PairingInfo>,
-    shares: BTreeMap<String, ShareInfo>,
-    /// Questions already brought to the owner's attention, so each one is only once.
-    asked: HashSet<String>,
+    links: Links,
+    questions: Questions,
+}
+
+/// What an event asks of the window, besides drawing it again.
+#[derive(Debug, PartialEq)]
+enum Effect {
+    /// A line across the top, for a while.
+    Notice(String),
+    /// Something waits for the owner on this page.
+    Show(i32),
+    /// Ask the service again whether it can be reached from the internet.
+    RefreshReach,
+}
+
+impl Data {
+    /// Takes in what the service said, and tells what it asks of the window.
+    fn apply(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match event {
+            Event::TransferUpdated { transfer } => {
+                // The first transfer opens the service's node: whether it can be reached is known now.
+                if !self.transfers.contains_key(&transfer.id) {
+                    effects.push(Effect::RefreshReach);
+                }
+                let asking = matches!(
+                    transfer.state,
+                    TransferState::ConfirmCode | TransferState::Offered
+                );
+                let code = transfer.code.as_deref();
+                if self
+                    .questions
+                    .ask(&transfer.id, asking, transfer.state, code)
+                {
+                    effects.push(Effect::Show(PAGE_TRANSFERS));
+                }
+                if transfer.state.is_finished() {
+                    self.speeds.remove(&transfer.id);
+                }
+                self.transfers.insert(transfer.id.clone(), transfer);
+            }
+            Event::TransferProgress {
+                id,
+                done,
+                total,
+                bytes_per_sec,
+            } => {
+                if let Some(t) = self.transfers.get_mut(&id) {
+                    t.done = done;
+                    t.total = total;
+                }
+                self.speeds.insert(id, bytes_per_sec);
+            }
+            Event::PairingUpdated { pairing } => {
+                let asking = pairing.state == PairingState::ConfirmCode;
+                let code = pairing.code.as_deref();
+                if self.questions.ask(&pairing.id, asking, pairing.state, code) {
+                    effects.push(Effect::Show(PAGE_CONTACTS));
+                }
+                if !pairing.state.is_finished() {
+                    self.pairings.insert(pairing.id.clone(), pairing);
+                } else {
+                    self.pairings.remove(&pairing.id);
+                    if pairing.state != PairingState::Cancelled
+                        && let Some(message) = pairing.message
+                    {
+                        effects.push(Effect::Notice(message));
+                    }
+                }
+            }
+            Event::ContactsChanged { contacts } => {
+                self.contacts = contacts;
+                effects.push(Effect::RefreshReach);
+            }
+            // The rest is about links.
+            event => effects.extend(
+                self.links
+                    .apply(event)
+                    .and_then(|news| news.notice())
+                    .map(Effect::Notice),
+            ),
+        }
+        effects
+    }
+
+    fn link_rows(&self) -> Vec<LinkRow> {
+        self.links
+            .shares
+            .values()
+            .map(|s| link_row(s, self.links.download(&s.id)))
+            .collect()
+    }
 }
 
 struct App {
@@ -136,6 +226,9 @@ async fn follow(app: Arc<App>) {
         };
         *app.client.write().expect("client lock") = Some(client);
         app.status("Connected to the sharing service.");
+        // A service started again has lost what was under way: an update that waited for it goes ahead.
+        #[cfg(windows)]
+        app.install_when_idle();
         while let Ok(Some(event)) = events.next().await {
             app.apply(event);
             // An update waiting for the service goes ahead once nothing is shared or on its way.
@@ -160,7 +253,7 @@ impl App {
     /// Links are running, files are on their way or an invite waits: the service must go on.
     fn busy(&self) -> bool {
         let d = self.data.lock().expect("data lock");
-        !d.shares.is_empty()
+        !d.links.shares.is_empty()
             || d.transfers.values().any(|t| !t.state.is_finished())
             || d.pairings.values().any(|p| !p.state.is_finished())
     }
@@ -230,7 +323,7 @@ impl App {
             }
             d.transfers
                 .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
-            d.shares = shares.into_iter().map(|s| (s.id.clone(), s)).collect();
+            d.links.load(shares);
             d.contacts = contacts;
             d.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
         }
@@ -270,103 +363,17 @@ impl App {
         });
     }
 
+    /// Takes an event in, and does what it asks of the window.
     fn apply(self: &Arc<Self>, event: Event) {
-        let mut page = None;
-        {
-            let mut d = self.data.lock().expect("data lock");
-            match event {
-                Event::ShareStarted { share } | Event::ShareChanged { share } => {
-                    d.shares.insert(share.id.clone(), share);
+        let effects = self.data.lock().expect("data lock").apply(event);
+        for effect in effects {
+            match effect {
+                Effect::Notice(text) => self.notice(text),
+                Effect::Show(page) => {
+                    let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_page(page));
                 }
-                Event::DownloadStarted { id, .. } => {
-                    if let Some(s) = d.shares.get_mut(&id) {
-                        s.active_downloads += 1;
-                    }
-                }
-                Event::DownloadInterrupted { id, .. } => {
-                    if let Some(s) = d.shares.get_mut(&id) {
-                        s.active_downloads = s.active_downloads.saturating_sub(1);
-                    }
-                }
-                Event::DownloadCompleted { id, completed, .. } => {
-                    if let Some(s) = d.shares.get_mut(&id) {
-                        s.completed = completed;
-                        s.active_downloads = s.active_downloads.saturating_sub(1);
-                    }
-                }
-                Event::ShareEnded { id, reason } => {
-                    if let Some(s) = d.shares.remove(&id) {
-                        drop(d);
-                        self.notice(format!(
-                            "The link for {} ended: {}.",
-                            s.name,
-                            reason.describe()
-                        ));
-                        self.render();
-                        return;
-                    }
-                }
-                Event::TransferUpdated { transfer } => {
-                    // The first transfer opens the service's node: whether it can be reached is known now.
-                    if !d.transfers.contains_key(&transfer.id) {
-                        self.refresh_reach();
-                    }
-                    if matches!(
-                        transfer.state,
-                        TransferState::ConfirmCode | TransferState::Offered
-                    ) && d
-                        .asked
-                        .insert(format!("{}{:?}", transfer.id, transfer.state))
-                    {
-                        page = Some(PAGE_TRANSFERS);
-                    }
-                    if transfer.state.is_finished() {
-                        d.speeds.remove(&transfer.id);
-                    }
-                    d.transfers.insert(transfer.id.clone(), transfer);
-                }
-                Event::TransferProgress {
-                    id,
-                    done,
-                    total,
-                    bytes_per_sec,
-                } => {
-                    if let Some(t) = d.transfers.get_mut(&id) {
-                        t.done = done;
-                        t.total = total;
-                    }
-                    d.speeds.insert(id, bytes_per_sec);
-                }
-                Event::PairingUpdated { pairing } => match pairing.state {
-                    PairingState::Done | PairingState::Failed | PairingState::Cancelled => {
-                        d.pairings.remove(&pairing.id);
-                        if pairing.state != PairingState::Cancelled
-                            && let Some(message) = pairing.message
-                        {
-                            drop(d);
-                            self.notice(message);
-                            self.render();
-                            return;
-                        }
-                    }
-                    _ => {
-                        if pairing.state == PairingState::ConfirmCode
-                            && d.asked.insert(format!("{}{:?}", pairing.id, pairing.state))
-                        {
-                            page = Some(PAGE_CONTACTS);
-                        }
-                        d.pairings.insert(pairing.id.clone(), pairing);
-                    }
-                },
-                Event::ContactsChanged { contacts } => {
-                    d.contacts = contacts;
-                    self.refresh_reach();
-                }
-                Event::Progress { .. } | Event::WrongPassphrase { .. } => return,
+                Effect::RefreshReach => self.refresh_reach(),
             }
-        }
-        if let Some(page) = page {
-            let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_page(page));
         }
         self.render();
     }
@@ -403,7 +410,7 @@ impl App {
             std::iter::once("A one-off transfer key (with a code)".into())
                 .chain(d.contacts.iter().map(|c| c.name.clone().into()))
                 .collect();
-        let links: Vec<LinkRow> = d.shares.values().map(link_row).collect();
+        let links = d.link_rows();
         drop(d);
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
             if let Some(m) = refresh(&ui.get_transfers(), transfers) {
@@ -592,7 +599,7 @@ fn is_loopback_link(link: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn link_row(s: &ShareInfo) -> LinkRow {
+fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
     let mut detail = format!(
         "{} · {} of {} download{} · ends {}",
         format::bytes(s.len),
@@ -607,6 +614,20 @@ fn link_row(s: &ShareInfo) -> LinkRow {
     if s.passphrase {
         detail.push_str(" · passphrase");
     }
+    let (fraction, progress) = match download {
+        Some(d) => {
+            let fraction = d.fraction();
+            let progress = format!(
+                "{}% · {} of {} · {}/s",
+                (fraction * 100.0) as u32,
+                format::bytes(d.sent),
+                format::bytes(d.len),
+                format::bytes(d.bytes_per_sec)
+            );
+            (fraction as f32, progress)
+        }
+        None => (0.0, String::new()),
+    };
     LinkRow {
         id: s.id.clone().into(),
         name: s.name.clone().into(),
@@ -617,6 +638,8 @@ fn link_row(s: &ShareInfo) -> LinkRow {
         sealed: s.sealed,
         sha256: s.sha256.clone().into(),
         detail: detail.into(),
+        fraction,
+        progress: progress.into(),
     }
 }
 
@@ -949,6 +972,135 @@ mod tests {
         assert!(!is_loopback_link("https://192.168.1.20:5000/abc"));
     }
 
+    fn transfer(state: TransferState, code: &str) -> TransferInfo {
+        TransferInfo {
+            id: "d1".into(),
+            direction: Direction::Send,
+            name: "holiday.zip".into(),
+            path: PathBuf::from("/home/example/holiday.zip"),
+            transfer_key: Some("qf1-example".into()),
+            reachable_from_internet: false,
+            state,
+            code: Some(code.into()),
+            files: Vec::new(),
+            total: 0,
+            done: 0,
+            message: None,
+            saved: None,
+            contact: None,
+            show_transfer_key: true,
+            created_at: 100,
+        }
+    }
+
+    fn share() -> ShareInfo {
+        ShareInfo {
+            id: "a1".into(),
+            name: "report.pdf".into(),
+            path: PathBuf::from("/home/example/report.pdf"),
+            len: 2_400_000,
+            zipped_files: None,
+            sha256: "ab".repeat(32),
+            link: "https://word-word.example.com/a1#key".into(),
+            created_at: 0,
+            expires_at: u64::MAX / 2,
+            max_downloads: 3,
+            completed: 0,
+            allow: Vec::new(),
+            passphrase: true,
+            active_downloads: 0,
+            sealed: true,
+            curl: None,
+            curl_windows: None,
+        }
+    }
+
+    /// The recipient's connection dropped, or the sender said the codes were not the same: the transfer waits
+    /// again, and the next one to connect brings a new code, which is a new question.
+    #[test]
+    fn a_new_code_is_a_new_question() {
+        let mut d = Data::default();
+        let first = d.apply(Event::TransferUpdated {
+            transfer: transfer(TransferState::ConfirmCode, "111111"),
+        });
+        assert!(first.contains(&Effect::Show(PAGE_TRANSFERS)));
+        // The same question again is not asked twice.
+        assert!(
+            d.apply(Event::TransferUpdated {
+                transfer: transfer(TransferState::ConfirmCode, "111111"),
+            })
+            .is_empty()
+        );
+        d.apply(Event::TransferUpdated {
+            transfer: transfer(TransferState::Waiting, "111111"),
+        });
+        assert_eq!(
+            d.apply(Event::TransferUpdated {
+                transfer: transfer(TransferState::ConfirmCode, "222222"),
+            }),
+            [Effect::Show(PAGE_TRANSFERS)]
+        );
+
+        // An invite stays open after a code is declined; the next to join brings a new code.
+        let pairing = |code: &str| PairingInfo {
+            id: "p1".into(),
+            role: PairingRole::Invite,
+            state: PairingState::ConfirmCode,
+            code: Some(code.into()),
+            invite: Some("qf1p-example".into()),
+            peer: Some("Laptop".into()),
+            message: None,
+            created_at: 0,
+        };
+        d.apply(Event::PairingUpdated {
+            pairing: pairing("111111"),
+        });
+        assert_eq!(
+            d.apply(Event::PairingUpdated {
+                pairing: pairing("222222"),
+            }),
+            [Effect::Show(PAGE_CONTACTS)]
+        );
+    }
+
+    #[test]
+    fn a_link_shows_how_far_its_download_has_come() {
+        let mut d = Data::default();
+        d.apply(Event::ShareStarted { share: share() });
+        d.apply(Event::DownloadStarted {
+            id: "a1".into(),
+            from: "203.0.113.7".into(),
+            resumed_at_percent: None,
+        });
+        d.apply(Event::Progress {
+            id: "a1".into(),
+            sent: 1_200_000,
+            len: 2_400_000,
+            bytes_per_sec: 300_000,
+        });
+        let row = d.link_rows().remove(0);
+        assert!((row.fraction - 0.5).abs() < 1e-6);
+        assert_eq!(row.progress, "50% · 1.2 MB of 2.4 MB · 300.0 KB/s");
+        // Done, the bar goes.
+        d.apply(Event::DownloadCompleted {
+            id: "a1".into(),
+            completed: 1,
+            max_downloads: 3,
+        });
+        assert_eq!(d.link_rows()[0].progress, "");
+        // Someone guesses the passphrase: the owner is told.
+        assert_eq!(
+            d.apply(Event::WrongPassphrase {
+                id: "a1".into(),
+                count: 2,
+                max: 5,
+            }),
+            [Effect::Notice(
+                "Someone typed a wrong passphrase for report.pdf (2 of 5).".into()
+            )]
+        );
+    }
+
     #[test]
     fn a_refresh_changes_the_rows_in_place() {
         let first = refresh(&ModelRc::default(), vec![1, 2, 3]).expect("a model the first time");
@@ -958,5 +1110,147 @@ mod tests {
         assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5]);
         assert!(refresh(&first, vec![4, 5, 6, 7]).is_none());
         assert_eq!(model.iter().collect::<Vec<_>>(), [4, 5, 6, 7]);
+    }
+}
+
+/// The window itself, drawn by Slint's testing backend: what a keyboard reaches and a screen reader reads.
+#[cfg(test)]
+mod window_tests {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+    use slint::platform::{Key, WindowEvent};
+
+    use super::*;
+
+    fn window() -> AppWindow {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        ui
+    }
+
+    fn press(ui: &AppWindow, key: impl Into<SharedString>) {
+        let text = key.into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn shown(ui: &AppWindow, text: &str) -> usize {
+        ElementHandle::find_by_accessible_label(ui, text).count()
+    }
+
+    #[test]
+    fn the_sidebar_is_reached_by_keyboard_and_read_by_a_screen_reader() {
+        let ui = window();
+        ui.set_transfers_asking(2);
+        // The query meets each element once for every element the window's root is made of: one tab per place.
+        let mut tabs = ElementQuery::from_root(&ui)
+            .match_descendants()
+            .match_type_name("NavItem")
+            .match_accessible_role(AccessibleRole::Tab)
+            .find_all();
+        let mut places = HashSet::new();
+        tabs.retain(|t| {
+            let at = t.absolute_position();
+            places.insert((at.x.to_bits(), at.y.to_bits()))
+        });
+        let names: Vec<String> = tabs
+            .iter()
+            .map(|t| t.accessible_label().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Send",
+                "Receive",
+                "Transfers, 2 waiting for your answer",
+                "Contacts",
+                "Links",
+                "Settings"
+            ]
+        );
+        assert_eq!(tabs[0].accessible_item_selected(), Some(true));
+        // A screen reader's action opens the page.
+        tabs[4].invoke_accessible_default_action();
+        assert_eq!(ui.get_page(), 4);
+        assert_eq!(tabs[4].accessible_item_selected(), Some(true));
+        assert_eq!(tabs[0].accessible_item_selected(), Some(false));
+
+        // Tab goes down the sidebar first; Return or Space opens the page.
+        ui.set_page(PAGE_SEND);
+        press(&ui, Key::Tab);
+        press(&ui, Key::Tab);
+        press(&ui, Key::Return);
+        assert_eq!(ui.get_page(), 1, "Return on Receive");
+        press(&ui, Key::Tab);
+        press(&ui, Key::Space);
+        assert_eq!(ui.get_page(), PAGE_TRANSFERS, "Space on Transfers");
+    }
+
+    #[test]
+    fn a_link_card_shows_its_download() {
+        let ui = window();
+        ui.set_page(PAGE_LINKS);
+        let row = LinkRow {
+            id: "a1".into(),
+            name: "report.pdf".into(),
+            link: "https://word-word.example.com/a1#key".into(),
+            sealed: true,
+            fraction: 0.5,
+            progress: "50% · 1.2 MB of 2.4 MB · 300.0 KB/s".into(),
+            ..Default::default()
+        };
+        ui.set_links(ModelRc::new(VecModel::from(vec![row.clone()])));
+        assert_eq!(shown(&ui, "50% · 1.2 MB of 2.4 MB · 300.0 KB/s"), 1);
+        let bars = ElementQuery::from_root(&ui)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::ProgressIndicator)
+            .find_all();
+        assert!(!bars.is_empty());
+        // No download, no bar.
+        let idle = LinkRow {
+            fraction: 0.0,
+            progress: "".into(),
+            ..row
+        };
+        ui.set_links(ModelRc::new(VecModel::from(vec![idle])));
+        let bars = ElementQuery::from_root(&ui)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::ProgressIndicator)
+            .find_all();
+        assert!(bars.is_empty());
+    }
+
+    /// The service gives the transfer key when a contact cannot be reached, a connection dropped or a code was
+    /// refused, and says so in the message: the card shows both.
+    #[test]
+    fn a_card_with_the_transfer_key_still_says_why() {
+        let ui = window();
+        ui.set_page(PAGE_TRANSFERS);
+        let why = "The connection dropped. Give the recipient the transfer key again to resume.";
+        let row = TransferRow {
+            id: "d1".into(),
+            title: "holiday.zip".into(),
+            sending: true,
+            state: "waiting".into(),
+            transfer_key: "qf1-example".into(),
+            show_transfer_key: true,
+            message: why.into(),
+            ..Default::default()
+        };
+        ui.set_transfers(ModelRc::new(VecModel::from(vec![row.clone()])));
+        assert_eq!(shown(&ui, "qf1-example"), 1);
+        assert_eq!(shown(&ui, why), 1);
+
+        // Pushed to a contact, the waiting line is the message, said once.
+        let to_contact = TransferRow {
+            show_transfer_key: false,
+            message: "Offering it to Laptop…".into(),
+            ..row
+        };
+        ui.set_transfers(ModelRc::new(VecModel::from(vec![to_contact])));
+        assert_eq!(shown(&ui, "Offering it to Laptop…"), 1);
+        assert_eq!(shown(&ui, "qf1-example"), 0);
     }
 }

@@ -61,6 +61,9 @@ export struct LinkRow {
     // The file's SHA-256, for the recipient to check what arrived.
     sha256: string,
     detail: string,
+    // How far the download has come, while one runs; empty when none does.
+    fraction: float,
+    progress: string,
 }
 
 global Look {
@@ -160,6 +163,8 @@ component Waiting inherits HorizontalLayout {
     }
 }
 
+// A page in the sidebar, as a tab: Tab reaches it, Return or Space opens it, and a screen reader reads its
+// name, the count waiting for an answer and whether it is the page shown.
 component NavItem inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
@@ -168,6 +173,24 @@ component NavItem inherits Rectangle {
     height: 34px;
     border-radius: 6px;
     background: root.selected ? Palette.accent-background : (touch.has-hover ? Palette.control-background : transparent);
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: root.selected ? Palette.accent-foreground : Palette.accent-background;
+    accessible-role: tab;
+    accessible-label: root.badge > 0 ? root.text + ", " + root.badge + " waiting for your answer" : root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
     touch := TouchArea {
         clicked => {
             root.clicked();
@@ -180,6 +203,7 @@ component NavItem inherits Rectangle {
             text: root.text;
             vertical-alignment: center;
             color: root.selected ? Palette.accent-foreground : Palette.foreground;
+            accessible-role: none;
         }
         if root.badge > 0: Rectangle {
             width: 22px;
@@ -193,6 +217,7 @@ component NavItem inherits Rectangle {
                     color: white;
                     font-size: 11px;
                     font-weight: 700;
+                    accessible-role: none;
                 }
             }
         }
@@ -383,7 +408,9 @@ component TransferCard inherits Card {
         text: root.t.message != "" ? root.t.message : (root.t.state == "failed" ? "It did not finish." : "Cancelled.");
     }
 
-    if !root.t.finished && root.t.state != "waiting" && root.t.message != "": Secondary {
+    // What the service says about it, as on a Mac: also beside the transfer key (a contact who could not be
+    // reached, a connection that dropped, a code refused). Waiting for a contact, the waiting line says it.
+    if !root.t.finished && root.t.message != "" && (root.t.state != "waiting" || (root.t.sending && root.t.show-transfer-key)): Secondary {
         text: root.t.message;
     }
 }
@@ -1024,6 +1051,15 @@ export component AppWindow inherits Window {
                         text: l.curl != "" ? l.curl : l.link;
                         font-family: "monospace";
                         overflow: elide;
+                    }
+                    if l.progress != "": VerticalLayout {
+                        spacing: 6px;
+                        ProgressIndicator {
+                            progress: l.fraction;
+                        }
+                        Secondary {
+                            text: l.progress;
+                        }
                     }
                     Secondary {
                         text: "SHA-256 " + l.sha256;

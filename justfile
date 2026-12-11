@@ -87,6 +87,11 @@ gnome-build:
         cargo clippy --locked -p quicfiles-gnome --all-targets -- -D warnings; \
         cargo test --locked -p quicfiles-gnome'
 
+# Check in Docker when the GNOME app lives and ends: started by a notification, behind a link, as a Flatpak
+gnome-lifecycle: gnome-build
+    docker run --rm -v "$PWD":/src:ro -v quicfiles-gnome-target:/target:ro -e CARGO_TARGET_DIR=/target -w /src \
+        quicfiles-gnome crates/quicfiles-gnome/lifecycle.sh
+
 # Draw the GNOME app's pages to PNGs in DIR, light and dark, wide and narrow, against real services with sample data
 gnome-shots dir="/tmp/quicfiles-gnome-shots": gnome-build
     mkdir -p {{dir}}
