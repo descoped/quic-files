@@ -365,8 +365,10 @@ the command line replace it with their own when they start and nothing is shared
 
 Each release:
 
-1. Raise `version` in `Cargo.toml` and write `macos-app/release-notes/<version>.md` (the update offer and the
-   GitHub release show it). Merge both to `main`.
+1. Raise `version` in `Cargo.toml` and write the release notes, one text per app:
+   `release-notes/<version>/macos.md`, `windows.md` and `linux.md` (each app's update shows its own, and the
+   GitHub release shows the three under Mac, Windows and Linux; see `release-notes/README.md`). Merge both to
+   `main`.
 2. Optionally, a dry run: Actions > Release > Run workflow builds and signs everything without publishing
    (tick "notarise" to send it to Apple too); what it built is kept as the run's artifacts.
 3. On `main`, run `just release-tag`: the last version check, then it tags `v<version>` and pushes the tag.

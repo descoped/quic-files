@@ -204,8 +204,8 @@ jobs:
           cp target/release/quicfiles-app.exe target/release/quicfilesd.exe target/release/quicfiles.exe \
             LICENSE NOTICE dist/app/
           notes=()
-          if [ -s "macos-app/release-notes/$version.md" ]; then
-            notes=(--releaseNotes "macos-app/release-notes/$version.md")
+          if [ -s "release-notes/$version/windows.md" ]; then
+            notes=(--releaseNotes "release-notes/$version/windows.md")
           fi
           vpk pack --packId QuicFiles --packVersion "$version" --packTitle QuicFiles --packAuthors Descoped \
             --packDir dist/app --mainExe quicfiles-app.exe --runtime win-x64 \
@@ -384,7 +384,9 @@ jobs:
         run: |
           set -euo pipefail
           version=${TAG#v}
-          [ -s "macos-app/release-notes/$version.md" ] || { echo "::error::no release notes for $version"; exit 1; }
+          for app in macos windows linux; do
+            grep -q '[^[:space:]]' "release-notes/$version/$app.md" 2>/dev/null || { echo "::error::no release notes for $version in release-notes/$version/$app.md"; exit 1; }
+          done
           rm -f assets/notary-*.log
           [ -f "assets/QuicFiles-$version.dmg" ] || { echo "::error::no notarised disk image for $version"; exit 1; }
           [ -f assets/appcast.xml ] || { echo "::error::no update feed"; exit 1; }
@@ -416,8 +418,14 @@ jobs:
         run: |
           set -euo pipefail
           version=${TAG#v}
+          # Each app's own notes under its own heading (release-notes/README.md).
           {
-            cat "macos-app/release-notes/$version.md"
+            printf '## Mac\n\n'
+            cat "release-notes/$version/macos.md"
+            printf '\n## Windows\n\n'
+            cat "release-notes/$version/windows.md"
+            printf '\n## Linux\n\n'
+            cat "release-notes/$version/linux.md"
             cat <<'TEXT'
 
 
