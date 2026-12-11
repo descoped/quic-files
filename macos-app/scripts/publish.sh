@@ -24,11 +24,11 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 dmg_name=QuicFiles-$version.dmg
 dmg=$out/$dmg_name
 feed=$out/appcast.xml
-notes=$app_dir/release-notes/$version.md
+notes=$app_dir/../release-notes/$version/macos.md
 
 [ -f "$dmg" ] || fail "no notarised disk image at $dmg; make it with just app-release."
 [ -f "$feed" ] || fail "no update feed at $feed; just app-release writes it."
-[ -s "$notes" ] || fail "no release notes in macos-app/release-notes/$version.md."
+[ -s "$notes" ] || fail "no release notes in release-notes/$version/macos.md."
 grep -q "<sparkle:version>$version</sparkle:version>" "$feed" || fail "the feed does not offer $version."
 grep -q "url=\"https://github.com/$repo/releases/download/v$version/$dmg_name\"" "$feed" ||
   fail "the feed's entry for $version does not point at this release's disk image."

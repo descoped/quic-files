@@ -17,7 +17,8 @@
 #   - it is not greater than the latest published release on GitHub (the first release has none);
 #   - the tag v<version> exists already;
 #   - the working tree has changes, or HEAD is not on origin/main;
-#   - there are no release notes in macos-app/release-notes/<version>.md;
+#   - the release notes are not all there: release-notes/<version>/macos.md, windows.md and linux.md (one
+#     text per app; release-notes/README.md);
 #   - the app has no update key, or it is not the one in the keychain.
 # After the build it checks that the app's version and build number are that version.
 #
@@ -158,8 +159,12 @@ fi
 git fetch -q origin main 2>/dev/null || true
 git merge-base --is-ancestor HEAD origin/main 2>/dev/null ||
   refuse "HEAD is not on origin/main; a release is built from main."
-notes=$app_dir/release-notes/$version.md
-[ -s "$notes" ] || refuse "there are no release notes in macos-app/release-notes/$version.md; the update offer shows them."
+# One text per app (release-notes/README.md): the Mac app's update offer shows macos.md.
+for app in macos windows linux; do
+  [ -s "$app_dir/../release-notes/$version/$app.md" ] ||
+    refuse "there are no release notes in release-notes/$version/$app.md; each app's update shows its own."
+done
+notes=$app_dir/../release-notes/$version/macos.md
 
 # The update key: the app's public half (Developer.xcconfig, or a Local.xcconfig over it) and the private
 # half in the keychain must match, or installed copies could never take this release.
