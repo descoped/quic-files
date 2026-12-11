@@ -17,7 +17,8 @@ go straight from your computer to theirs, with nobody in between.
 4. You both see a six-digit code. Read it to each other. If it is the same, choose **Codes Match, Send**. If not,
    choose **Not the Same**, and nothing is sent.
 
-If the transfer stops halfway, receive again: it carries on where it stopped.
+If the transfer stops halfway, receive again: it carries on where it stopped. A file changed after you chose it is
+not sent: the transfer ends and says which file, and you send it again.
 
 ## Contacts: pair once, then send without a key
 
@@ -26,6 +27,9 @@ compare a code, once. After that:
 
 - You send to them without a transfer key or a code. They see what you offer, and take it or not.
 - Only your contacts can offer you files. Anyone else is turned away.
+
+If the code is not the same, choose **Not the Same**: someone else has the invite. Nobody is added, and the invite
+waits on for the right person.
 
 ## Why it is safe
 

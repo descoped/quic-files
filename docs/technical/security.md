@@ -19,16 +19,22 @@ Only what you chose, and only with its secret.
   - a contact may offer you files.
 
   Anyone else is closed on at once. A peer then asks for a file by its number in the list you offered, never by a
-  path. A stranger gets ten seconds and 64 KB to show a secret.
+  path. A stranger gets ten seconds and 64 KB to show a secret, and no more than 32 connections are taken in at
+  once (someone on this network can still fill them, each for 30 seconds at most).
 - **The control API** listens on `127.0.0.1` only and needs the access key in a file only you can read.
 - **What goes out is pinned.** Each file is pinned when it is chosen: which file on disk it is, and its length. A
   transfer key may wait for hours and a link may live for weeks, so if something else is put at the path meanwhile
   (a link to a private file, by another program, another user or a synced folder), it is refused, not sent.
-  Symbolic links inside a shared folder are never followed.
+  Links inside a shared folder are never followed, nor a folder inside it swapped for a link (on Windows, a
+  directory junction) while it is read: every file is reached only through the folders inside the shared one.
 
 ## What QuicFiles cannot protect against
 
 - A program running as you on your own computer can do whatever you can, here as anywhere.
+- Another user of your computer who can write in a folder you share, and can reach a file of yours, could
+  put a hard link to that file in the folder before you share it. A hard link is the file itself, so it is
+  shared as a file of that folder. Whether the system lets them make it depends on the system and its
+  settings (macOS lets them). Share folders that only you can write in.
 - Whoever has the whole link (and its passphrase) can download it.
 - Cloudflare sees who downloads a link's file, and when, though it cannot see inside it.
 

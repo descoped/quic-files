@@ -200,8 +200,10 @@ async fn fetch(
             offset = 0;
         }
         wire::write(tx, &Request::Get { index, offset }).await?;
-        let Response::Data { len } = wire::read(rx).await? else {
-            bail!("the sender did not send {}", entry.path);
+        let len = match wire::read(rx).await? {
+            Response::Data { len } => len,
+            Response::Refused { reason } => bail!("the sender refused: {reason}"),
+            _ => bail!("the sender did not send {}", entry.path),
         };
         if len != entry.size - offset {
             bail!("the sender sent a different length for {}", entry.path);
@@ -458,7 +460,7 @@ mod tests {
     async fn a_sender_that_breaks_its_word_is_refused() {
         for (sends, says) in [
             (Sends::LongerThanSaid, "a different length"),
-            (Sends::Nothing, "did not send"),
+            (Sends::Nothing, "the sender refused: no"),
         ] {
             let dest = tempfile::tempdir().unwrap();
             let (got, _) = fetch_from(sends, &content(), dest.path()).await;

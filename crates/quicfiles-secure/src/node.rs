@@ -13,15 +13,19 @@ use std::{
     collections::HashSet,
     net::SocketAddr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use iroh::{
     Endpoint, EndpointId, SecretKey,
     endpoint::{Connection, RecvStream, SendStream},
 };
 use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        Semaphore,
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    },
     task::JoinHandle,
 };
 
@@ -31,6 +35,16 @@ use crate::{
     net,
     wire::{self, Pair, Push, Request, Response},
 };
+
+/// Connections being taken in at once, from the handshake until each is handed to what it is for: someone
+/// who opens many and then says nothing holds no more than these, and the rest wait their turn.
+const CONNECTIONS: usize = 32;
+
+/// The longest a connection may take to finish its handshake.
+const HANDSHAKE: Duration = Duration::from_secs(10);
+
+/// The longest a contact may take to send what it offers, once connected.
+const PUSH_WITHIN: Duration = Duration::from_secs(30);
 
 /// Where a node listens. The defaults reach this network only: any free port, nothing opened in the router.
 /// For machines elsewhere, forward a UDP port in the router to this machine by hand, and give that port and
@@ -233,7 +247,14 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn accept_loop(ep: Endpoint, shared: Arc<Shared>, scope: net::Scope) {
-    while let Some(incoming) = ep.accept().await {
+    let places = Arc::new(Semaphore::new(CONNECTIONS));
+    loop {
+        let Ok(place) = places.clone().acquire_owned().await else {
+            return;
+        };
+        let Some(incoming) = ep.accept().await else {
+            return;
+        };
         // From outside the allowed network: dropped unanswered, so the port does not even say it is there.
         let admitted = match incoming.remote_addr() {
             iroh::endpoint::IncomingAddr::Ip(addr) => scope.admits(addr.ip()),
@@ -245,7 +266,8 @@ async fn accept_loop(ep: Endpoint, shared: Arc<Shared>, scope: net::Scope) {
         }
         let shared = shared.clone();
         tokio::spawn(async move {
-            let Ok(conn) = incoming.await else {
+            let _place = place;
+            let Ok(Ok(conn)) = tokio::time::timeout(HANDSHAKE, incoming).await else {
                 return;
             };
             let _ = route(conn, &shared).await;
@@ -267,8 +289,16 @@ async fn route(conn: Connection, shared: &Shared) -> Result<()> {
             conn.close(1u32.into(), b"not a contact");
             return Ok(());
         }
-        let (tx, mut rx) = conn.accept_bi().await?;
-        let push: Push = wire::read(&mut rx).await?;
+        let (tx, mut rx) = first_stream(&conn).await?;
+        let push: Push = tokio::time::timeout(PUSH_WITHIN, wire::read(&mut rx))
+            .await
+            .context("the contact sent no offer")??;
+        // Checked before its owner is shown it: a contact is trusted with files, not with what is
+        // shown or where they go.
+        if let Err(e) = push.manifest.check() {
+            conn.close(2u32.into(), b"the offer cannot be right");
+            return Err(e);
+        }
         let _ = shared.pushes.send(IncomingPush {
             from: peer,
             name: push.name,
@@ -331,7 +361,7 @@ async fn route(conn: Connection, shared: &Shared) -> Result<()> {
 /// The stream someone not known yet opens: soon, or the connection is dropped.
 async fn first_stream(conn: &Connection) -> Result<(SendStream, RecvStream)> {
     Ok(
-        tokio::time::timeout(std::time::Duration::from_secs(10), conn.accept_bi())
+        tokio::time::timeout(Duration::from_secs(10), conn.accept_bi())
             .await
             .map_err(|_| anyhow::anyhow!("the other side opened no stream"))??,
     )
@@ -341,6 +371,94 @@ async fn first_stream(conn: &Connection) -> Result<(SendStream, RecvStream)> {
 /// before that would throw away a refusal's reason.
 pub(crate) async fn deliver(tx: &mut SendStream) {
     if tx.finish().is_ok() {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), tx.stopped()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), tx.stopped()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::FileEntry;
+
+    async fn loopback() -> (Arc<Node>, UnboundedReceiver<IncomingPush>) {
+        let listen = Listen {
+            loopback: true,
+            ..Listen::default()
+        };
+        Node::bind(SecretKey::generate(), &listen).await.unwrap()
+    }
+
+    fn addr(node: &Node) -> iroh::EndpointAddr {
+        node.addrs()
+            .iter()
+            .fold(iroh::EndpointAddr::new(node.id()), |a, ip| {
+                a.with_ip_addr(*ip)
+            })
+    }
+
+    /// An offer from a contact that cannot be true, with sizes that add up past what any disk holds, is
+    /// closed on: its owner is never shown it.
+    #[tokio::test]
+    async fn an_impossible_offer_from_a_contact_never_reaches_the_owner() {
+        let (kari, mut inbox) = loopback().await;
+        let (alex, _) = loopback().await;
+        kari.set_contacts([alex.id()]);
+        let conn = alex
+            .endpoint()
+            .connect(addr(&kari), ALPN_PUSH)
+            .await
+            .unwrap();
+        let (mut tx, _rx) = conn.open_bi().await.unwrap();
+        let file = |path: &str, size| FileEntry {
+            path: path.into(),
+            size,
+            hash: "0".repeat(64),
+        };
+        let push = Push {
+            name: "Alex's Mac".into(),
+            addrs: alex.addrs(),
+            manifest: Manifest {
+                name: "Trip".into(),
+                folder: true,
+                files: vec![file("a.bin", u64::MAX), file("b.bin", 1 << 30)],
+            },
+        };
+        wire::write(&mut tx, &push).await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+        assert!(closed.is_ok(), "the connection was kept open");
+        assert!(inbox.try_recv().is_err(), "the owner was shown it");
+    }
+
+    /// Someone on the network who opens connection after connection and then says nothing takes only so
+    /// many of the node's places; once they go, others get in again.
+    #[tokio::test]
+    async fn connections_that_say_nothing_take_only_so_many_places() {
+        let (node, _) = loopback().await;
+        let (stranger, _) = loopback().await;
+        let mut silent = Vec::new();
+        for _ in 0..CONNECTIONS {
+            silent.push(
+                stranger
+                    .endpoint()
+                    .connect(addr(&node), ALPN)
+                    .await
+                    .unwrap(),
+            );
+        }
+        let one_more = tokio::time::timeout(
+            Duration::from_secs(1),
+            stranger.endpoint().connect(addr(&node), ALPN),
+        )
+        .await;
+        assert!(one_more.is_err(), "let in past the limit");
+        for conn in silent {
+            conn.close(0u32.into(), b"gone");
+        }
+        let again = tokio::time::timeout(
+            Duration::from_secs(5),
+            stranger.endpoint().connect(addr(&node), ALPN),
+        )
+        .await;
+        assert!(matches!(again, Ok(Ok(_))), "nobody got in after they went");
     }
 }

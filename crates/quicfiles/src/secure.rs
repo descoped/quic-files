@@ -23,11 +23,7 @@ pub async fn send(
     port: Option<u16>,
     public: Option<IpAddr>,
 ) -> Result<()> {
-    let public = match (public, port) {
-        (Some(ip), Some(port)) => Some(SocketAddr::new(ip, port)),
-        (Some(_), None) => bail!("--public needs --port: the port forwarded to this machine"),
-        _ => None,
-    };
+    let public = public_addr(public, port)?;
     say("Reading and checksumming what you share…");
     let (node, _) = Node::ephemeral(&Listen {
         port,
@@ -92,6 +88,21 @@ pub async fn send(
     say("");
     say("Sent. The recipient has every file, and each one matched its checksum.");
     Ok(())
+}
+
+/// The address the owner forwarded by hand (`--public` with `--port`), which opens the node to the internet:
+/// only an address the internet can reach belongs there, as in the app's settings. A private one typed by
+/// mistake would admit the internet for nothing.
+fn public_addr(public: Option<IpAddr>, port: Option<u16>) -> Result<Option<SocketAddr>> {
+    Ok(match (public, port) {
+        (Some(_), Some(port)) if port < 1024 => bail!("the port must be 1024 or above"),
+        (Some(ip), Some(_)) if !quicfiles_core::util::is_public(ip) => {
+            bail!("{ip} is not a public address; leave out --public unless you forwarded the port")
+        }
+        (Some(ip), Some(port)) => Some(SocketAddr::new(ip, port)),
+        (Some(_), None) => bail!("--public needs --port: the port forwarded to this machine"),
+        _ => None,
+    })
 }
 
 async fn show_sending(mut rx: UnboundedReceiver<SendEvent>, sizes: Vec<u64>, total: u64) {
@@ -225,4 +236,40 @@ async fn ask(question: &str) -> bool {
     .ok()
     .and_then(Result::ok)
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only an address the internet can reach opens the node to it, as in the app's settings: a private one
+    /// typed by mistake would let the internet in for nothing, and port 0 is no port to forward.
+    #[test]
+    fn only_a_public_address_and_a_real_port_open_the_node_to_the_internet() {
+        for ip in [
+            "192.168.1.20",
+            "10.0.0.1",
+            "127.0.0.1",
+            "100.70.1.1",
+            "::ffff:192.168.1.20",
+            "fd00::5",
+        ] {
+            let err = public_addr(Some(ip.parse().unwrap()), Some(47123)).unwrap_err();
+            assert!(
+                err.to_string().contains("not a public address"),
+                "{ip}: {err}"
+            );
+        }
+        assert!(public_addr(Some("203.0.113.10".parse().unwrap()), Some(0)).is_err());
+        assert!(public_addr(Some("203.0.113.10".parse().unwrap()), Some(80)).is_err());
+        for ip in ["203.0.113.10", "2001:db8::1"] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert_eq!(
+                public_addr(Some(ip), Some(47123)).unwrap(),
+                Some(SocketAddr::new(ip, 47123))
+            );
+        }
+        assert_eq!(public_addr(None, Some(47123)).unwrap(), None);
+        assert!(public_addr(Some("203.0.113.10".parse().unwrap()), None).is_err());
+    }
 }

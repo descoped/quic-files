@@ -58,12 +58,23 @@ impl<T: Clone> Asking<T> {
         let _ = self.events.send((self.event)(info));
     }
 
+    /// Changes it and tells the app, as [`Asking::update`], for news that may arrive late: `change` is told
+    /// whether a question waits for the owner's answer meanwhile, which the news must then leave on screen.
+    fn update_late(&self, change: impl FnOnce(&mut T, bool)) {
+        let answer = self.answer.lock().expect("answer lock");
+        self.update(|info| change(info, answer.is_some()));
+    }
+
     /// Puts a question to the owner (`change` says which) and waits for the answer. No answer, or a cancel,
     /// is no.
     async fn ask(&self, change: impl FnOnce(&mut T)) -> bool {
         let (tx, rx) = oneshot::channel();
-        *self.answer.lock().expect("answer lock") = Some(tx);
-        self.update(change);
+        {
+            // Under the answer's lock, so that `update_late` sees the question and what it shows together.
+            let mut answer = self.answer.lock().expect("answer lock");
+            *answer = Some(tx);
+            self.update(change);
+        }
         tokio::select! {
             answer = rx => answer.unwrap_or(false),
             () = self.cancel.cancelled() => false,
@@ -790,8 +801,25 @@ impl Direct {
                     .await
                 }
             };
+            // Someone turned away, or gone before the welcome: the invite waits on, and shows again.
+            let back = p.clone();
+            let turned_away = move |why: String| {
+                // A cancel also answers no; it ends the pairing, and is not news of someone turned away.
+                if back.cancel.is_cancelled() {
+                    return;
+                }
+                back.update(|i| {
+                    i.state = PairingState::Waiting;
+                    i.code = None;
+                    i.peer = None;
+                    i.message = Some(format!(
+                        "{}. The invite still waits for the other side.",
+                        capital(&why)
+                    ));
+                });
+            };
             let result = tokio::select! {
-                r = inviting.run(confirm) => r.map(Some),
+                r = inviting.run(confirm, turned_away) => r.map(Some),
                 () = p.cancel.cancelled() => Ok(None),
             };
             this.end_pairing(&node, &p, result);
@@ -933,12 +961,16 @@ async fn follow_sending(
             SendEvent::Pushed => t.update(|i| {
                 i.message = Some(format!("{them_first} has the list of files and decides whether to take it."));
             }),
-            SendEvent::Unreachable { reason } => t.update(|i| {
+            // The apps show the transfer key while it waits; a push that dropped midway waits for it too.
+            SendEvent::Unreachable { reason } => t.update_late(|i, asking| {
                 i.show_transfer_key = true;
-                i.message = Some(format!(
-                    "Could not reach {them} directly ({reason}). Give them the transfer key instead: as a contact, \
-                     they need no code."
-                ));
+                if !asking {
+                    i.state = TransferState::Waiting;
+                    i.message = Some(format!(
+                        "Could not reach {them} directly ({reason}). Give them the transfer key instead: as a \
+                         contact, they need no code."
+                    ));
+                }
             }),
             SendEvent::Offered { peer, code_checked } => t.update(|i| {
                 i.state = TransferState::Transferring;
@@ -953,17 +985,22 @@ async fn follow_sending(
                 });
             }),
             SendEvent::Progress { index, offset } => meter.set(&t, index, offset),
-            SendEvent::Interrupted { reason } => t.update(|i| {
-                i.state = TransferState::Waiting;
-                i.message = Some(format!(
-                    "The connection dropped ({reason}). {} can try again to resume.",
-                    capital(&them)
-                ));
+            // Both about someone who came earlier: the next one's code may be on screen already.
+            SendEvent::Interrupted { reason } => t.update_late(|i, asking| {
+                if !asking {
+                    i.state = TransferState::Waiting;
+                    i.message = Some(format!(
+                        "The connection dropped ({reason}). {} can try again to resume.",
+                        capital(&them)
+                    ));
+                }
             }),
-            SendEvent::Refused { reason } => t.update(|i| {
-                i.state = TransferState::Waiting;
-                i.code = None;
-                i.message = Some(format!("Refused: {reason}. Still waiting for {them}."));
+            SendEvent::Refused { reason } => t.update_late(|i, asking| {
+                if !asking {
+                    i.state = TransferState::Waiting;
+                    i.code = None;
+                    i.message = Some(format!("Refused: {reason}. Still waiting for {them}."));
+                }
             }),
             SendEvent::Confirm { .. } => {}
         }
@@ -1094,6 +1131,186 @@ fn sentence(text: &str) -> String {
 mod tests {
     use super::*;
     use quicfiles_core::api::{PairingRole, PairingState};
+
+    fn new_direct(home: &std::path::Path) -> Arc<Direct> {
+        let (events, _) = broadcast::channel(64);
+        Direct::new(
+            home.to_owned(),
+            false,
+            events,
+            CancellationToken::new(),
+            TaskTracker::new(),
+        )
+        .unwrap()
+    }
+
+    /// A transfer being sent, as `send` makes it.
+    fn sending(contact: Option<&str>) -> Arc<Transfer> {
+        let (events, _) = broadcast::channel(64);
+        Arc::new(Asking {
+            info: Mutex::new(TransferInfo {
+                id: "d1".into(),
+                direction: Direction::Send,
+                name: "Trip".into(),
+                path: PathBuf::from("/tmp/Trip"),
+                transfer_key: Some("qf1-key".into()),
+                reachable_from_internet: false,
+                state: TransferState::Waiting,
+                code: None,
+                files: Vec::new(),
+                total: 10,
+                done: 0,
+                message: None,
+                saved: None,
+                created_at: 0,
+                contact: contact.map(Into::into),
+                show_transfer_key: contact.is_none(),
+            }),
+            answer: Mutex::default(),
+            cancel: CancellationToken::new(),
+            events,
+            event: |transfer| Event::TransferUpdated { transfer },
+        })
+    }
+
+    /// Waits, a few seconds at most, until `found` finds something.
+    async fn until<T>(mut found: impl FnMut() -> Option<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(it) = found() {
+                    return it;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("it never came to pass")
+    }
+
+    async fn loopback_node() -> Arc<Node> {
+        let listen = Listen {
+            loopback: true,
+            ..Listen::default()
+        };
+        Node::bind(quicfiles_secure::SecretKey::generate(), &listen)
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// A push to a contact that drops once the files are moving falls back to the transfer key: the app has
+    /// to show it, which every app does only while the transfer waits, not while it shows progress.
+    #[tokio::test]
+    async fn a_push_that_drops_midway_shows_the_transfer_key() {
+        let t = sending(Some("Kari"));
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(SendEvent::Pushed).unwrap();
+        tx.send(SendEvent::Offered {
+            peer: quicfiles_secure::SecretKey::generate().public(),
+            code_checked: false,
+        })
+        .unwrap();
+        tx.send(SendEvent::Progress {
+            index: 0,
+            offset: 4,
+        })
+        .unwrap();
+        tx.send(SendEvent::Unreachable {
+            reason: "the connection was lost".into(),
+        })
+        .unwrap();
+        drop(tx);
+        follow_sending(rx, t.clone(), HashMap::new()).await;
+        let info = t.info();
+        assert_eq!(info.state, TransferState::Waiting);
+        assert!(info.show_transfer_key);
+        assert!(
+            info.message.unwrap().contains("transfer key"),
+            "the owner is told to give the transfer key"
+        );
+    }
+
+    /// Someone turned away (a stranger with the transfer key whose code did not match) and the next one who
+    /// comes: the event about the first must not wipe out the question about the second, or the owner never
+    /// sees the code to confirm and the transfer waits for an answer nobody can give.
+    #[tokio::test]
+    async fn the_end_of_one_visit_does_not_hide_the_next_code() {
+        let t = sending(None);
+        let (tx, rx) = mpsc::unbounded_channel();
+        // The first visitor was refused; the sender went straight on to the next, before the event was read.
+        tx.send(SendEvent::Refused {
+            reason: "you did not confirm the code, so nothing was sent".into(),
+        })
+        .unwrap();
+        let asking = {
+            let t = t.clone();
+            tokio::spawn(async move {
+                t.ask(|i| {
+                    i.state = TransferState::ConfirmCode;
+                    i.code = Some("123 456".into());
+                    i.message = None;
+                })
+                .await
+            })
+        };
+        until(|| (t.info().state == TransferState::ConfirmCode).then_some(())).await;
+        drop(tx);
+        follow_sending(rx, t.clone(), HashMap::new()).await;
+        let info = t.info();
+        assert_eq!(info.state, TransferState::ConfirmCode);
+        assert_eq!(info.code.as_deref(), Some("123 456"));
+        t.answer(true).unwrap();
+        assert!(asking.await.unwrap());
+    }
+
+    /// The inviter who declines a code goes back to waiting with the invite, so the right person can still
+    /// join with it, rather than stay on a question that can no longer be answered.
+    #[tokio::test]
+    async fn a_declined_code_leaves_the_invite_waiting_for_the_right_person() {
+        let home = tempfile::tempdir().unwrap();
+        let direct = new_direct(home.path());
+        *direct.node.lock().await = Some(loopback_node().await);
+        let started = direct.invite().await.unwrap();
+        let invite: Invite = started.invite.clone().unwrap().parse().unwrap();
+        let pairing = || direct.pairings().into_iter().next();
+
+        // Someone else got hold of the invite and joins first; the owner says the code is not the same.
+        let mallory = loopback_node().await;
+        let mallory_joins = {
+            let invite = invite.clone();
+            tokio::spawn(async move {
+                quicfiles_secure::join(&mallory, &invite, "Mallory's PC", |_| {}).await
+            })
+        };
+        until(|| pairing().filter(|p| p.state == PairingState::ConfirmCode)).await;
+        direct.answer_pairing(&started.id, false).unwrap();
+        assert!(mallory_joins.await.unwrap().is_err());
+        let p = until(|| pairing().filter(|p| p.state == PairingState::Waiting)).await;
+        assert_eq!((p.code, p.peer), (None, None));
+        assert_eq!(p.invite, started.invite, "the invite is shown again");
+        assert!(p.message.is_some(), "the owner is told what happened");
+
+        // The right person joins with the same invite.
+        let kari = loopback_node().await;
+        let kari_joins = tokio::spawn(async move {
+            quicfiles_secure::join(&kari, &invite, "Kari's PC", |_| {}).await
+        });
+        until(|| {
+            pairing().filter(|p| {
+                p.state == PairingState::ConfirmCode && p.peer.as_deref() == Some("Kari's PC")
+            })
+        })
+        .await;
+        direct.answer_pairing(&started.id, true).unwrap();
+        kari_joins.await.unwrap().unwrap();
+        until(|| {
+            direct
+                .contacts()
+                .into_iter()
+                .find(|c| c.name == "Kari's PC")
+        })
+        .await;
+    }
 
     #[test]
     fn finds_the_download_folder_the_desktop_names() {
