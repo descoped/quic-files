@@ -351,12 +351,17 @@ impl Sender {
                 entry.path
             );
         }
-        // If something else is at the path now, or nothing, nothing of it is sent, and the recipient is told
-        // why rather than see the connection drop and try again in vain. Any other failure to open it (too
-        // many open files, say) may pass, so the recipient can try again.
+        // If something else is at the path now, or nothing (a folder on the way may be a file now), nothing of
+        // it is sent, and the recipient is told why rather than see the connection drop and try again in vain.
+        // Any other failure to open it (too many open files, say) may pass, so the recipient can try again.
         let mut file = match source.reopen_async().await {
             Ok(file) => file,
-            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::Other) => {
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::Other
+                ) =>
+            {
                 return Err(e).with_context(|| format!("cannot read {}", entry.path));
             }
             Err(_) => {

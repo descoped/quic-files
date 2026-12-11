@@ -559,6 +559,41 @@ async fn a_file_changed_since_it_was_chosen_ends_the_transfer() {
     }
 }
 
+/// A folder on a file's way replaced by a file is a change too: the transfer ends and says so, rather
+/// than leave the recipient trying again in vain.
+#[tokio::test]
+async fn a_folder_replaced_by_a_file_ends_the_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+    let transfer_key = sender.transfer_key().clone();
+    std::fs::remove_dir_all(trip.join("day 1")).unwrap();
+    std::fs::write(trip.join("day 1"), "not a folder").unwrap();
+    let (stx, _srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_| async { true }, stx));
+    let (rtx, _) = unbounded_channel();
+    let err = receive(
+        receiving_node.endpoint(),
+        &transfer_key,
+        &dest,
+        |_| async { true },
+        rtx,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("big.bin changed"), "{err:#}");
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(10), sending)
+        .await
+        .expect("the sender went on waiting")
+        .unwrap();
+    let err = sent.unwrap_err();
+    assert!(format!("{err:#}").contains("big.bin changed"), "{err:#}");
+}
+
 /// A joiner the owner confirmed but who left before the welcome reached it is not paired; the owner's side
 /// is told, and the invite waits for it to join again.
 #[tokio::test]

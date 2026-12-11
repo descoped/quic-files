@@ -208,8 +208,10 @@ Only what you chose, and only with its secret:
   the shared one.
 
 What it cannot protect: a program running as you on your own Mac can do whatever you can, here as
-anywhere; whoever has the whole link (and its passphrase) can download it; and Cloudflare sees who
-downloads a link's file, and when, though it cannot read it.
+anywhere; another user who can write in a folder you share could put a hard link to a file of yours in
+it beforehand, and it would be shared as a file of that folder (share folders only you can write in);
+whoever has the whole link (and its passphrase) can download it; and Cloudflare sees who downloads a
+link's file, and when, though it cannot read it.
 
 ## The download goes at the recipient's pace
 

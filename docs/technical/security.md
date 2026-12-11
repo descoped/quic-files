@@ -31,6 +31,10 @@ Only what you chose, and only with its secret.
 ## What QuicFiles cannot protect against
 
 - A program running as you on your own computer can do whatever you can, here as anywhere.
+- Another user of your computer who can write in a folder you share, and can reach a file of yours, could
+  put a hard link to that file in the folder before you share it. A hard link is the file itself, so it is
+  shared as a file of that folder. Whether the system lets them make it depends on the system and its
+  settings (macOS lets them). Share folders that only you can write in.
 - Whoever has the whole link (and its passphrase) can download it.
 - Cloudflare sees who downloads a link's file, and when, though it cannot see inside it.
 
