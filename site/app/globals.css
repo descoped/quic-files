@@ -994,6 +994,61 @@ a {
   margin: 0;
 }
 
+/* The window's title bar, drawn around the picture of the main window, which is rendered without one (only its
+   content, from sample data). Measured on the picture (900 pt wide at twice its size): the sidebar is 27.72 % of the
+   width (#fbfbfb, then a #c9c9c9 line), the content white. The bar is 52 pt high (5.8 % of the width) with the
+   window's three buttons and the selected share's name, as macOS draws them. Lengths are in cqi, hundredths of the
+   picture's width, so the bar scales with it. Light in both themes, like the picture. */
+.hero-picture p:has(> picture img[src*='app-link']) {
+  --sidebar: 27.72%;
+
+  background: linear-gradient(
+    to right,
+    #fbfbfb var(--sidebar),
+    #c9c9c9 var(--sidebar) calc(var(--sidebar) + 1px),
+    #fff calc(var(--sidebar) + 1px)
+  );
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px var(--color-border),
+    0 24px 48px -12px rgb(15 20 23 / 0.25);
+  container-type: inline-size;
+  overflow: hidden;
+  padding-top: 5.8%;
+  position: relative;
+}
+
+.hero-picture p:has(> picture img[src*='app-link'])::before {
+  background: #ff5f57;
+  border-radius: 50%;
+  box-shadow:
+    2.2cqi 0 0 #febc2e,
+    4.4cqi 0 0 #28c840;
+  content: '';
+  height: 1.4cqi;
+  left: 2.2cqi;
+  position: absolute;
+  top: 2.2cqi;
+  width: 1.4cqi;
+}
+
+.hero-picture p:has(> picture img[src*='app-link'])::after {
+  color: #262626;
+  content: 'Trip photos.zip' / '';
+  font-family: system-ui, sans-serif;
+  font-size: 1.7cqi;
+  font-weight: 700;
+  left: calc(var(--sidebar) + 2.2cqi);
+  line-height: 5.8cqi;
+  position: absolute;
+  top: 0;
+}
+
+.hero-picture picture img[src*='app-link'] {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 @media (min-width: 64rem) {
   .hero-pictured {
     align-items: center;
