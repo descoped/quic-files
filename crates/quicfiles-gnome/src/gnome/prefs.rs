@@ -297,11 +297,9 @@ mod tests {
             Some("/home/example/QuicFiles")
         );
         assert_eq!(prefs.reach.title(), format::reach(Some(false)));
-        prefs.set_status("Connected & ready");
-        assert_eq!(
-            prefs.status.subtitle().as_deref(),
-            Some("Connected &amp; ready")
-        );
+        // Shown as written, whatever it holds.
+        prefs.set_status("Connected & <ready>");
+        assert_eq!(texts(&prefs.status), ["Status", "Connected & <ready>"]);
         assert_eq!(prefs.read().expect("as shown").name, "Desktop");
         app.ui.window.destroy();
     }

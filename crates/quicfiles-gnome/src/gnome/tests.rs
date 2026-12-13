@@ -775,19 +775,20 @@ async fn a_long_message_shows_its_start_and_the_whole_on_details() {
 }
 
 #[gtk::test]
-async fn about_and_preferences_open_over_the_window() {
+async fn about_tells_what_quicfiles_is() {
     let app = app();
     app.gapp.activate_action("about", None);
     let about = dialog::<adw::AboutDialog>(&app).await;
     assert_eq!(about.application_name(), "QuicFiles");
     assert_eq!(about.version(), env!("CARGO_PKG_VERSION"));
     assert_eq!(about.website(), "https://quicfiles.app");
-    about.force_close();
-    until("About to close", || {
-        app.ui.window.visible_dialog().is_none()
-    })
-    .await;
+    assert_eq!(about.license_type(), gtk::License::Apache20);
+    app.ui.window.destroy();
+}
 
+#[gtk::test]
+async fn preferences_open_over_the_window_and_are_let_go_when_closed() {
+    let app = app();
     app.set_status("Connected to the sharing service.".into(), true);
     app.gapp.activate_action("preferences", None);
     let prefs = dialog::<adw::PreferencesDialog>(&app).await;
@@ -795,7 +796,7 @@ async fn about_and_preferences_open_over_the_window() {
     // It asks the service what it has now; there is none.
     toasted(&app, NOT_RUNNING).await;
     prefs.force_close();
-    until("Preferences to let go", || app.prefs.borrow().is_none()).await;
+    until("Preferences to be let go", || app.prefs.borrow().is_none()).await;
     app.ui.window.destroy();
 }
 
