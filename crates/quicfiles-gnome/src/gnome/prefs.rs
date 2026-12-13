@@ -257,3 +257,143 @@ impl Prefs {
             .add_toast(adw::Toast::new(&glib::markup_escape_text(text)));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use super::*;
+    use crate::gnome::tests::{app, descendants, texts, until};
+
+    fn me() -> MeInfo {
+        MeInfo {
+            name: "Desktop".into(),
+            port: 41_641,
+            public: None,
+            receive_dir: PathBuf::from("/home/example/QuicFiles"),
+            reachable_from_internet: Some(false),
+        }
+    }
+
+    /// The toasts the dialog shows over itself.
+    fn toasts(prefs: &Prefs) -> Vec<String> {
+        descendants(&prefs.dialog)
+            .into_iter()
+            .filter(|w| w.type_().name() == "AdwToastWidget")
+            .flat_map(|w| texts(&w))
+            .collect()
+    }
+
+    #[gtk::test]
+    fn preferences_show_this_computer_as_the_service_has_it() {
+        let app = app();
+        let prefs = Prefs::new(&app);
+        prefs.show(&me());
+        assert_eq!(prefs.name.text(), "Desktop");
+        assert_eq!(prefs.port.text(), "41641");
+        assert_eq!(prefs.public.text(), "");
+        assert_eq!(
+            prefs.dir.subtitle().as_deref(),
+            Some("/home/example/QuicFiles")
+        );
+        assert_eq!(prefs.reach.title(), format::reach(Some(false)));
+        prefs.set_status("Connected & ready");
+        assert_eq!(
+            prefs.status.subtitle().as_deref(),
+            Some("Connected &amp; ready")
+        );
+        assert_eq!(prefs.read().expect("as shown").name, "Desktop");
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    fn preferences_take_only_what_the_service_takes() {
+        let app = app();
+        let prefs = Prefs::new(&app);
+        // No folder chosen yet.
+        prefs.name.set_text("Desktop");
+        prefs.port.set_text("41641");
+        let error = |prefs: &Prefs| format!("{:#}", prefs.read().unwrap_err());
+        assert_eq!(
+            error(&prefs),
+            "choose the folder for files from contacts first"
+        );
+        prefs.set_dir(PathBuf::from("/home/example/QuicFiles"));
+        for port in ["80", "65536", "port", ""] {
+            prefs.port.set_text(port);
+            assert_eq!(
+                error(&prefs),
+                "the port is a number from 1024 to 65535",
+                "{port:?}"
+            );
+        }
+        prefs.port.set_text(" 41641 ");
+        prefs.public.set_text("my router");
+        assert!(error(&prefs).starts_with("the public address is not an IP address"));
+        prefs.public.set_text(" 203.0.113.7 ");
+        prefs.name.set_text("  Desktop  ");
+        let read = prefs.read().expect("all fine");
+        assert_eq!(read.name, "Desktop");
+        assert_eq!(read.port, 41_641);
+        assert_eq!(read.public, Some("203.0.113.7".parse::<IpAddr>().unwrap()));
+        assert_eq!(read.receive_dir, PathBuf::from("/home/example/QuicFiles"));
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    fn what_the_owner_is_typing_is_kept_when_the_service_answers() {
+        let app = app();
+        let prefs = Prefs::new(&app);
+        prefs.show(&me());
+        let renamed = MeInfo {
+            name: "Renamed elsewhere".into(),
+            reachable_from_internet: Some(true),
+            ..me()
+        };
+        // Untouched: filled again from the service.
+        prefs.show_unless_edited(&renamed);
+        assert_eq!(prefs.name.text(), "Renamed elsewhere");
+        // Being edited: the typing stays, only the reach follows.
+        prefs.name.set_text("Typing");
+        prefs.show_unless_edited(&MeInfo {
+            reachable_from_internet: Some(false),
+            ..renamed
+        });
+        assert_eq!(prefs.name.text(), "Typing");
+        assert_eq!(prefs.reach.title(), format::reach(Some(false)));
+        app.ui.window.destroy();
+    }
+
+    /// Preferences open over the window, filled from the service.
+    fn open(app: &Rc<App>) -> Rc<Prefs> {
+        let prefs = Prefs::new(app);
+        prefs.dialog.present(Some(&app.ui.window));
+        prefs.show(&me());
+        prefs
+    }
+
+    #[gtk::test]
+    async fn save_says_what_is_wrong_in_the_dialog() {
+        let app = app();
+        let prefs = open(&app);
+        prefs.port.set_text("80");
+        prefs.save(&app);
+        until("the port's toast", || {
+            toasts(&prefs) == ["The port is a number from 1024 to 65535."]
+        })
+        .await;
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    async fn save_says_when_the_service_cannot_take_it() {
+        let app = app();
+        let prefs = open(&app);
+        prefs.save(&app);
+        until("the service's toast", || {
+            toasts(&prefs) == ["The sharing service is not running yet; try again in a moment."]
+        })
+        .await;
+        app.ui.window.destroy();
+    }
+}

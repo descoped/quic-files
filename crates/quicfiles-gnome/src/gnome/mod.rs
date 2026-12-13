@@ -2,6 +2,8 @@
 
 mod cards;
 mod prefs;
+#[cfg(test)]
+mod tests;
 mod widgets;
 mod window;
 
@@ -168,7 +170,15 @@ pub struct App {
 }
 
 impl App {
+    /// The window, which then starts the sharing service (if it is not running) and follows it.
     fn new(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
+        let app = App::build(gapp, rt);
+        app.follow_service();
+        app
+    }
+
+    /// The window and its actions, not yet talking to the service.
+    fn build(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
         let ui = window::build(gapp);
         let app = Rc::new(App {
             rt,
@@ -194,17 +204,20 @@ impl App {
         app.set_send_kind(SendKind::Link);
         app.set_send_path(None);
         app.show_page(Page::Send, false);
+        app
+    }
 
+    /// Connects to the service (starting it) on the Tokio runtime, and draws what it says here.
+    fn follow_service(self: &Rc<Self>) {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        *app.follow.borrow_mut() = Some(app.rt.spawn(follow(app.client.clone(), tx)));
-        let weak = Rc::downgrade(&app);
+        *self.follow.borrow_mut() = Some(self.rt.spawn(follow(self.client.clone(), tx)));
+        let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Some(msg) = rx.recv().await {
                 let Some(app) = weak.upgrade() else { break };
                 app.handle(msg);
             }
         });
-        app
     }
 
     fn client(&self) -> Option<Client> {

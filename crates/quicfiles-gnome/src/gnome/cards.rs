@@ -537,3 +537,477 @@ impl Card for LinkCard {
 fn action(name: &str, target: &glib::Variant) -> String {
     gtk::gio::Action::print_detailed_name(name, Some(target)).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use quicfiles_core::api::{Direction, TransferInfo};
+
+    use super::*;
+    use crate::gnome::tests::{
+        button, buttons, children, init, menu_items, shown_of, shows, texts,
+    };
+    use crate::state::tests::{share, transfer};
+
+    fn info(id: &str, direction: Direction, state: TransferState) -> TransferInfo {
+        transfer(id, direction, state)
+    }
+
+    fn transfer_card(t: &TransferInfo) -> TransferCard {
+        let card = TransferCard::build();
+        card.update(&TransferRow::new(t, 0));
+        card
+    }
+
+    fn labels(root: &impl IsA<gtk::Widget>) -> Vec<String> {
+        buttons(root).into_iter().map(|b| b.label).collect()
+    }
+
+    // ------------------------------------------------------------------ the list of cards
+
+    #[gtk::test]
+    fn cards_follow_the_rows_keeping_each_cards_widget() {
+        init();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let cards: Cards<LinkCard> = Cards::new(container.clone());
+        let row = |id: &str| LinkRow::new(&share(id));
+        cards.set(&[row("a"), row("b")]);
+        let first = children(&container);
+        assert_eq!(first.len(), 2);
+        assert!(container.is_visible());
+        let (a, b) = (first[0].clone(), first[1].clone());
+
+        // Moved, one added: the same widgets, in the rows' order.
+        cards.set(&[row("b"), row("a"), row("c")]);
+        let now = children(&container);
+        assert_eq!(now.len(), 3);
+        assert_eq!((&now[0], &now[1]), (&b, &a));
+
+        // Gone from the rows, gone from the box; none left hides the box.
+        cards.set(&[row("c")]);
+        assert_eq!(children(&container).len(), 1);
+        assert!(a.parent().is_none() && b.parent().is_none());
+        cards.set(&[]);
+        assert!(children(&container).is_empty());
+        assert!(!container.is_visible());
+    }
+
+    // ------------------------------------------------------------------ a direct transfer
+
+    #[gtk::test]
+    fn a_transfer_waiting_for_the_recipient_gives_its_transfer_key() {
+        init();
+        let card = transfer_card(&info("t1", Direction::Send, TransferState::Waiting));
+        let shown = texts(&card.widget());
+        assert_eq!(card.header.title(), "holiday.zip");
+        assert!(
+            card.header
+                .subtitle()
+                .unwrap()
+                .starts_with("Waiting for the recipient · To the recipient · 1 file")
+        );
+        assert_eq!(
+            card.icon.icon_name().as_deref(),
+            Some("document-send-symbolic")
+        );
+        assert!(shows(
+            &card.widget(),
+            "Give the recipient this transfer key, privately"
+        ));
+        assert!(shows(&card.widget(), "qf1-example"));
+        assert!(shows(
+            &card.widget(),
+            "Waiting for the recipient to connect…"
+        ));
+        // Not reachable from the internet: it says only this network can connect.
+        assert!(shown.iter().any(|t| t == state::NOT_REACHABLE));
+        let copy = button(&card.widget(), "Copy Transfer Key");
+        assert_eq!(copy.action.as_deref(), Some("win.copy"));
+        assert_eq!(copy.target, Some("qf1-example".to_variant()));
+        // Under way: it can be cancelled, not removed.
+        let cancel = button(&card.widget(), "Cancel");
+        assert_eq!(cancel.action.as_deref(), Some("win.transfer-cancel"));
+        assert_eq!(cancel.target, Some("t1".to_variant()));
+        assert!(!labels(&card.widget()).contains(&"Remove".to_owned()));
+
+        let reachable = TransferInfo {
+            reachable_from_internet: true,
+            ..info("t2", Direction::Send, TransferState::Waiting)
+        };
+        assert!(!shows(
+            &transfer_card(&reachable).widget(),
+            state::NOT_REACHABLE
+        ));
+    }
+
+    #[gtk::test]
+    fn a_transfer_connecting_says_what_it_waits_for_once() {
+        init();
+        let card = transfer_card(&info("t1", Direction::Receive, TransferState::Waiting));
+        assert_eq!(
+            card.icon.icon_name().as_deref(),
+            Some("folder-download-symbolic")
+        );
+        assert!(shows(&card.widget(), "Connecting directly…"));
+        // The service's words take the waiting line, and are not repeated under it.
+        let asking = TransferInfo {
+            message: Some("Asking Laptop to receive it…".into()),
+            ..info("t1", Direction::Receive, TransferState::Waiting)
+        };
+        let shown = texts(&transfer_card(&asking).widget());
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|t| *t == "Asking Laptop to receive it…")
+                .count(),
+            1
+        );
+    }
+
+    #[gtk::test]
+    fn checking_the_code_answers_for_this_transfer() {
+        init();
+        let refused = TransferInfo {
+            message: Some("The last code was not the same.".into()),
+            ..info("t1", Direction::Send, TransferState::ConfirmCode)
+        };
+        let card = transfer_card(&refused);
+        assert!(shows(
+            &card.widget(),
+            "Someone connected with the transfer key"
+        ));
+        assert!(shows(&card.widget(), "123456"));
+        // What the service said shows under the question.
+        assert!(shows(&card.widget(), "The last code was not the same."));
+        let yes = button(&card.widget(), "Codes Match, Send");
+        let no = button(&card.widget(), "Not the Same");
+        assert_eq!(yes.action.as_deref(), Some("win.transfer-answer"));
+        assert_eq!(yes.target, Some(("t1", true).to_variant()));
+        assert_eq!(no.target, Some(("t1", false).to_variant()));
+    }
+
+    #[gtk::test]
+    fn the_recipient_reads_the_code_to_the_sender() {
+        init();
+        let card = transfer_card(&info("t1", Direction::Receive, TransferState::ShowCode));
+        assert!(shows(&card.widget(), "Read this code to the sender"));
+        assert!(shows(&card.widget(), "123456"));
+        assert!(buttons(&card.widget()).iter().all(|b| b.label == "Cancel"));
+    }
+
+    #[gtk::test]
+    fn an_offer_names_the_files_and_where_they_go() {
+        init();
+        let card = transfer_card(&info("t1", Direction::Receive, TransferState::Offered));
+        assert!(shows(&card.widget(), "holiday.zip is offered to you"));
+        let files = texts(&card.widget())
+            .into_iter()
+            .find(|t| t.starts_with("holiday.zip  ("))
+            .expect("the list of files");
+        assert!(files.ends_with("To be saved in /home/example/Downloads"));
+        assert_eq!(
+            button(&card.widget(), "Receive").target,
+            Some(("t1", true).to_variant())
+        );
+        assert_eq!(
+            button(&card.widget(), "Decline").target,
+            Some(("t1", false).to_variant())
+        );
+    }
+
+    #[gtk::test]
+    fn progress_moves_without_drawing_the_card_again() {
+        init();
+        let mut t = info("t1", Direction::Send, TransferState::Transferring);
+        let card = transfer_card(&t);
+        let bar = shown_of::<gtk::ProgressBar>(&card.widget())
+            .pop()
+            .expect("a progress bar");
+        assert!((bar.fraction() - 1.0 / 3.1).abs() < 1e-6);
+
+        t.done = 2_000_000;
+        card.update(&TransferRow::new(&t, 500_000));
+        let now = shown_of::<gtk::ProgressBar>(&card.widget());
+        assert_eq!(
+            now,
+            std::slice::from_ref(&bar),
+            "the same bar, not a new one"
+        );
+        assert!((bar.fraction() - 2.0 / 3.1).abs() < 1e-6);
+        let progress = TransferRow::new(&t, 500_000).progress;
+        assert!(progress.ends_with("/s"));
+        assert!(shows(&card.widget(), &progress));
+    }
+
+    #[gtk::test]
+    fn a_finished_transfer_says_how_it_ended_and_can_be_removed() {
+        init();
+        let sent = transfer_card(&info("t1", Direction::Send, TransferState::Done));
+        assert!(shows(
+            &sent.widget(),
+            "Sent. The recipient has every file, and each one matched its checksum."
+        ));
+        assert_eq!(labels(&sent.widget()), ["Remove"]);
+        assert_eq!(
+            button(&sent.widget(), "Remove").target,
+            Some("t1".to_variant())
+        );
+
+        let received = TransferInfo {
+            saved: Some(PathBuf::from("/home/example/Downloads/holiday.zip")),
+            ..info("t2", Direction::Receive, TransferState::Done)
+        };
+        let card = transfer_card(&received);
+        assert!(shows(
+            &card.widget(),
+            "Received. Every file arrived and matched its checksum."
+        ));
+        let open = button(&card.widget(), "Open Folder");
+        assert_eq!(open.action.as_deref(), Some("win.open-folder"));
+        assert_eq!(
+            open.target,
+            Some("/home/example/Downloads/holiday.zip".to_variant())
+        );
+
+        for (state, plain) in [
+            (TransferState::Failed, "It did not finish."),
+            (TransferState::Cancelled, "Cancelled."),
+        ] {
+            assert!(shows(
+                &transfer_card(&info("t3", Direction::Send, state)).widget(),
+                plain
+            ));
+            let told = TransferInfo {
+                message: Some("The recipient went away.".into()),
+                ..info("t3", Direction::Send, state)
+            };
+            let card = transfer_card(&told);
+            assert!(shows(&card.widget(), "The recipient went away."));
+            assert!(!shows(&card.widget(), plain));
+        }
+    }
+
+    #[gtk::test]
+    fn a_name_is_shown_as_it_is_written() {
+        init();
+        let odd = TransferInfo {
+            name: "Tom & Jerry <b>1</b>.zip".into(),
+            ..info("t1", Direction::Send, TransferState::Done)
+        };
+        let card = transfer_card(&odd);
+        assert!(shows(&card.widget(), "Tom & Jerry <b>1</b>.zip"));
+    }
+
+    // ------------------------------------------------------------------ an invite
+
+    fn pairing(inviting: bool, state: PairingState) -> PairingRow {
+        PairingRow {
+            id: "p1".into(),
+            inviting,
+            state,
+            code: "654321".into(),
+            invite: "qf1p-example".into(),
+            peer: "Laptop".into(),
+            message: String::new(),
+        }
+    }
+
+    fn pairing_card(p: &PairingRow) -> PairingCard {
+        let card = PairingCard::build();
+        card.update(p);
+        card
+    }
+
+    #[gtk::test]
+    fn an_invite_waits_to_be_joined() {
+        init();
+        let card = pairing_card(&pairing(true, PairingState::Waiting));
+        assert_eq!(card.header.title(), "Inviting a contact");
+        assert!(shows(&card.widget(), "qf1p-example"));
+        assert!(shows(
+            &card.widget(),
+            "Waiting for the other person to join…"
+        ));
+        assert_eq!(
+            button(&card.widget(), "Copy Invite").target,
+            Some("qf1p-example".to_variant())
+        );
+        let cancel = button(&card.widget(), "Cancel");
+        assert_eq!(cancel.action.as_deref(), Some("win.pairing-cancel"));
+        assert_eq!(cancel.target, Some("p1".to_variant()));
+
+        let joining = pairing_card(&pairing(false, PairingState::Waiting));
+        assert_eq!(joining.header.title(), "Joining Laptop");
+        assert!(shows(&joining.widget(), "Connecting directly…"));
+    }
+
+    #[gtk::test]
+    fn becoming_contacts_compares_a_code() {
+        init();
+        let card = pairing_card(&pairing(true, PairingState::ConfirmCode));
+        assert!(shows(&card.widget(), "Laptop wants to become a contact"));
+        assert!(shows(&card.widget(), "654321"));
+        let yes = button(&card.widget(), "Codes Match, Add");
+        assert_eq!(yes.action.as_deref(), Some("win.pairing-answer"));
+        assert_eq!(yes.target, Some(("p1", true).to_variant()));
+        assert_eq!(
+            button(&card.widget(), "Not the Same").target,
+            Some(("p1", false).to_variant())
+        );
+
+        let reading = pairing_card(&pairing(false, PairingState::ShowCode));
+        assert!(shows(&reading.widget(), "Read this code to Laptop"));
+        assert!(shows(&reading.widget(), "Waiting for them to confirm it…"));
+    }
+
+    #[gtk::test]
+    fn an_ended_invite_says_why_and_is_drawn_once() {
+        init();
+        let quiet = pairing_card(&pairing(true, PairingState::Failed));
+        assert_eq!(texts(&quiet.body), Vec::<String>::new());
+        let told = PairingRow {
+            message: "Laptop is now a contact.".into(),
+            ..pairing(true, PairingState::Done)
+        };
+        let card = pairing_card(&told);
+        assert!(shows(&card.widget(), "Laptop is now a contact."));
+        let line = card.body.first_child();
+        card.update(&told);
+        assert_eq!(
+            card.body.first_child(),
+            line,
+            "the same row is not drawn again"
+        );
+    }
+
+    // ------------------------------------------------------------------ a link
+
+    fn link_card(row: &LinkRow) -> LinkCard {
+        let card = LinkCard::build();
+        card.update(row);
+        card
+    }
+
+    #[gtk::test]
+    fn a_sealed_link_card_gives_the_link_and_its_checksum() {
+        init();
+        let row = LinkRow::new(&share("l1"));
+        let card = link_card(&row);
+        assert_eq!(card.header.title(), "report.pdf");
+        assert_eq!(card.header.subtitle().as_deref(), Some(row.detail.as_str()));
+        assert_eq!(
+            card.icon.icon_name().as_deref(),
+            Some("dialog-information-symbolic")
+        );
+        assert!(card.icon.has_css_class("accent"));
+        assert!(shows(&card.widget(), state::SEALED_LINK));
+        assert!(shows(
+            &card.widget(),
+            "https://word-word.example.com/l1#key"
+        ));
+        let copy = button(&card.widget(), "Copy Link");
+        assert_eq!(
+            copy.target,
+            Some("https://word-word.example.com/l1#key".to_variant())
+        );
+        assert!(!labels(&card.widget()).contains(&"Copy for Windows".to_owned()));
+        assert_eq!(
+            card.checksum.subtitle().as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+        assert_eq!(
+            button(&card.widget(), "Copy Checksum").target,
+            Some("ab".repeat(32).to_variant())
+        );
+        // No download under way: no progress row.
+        assert!(!card.downloading.is_visible());
+    }
+
+    #[gtk::test]
+    fn a_network_link_card_gives_the_curl_commands() {
+        init();
+        let mut s = share("l1");
+        s.curl =
+            Some("curl --pinnedpubkey sha256//x https://192.168.1.5:8443/l1 -o report.pdf".into());
+        s.curl_windows = Some(
+            "curl.exe --pinnedpubkey sha256//x https://192.168.1.5:8443/l1 -o report.pdf".into(),
+        );
+        let card = link_card(&LinkRow::new(&s));
+        assert_eq!(
+            card.icon.icon_name().as_deref(),
+            Some("channel-secure-symbolic")
+        );
+        assert!(card.icon.has_css_class("success"));
+        assert!(shows(&card.widget(), state::NETWORK_LINK));
+        assert_eq!(
+            button(&card.widget(), "Copy curl Command").target,
+            Some(s.curl.unwrap().to_variant())
+        );
+        assert_eq!(
+            button(&card.widget(), "Copy for Windows").target,
+            Some(s.curl_windows.unwrap().to_variant())
+        );
+    }
+
+    #[gtk::test]
+    fn a_link_cards_menu_changes_or_stops_this_link() {
+        init();
+        let card = link_card(&LinkRow::new(&share("l1")));
+        let model = card.menu.menu_model().expect("a menu");
+        let items = menu_items(&model);
+        let sha = "ab".repeat(32);
+        assert_eq!(
+            items,
+            [
+                (
+                    "Allow One More Download".to_owned(),
+                    "win.link-more-downloads".to_owned(),
+                    Some("l1".to_variant())
+                ),
+                (
+                    "One More Day".to_owned(),
+                    "win.link-more-time".to_owned(),
+                    Some("l1".to_variant())
+                ),
+                (
+                    "Copy Checksum".to_owned(),
+                    "win.copy".to_owned(),
+                    Some(sha.to_variant())
+                ),
+                (
+                    "Stop Link…".to_owned(),
+                    "win.link-stop".to_owned(),
+                    Some(("l1", "report.pdf").to_variant())
+                ),
+            ]
+        );
+    }
+
+    #[gtk::test]
+    fn a_download_shows_on_the_card_without_drawing_it_again() {
+        init();
+        let mut row = LinkRow::new(&share("l1"));
+        let card = link_card(&row);
+        let line = card.body.first_child();
+        row.fraction = 0.4;
+        row.progress = "1.0 MB of 2.4 MB".into();
+        card.update(&row);
+        assert!(card.downloading.is_visible());
+        assert!((card.bar.fraction() - 0.4).abs() < 1e-9);
+        assert!(shows(&card.widget(), "1.0 MB of 2.4 MB"));
+        assert_eq!(card.body.first_child(), line, "the body is not drawn again");
+    }
+
+    #[test]
+    fn a_menu_items_action_carries_its_target() {
+        assert_eq!(
+            action("win.link-more-time", &"l1".to_variant()),
+            "win.link-more-time::l1"
+        );
+        assert_eq!(
+            action("win.link-stop", &("l1", "report.pdf").to_variant()),
+            "win.link-stop(('l1', 'report.pdf'))"
+        );
+    }
+}

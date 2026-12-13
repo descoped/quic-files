@@ -555,3 +555,84 @@ pub fn shortcuts() -> Option<gtk::ShortcutsWindow> {
 </interface>"#;
     gtk::Builder::from_string(UI).object("help_overlay")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gnome::tests::{app, init, shows, texts};
+
+    #[gtk::test]
+    fn the_sidebar_lists_every_page_and_counts_questions_on_two() {
+        let app = app();
+        let ui = &app.ui;
+        let pages: Vec<Page> = ui.sidebar_rows.iter().map(|(page, _)| *page).collect();
+        assert_eq!(pages, Page::ALL);
+        for (page, row) in &ui.sidebar_rows {
+            assert_eq!(
+                texts(row),
+                [page.title()],
+                "a row shows only its title until asked"
+            );
+        }
+        let mut counted: Vec<Page> = ui.badges.keys().copied().collect();
+        counted.sort_by_key(|p| p.id());
+        assert_eq!(counted, [Page::Contacts, Page::Transfers]);
+        for page in Page::ALL {
+            assert!(
+                ui.stack.child_by_name(page.id()).is_some(),
+                "{page:?} has a page"
+            );
+        }
+        assert!(ui.banner.is_revealed());
+        assert!(shows(&ui.window, "Starting the sharing service…"));
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    fn send_starts_as_a_link_for_a_day_and_one_download() {
+        let app = app();
+        let send = &app.ui.send;
+        let kinds: Vec<(SendKind, bool)> = send
+            .kinds
+            .iter()
+            .map(|(k, c)| (*k, c.is_active()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (SendKind::Link, true),
+                (SendKind::Network, false),
+                (SendKind::Direct, false)
+            ]
+        );
+        assert_eq!(send.expiry.selected(), 1);
+        assert_eq!(send.downloads.value(), 1.0);
+        assert_eq!(send.recipients.n_items(), 1);
+        assert_eq!(send.recipients.string(0).as_deref(), Some(state::ONE_OFF));
+        // Nothing chosen: nothing to send yet.
+        assert!(!send.path.is_visible());
+        assert!(!send.button.is_sensitive());
+        assert!(!app.ui.receive.button.is_sensitive());
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    fn lists_without_cards_say_so() {
+        let app = app();
+        for (stack, title) in [
+            (&app.ui.transfers.stack, "No Transfers"),
+            (&app.ui.links.stack, "No Links Running"),
+        ] {
+            assert_eq!(stack.visible_child_name().as_deref(), Some("empty"));
+            assert!(shows(&stack.visible_child().unwrap(), title));
+        }
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    fn the_shortcuts_window_is_built_from_its_description() {
+        init();
+        let help = shortcuts().expect("the shortcuts window");
+        assert!(help.is_modal());
+    }
+}
