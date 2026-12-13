@@ -213,3 +213,172 @@ pub fn set_waiting_text(busy: &gtk::Box, label: &str) {
         l.set_label(label);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gnome::tests::{self as t, children, init, texts};
+
+    #[gtk::test]
+    fn labels_wrap_and_carry_their_style() {
+        init();
+        let plain = text("A line", &["one", "two"]);
+        assert!(plain.wraps());
+        assert_eq!(plain.wrap_mode(), gtk::pango::WrapMode::WordChar);
+        assert!(plain.has_css_class("one") && plain.has_css_class("two"));
+        assert!(heading("H").has_css_class("heading"));
+        assert!(dim("D").has_css_class("dim-label"));
+
+        // A transfer key or a link breaks anywhere and can be selected, to copy part of it.
+        let key = mono("qf1-example");
+        assert!(key.has_css_class("monospace") && key.is_selectable());
+        assert_eq!(key.wrap_mode(), gtk::pango::WrapMode::Char);
+        let six = code("123 456");
+        assert!(
+            six.has_css_class("title-1") && six.has_css_class("numeric") && six.is_selectable()
+        );
+    }
+
+    #[gtk::test]
+    fn waiting_spins_and_its_line_can_change() {
+        init();
+        let busy = waiting("Connecting…");
+        let spinner = busy
+            .first_child()
+            .and_downcast::<gtk::Spinner>()
+            .expect("a spinner first");
+        assert!(spinner.is_spinning());
+        assert_eq!(texts(&busy), ["Connecting…"]);
+        set_waiting_text(&busy, "Listing every file…");
+        assert_eq!(texts(&busy), ["Listing every file…"]);
+        // A box without a line is left as it is.
+        let empty = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        set_waiting_text(&empty, "nothing to set");
+        assert!(empty.first_child().is_none());
+    }
+
+    #[gtk::test]
+    fn a_hint_is_an_icon_in_its_colour_beside_a_line() {
+        init();
+        let row = hint("dialog-warning-symbolic", "warning", "It did not finish.");
+        let image = row
+            .first_child()
+            .and_downcast::<gtk::Image>()
+            .expect("an icon first");
+        assert_eq!(
+            image.icon_name().as_deref(),
+            Some("dialog-warning-symbolic")
+        );
+        assert!(image.has_css_class("warning"));
+        assert_eq!(texts(&row), ["It did not finish."]);
+    }
+
+    #[test]
+    fn nothing_through_a_server_is_green() {
+        assert_eq!(privacy_icon(true), ("channel-secure-symbolic", "success"));
+        assert_eq!(
+            privacy_icon(false),
+            ("dialog-information-symbolic", "accent")
+        );
+    }
+
+    #[gtk::test]
+    fn buttons_run_their_window_action_with_its_target() {
+        init();
+        let copy = action_button("Copy", "win.copy", "text".to_variant(), "suggested-action");
+        assert_eq!(copy.label().as_deref(), Some("Copy"));
+        assert_eq!(copy.action_name().as_deref(), Some("win.copy"));
+        assert_eq!(copy.action_target_value(), Some("text".to_variant()));
+        assert!(copy.has_css_class("suggested-action"));
+        let plain = action_button(
+            "Decline",
+            "win.transfer-answer",
+            ("t1", false).to_variant(),
+            "",
+        );
+        assert!(!plain.has_css_class("suggested-action"));
+
+        let remove = icon_button(
+            "user-trash-symbolic",
+            "Remove",
+            "win.transfer-forget",
+            "t1".to_variant(),
+        );
+        assert_eq!(remove.icon_name().as_deref(), Some("user-trash-symbolic"));
+        assert_eq!(remove.tooltip_text().as_deref(), Some("Remove"));
+        assert!(remove.has_css_class("flat"));
+        assert_eq!(remove.action_target_value(), Some("t1".to_variant()));
+    }
+
+    #[gtk::test]
+    fn in_a_row_of_buttons_only_the_buttons_take_focus() {
+        init();
+        let flow = buttons(&[
+            action_button("One", "win.copy", "1".to_variant(), ""),
+            action_button("Two", "win.copy", "2".to_variant(), ""),
+        ]);
+        let wrappers = children(&flow);
+        assert_eq!(wrappers.len(), 2);
+        assert!(wrappers.iter().all(|w| !w.is_focusable()));
+        let shown = t::buttons(&flow);
+        assert_eq!(
+            shown.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
+            ["One", "Two"]
+        );
+        assert!(
+            shown
+                .iter()
+                .all(|b| b.action.as_deref() == Some("win.copy"))
+        );
+    }
+
+    #[gtk::test]
+    fn a_card_is_a_boxed_list_of_rows_that_are_not_chosen() {
+        init();
+        let list = card();
+        assert!(list.has_css_class("boxed-list"));
+        assert_eq!(list.selection_mode(), gtk::SelectionMode::None);
+        let (row, body) = body_row();
+        assert!(!row.is_activatable() && !row.is_selectable());
+        assert_eq!(row.child(), Some(body.clone().upcast()));
+        assert_eq!(body.orientation(), gtk::Orientation::Vertical);
+    }
+
+    #[gtk::test]
+    fn clear_empties_a_box() {
+        init();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.append(&dim("a"));
+        container.append(&dim("b"));
+        clear(&container);
+        assert!(container.first_child().is_none());
+    }
+
+    #[gtk::test]
+    fn a_page_scrolls_down_only_and_keeps_a_width_to_read() {
+        init();
+        let (scrolled, content) = scrolled_page();
+        assert_eq!(scrolled.hscrollbar_policy(), gtk::PolicyType::Never);
+        let clamp = scrolled
+            .child()
+            .and_then(|viewport| viewport.first_child())
+            .and_downcast::<adw::Clamp>()
+            .expect("a clamp in the viewport");
+        assert_eq!(clamp.maximum_size(), 720);
+        assert_eq!(clamp.child(), Some(content.upcast()));
+    }
+
+    #[gtk::test]
+    fn the_finish_button_is_suggested_and_its_busy_line_hidden() {
+        init();
+        let (area, button, busy) = finish_button("Connect");
+        assert_eq!(button.label().as_deref(), Some("Connect"));
+        assert!(button.has_css_class("pill") && button.has_css_class("suggested-action"));
+        assert!(!busy.is_visible());
+        assert_eq!(
+            children(&area),
+            [button.upcast::<gtk::Widget>(), busy.upcast()]
+        );
+        assert_eq!(t::buttons(&area).len(), 1);
+    }
+}

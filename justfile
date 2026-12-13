@@ -78,14 +78,15 @@ deb-build:
         packaging/deb/build-deb.sh /tmp/cloudflared'
 
 
-# The GNOME app for Linux (GTK 4 and libadwaita) with the service, built, checked and tested in Docker (Fedora)
+# The GNOME app for Linux (GTK 4 and libadwaita) with the service, built, checked and tested in Docker (Fedora).
+# The window's tests draw it, so they run with a virtual display and a D-Bus session of their own (display.sh).
 gnome-build:
     docker build -q -t quicfiles-gnome -f crates/quicfiles-gnome/Containerfile crates/quicfiles-gnome
     docker run --rm -v "$PWD":/src:ro -v quicfiles-cargo:/root/.cargo/registry -v quicfiles-gnome-target:/target \
         -e CARGO_TARGET_DIR=/target -w /src quicfiles-gnome bash -ec '\
         cargo build --locked -p quicfiles-gnome -p quicfilesd; \
         cargo clippy --locked -p quicfiles-gnome --all-targets -- -D warnings; \
-        cargo test --locked -p quicfiles-gnome'
+        crates/quicfiles-gnome/display.sh cargo test --locked -p quicfiles-gnome'
 
 # Check in Docker when the GNOME app lives and ends: started by a notification, behind a link, as a Flatpak
 gnome-lifecycle: gnome-build

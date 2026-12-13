@@ -89,7 +89,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev \
             libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev
+            libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libdbus-1-dev \
+            xvfb dbus
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
 
@@ -102,7 +103,9 @@ jobs:
           set -euo pipefail
           rustup component add llvm-tools-preview
           mkdir -p target/sonar
-          cargo llvm-cov --workspace --locked --lcov --output-path target/sonar/lcov.info
+          # The GNOME app's window tests draw it: a virtual display and a D-Bus session of their own.
+          crates/quicfiles-gnome/display.sh \
+            cargo llvm-cov --workspace --locked --lcov --output-path target/sonar/lcov.info
 
       - name: SonarCloud
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
