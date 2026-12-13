@@ -927,11 +927,12 @@ mod tests {
     #[gtk::test]
     fn a_network_link_card_gives_the_curl_commands() {
         init();
+        // The card passes the commands through as they are; their quoting is the service's (network.rs).
         let mut s = share("l1");
         s.curl =
-            Some("curl --pinnedpubkey sha256//x https://192.168.1.5:8443/l1 -o report.pdf".into());
+            Some("curl --pinnedpubkey sha256//x https://203.0.113.5:8443/l1 -o report.pdf".into());
         s.curl_windows = Some(
-            "curl.exe --pinnedpubkey sha256//x https://192.168.1.5:8443/l1 -o report.pdf".into(),
+            "curl.exe --pinnedpubkey sha256//x https://203.0.113.5:8443/l1 -o report.pdf".into(),
         );
         let card = link_card(&LinkRow::new(&s));
         assert_eq!(

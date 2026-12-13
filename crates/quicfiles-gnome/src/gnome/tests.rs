@@ -18,8 +18,15 @@ use crate::state::{
 };
 
 /// libadwaita on GTK's thread; every test that makes a widget starts with it.
+/// Only under display.sh: run straight on a desktop, the tests would reach its real session bus, show
+/// notifications and ask the real Background portal.
 pub fn init() {
-    adw::init().expect("libadwaita starts (is there a display? see display.sh)");
+    assert!(
+        std::env::var_os("QUICFILES_TEST_BUS").is_some(),
+        "run the window's tests with crates/quicfiles-gnome/display.sh, which gives them a display and a \
+         session bus of their own"
+    );
+    adw::init().expect("libadwaita starts");
 }
 
 /// The window, as `App::new` makes it but without the service: what it asks of the service fails, as when
@@ -882,7 +889,7 @@ impl Portal {
             })
             .build()
             .expect("the portal's object");
-        connection
+        let taken = connection
             .call_future(
                 Some("org.freedesktop.DBus"),
                 "/org/freedesktop/DBus",
@@ -895,6 +902,12 @@ impl Portal {
             )
             .await
             .expect("the portal's name");
+        // 1: this connection is the portal now, and nothing else answers for it.
+        assert_eq!(
+            taken.get::<(u32,)>(),
+            Some((1,)),
+            "the portal's name is free"
+        );
         Portal {
             connection,
             requests,
