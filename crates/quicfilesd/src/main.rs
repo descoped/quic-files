@@ -35,7 +35,7 @@ use std::{
     future::IntoFuture,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -490,9 +490,7 @@ async fn log_events(mut rx: broadcast::Receiver<Event>) {
                 "{} now allows {} download(s), until {}",
                 share.id,
                 share.max_downloads,
-                humantime::format_rfc3339_seconds(
-                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(share.expires_at)
-                )
+                utc(share.expires_at)
             ),
             // The log says what happened, never the code or the transfer key.
             Event::TransferUpdated { transfer: t } => format!(
@@ -552,11 +550,20 @@ fn share_access_summary(allowed_count: usize, protected: bool) -> String {
     summary
 }
 
+/// A time in the log, such as 2026-12-19T20:27:10Z, from the seconds since 1970.
+fn utc(secs: u64) -> String {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
+        .and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_else(|| format!("{secs} s after 1970"))
+}
+
 fn log(msg: impl std::fmt::Display) {
-    eprintln!(
-        "{} {msg}",
-        humantime::format_rfc3339_seconds(SystemTime::now())
-    );
+    eprintln!("{} {msg}", utc(quicfiles_core::util::now_secs()));
 }
 
 #[cfg(windows)]
@@ -595,6 +602,14 @@ async fn stop_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_in_the_log_are_utc_to_the_second() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(1_797_712_030), "2026-12-19T20:27:10Z");
+        // Past what can be written as a date: said, never a panic.
+        assert_eq!(utc(u64::MAX), format!("{} s after 1970", u64::MAX));
+    }
 
     #[test]
     fn share_access_log_omits_emails_and_secrets() {
