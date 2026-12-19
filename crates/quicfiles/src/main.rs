@@ -54,7 +54,7 @@ enum Cmd {
         /// Allow this many more downloads.
         #[arg(long, default_value_t = 0)]
         downloads: u32,
-        /// Keep the link working this much longer, such as 2h or 1d.
+        /// Keep the link working this much longer, such as 2h or 1d (at most 30d from now).
         #[arg(long, value_parser = duration::parse)]
         time: Option<Duration>,
     },

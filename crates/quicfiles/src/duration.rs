@@ -25,6 +25,9 @@ pub fn parse(text: &str) -> Result<Duration, String> {
             "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
             "d" | "day" | "days" => 86_400,
             "w" | "wk" | "wks" | "week" | "weeks" => 7 * 86_400,
+            "M" | "month" | "months" => {
+                return Err("months are not read; write days, such as 30d".into());
+            }
             _ => return Err(HOW.into()),
         };
         secs = number
@@ -77,5 +80,6 @@ mod tests {
         ] {
             assert!(parse(text).is_err(), "{text}");
         }
+        assert!(parse("1M").unwrap_err().contains("write days"));
     }
 }
