@@ -7,16 +7,19 @@ name: CodeQL
 #   crates/quicfiles-core/src/web/, and the site's code, site/)
 # - actions: the workflows
 #
-# A pull request or a push to main that changes none of them (the documentation, the Mac app's Swift, the README)
-# starts no scan. Every language is scanned once a week, on a published release, and when started by hand. A change
-# to this file scans every language. It replaces GitHub's default setup, which scanned all three on every change.
+# A pull request that changes none of them (the documentation, the Mac app's Swift, the README) starts no scan; one
+# that changes this file scans every language. Every language is scanned once a week and when started by hand. It
+# replaces GitHub's default setup, which scanned all three on every change.
+#
+# A push to main scans the same, but for rust: that scan takes 10 to 16 minutes, and the pull request has just had it.
+# So main's Rust alerts are as of the last weekly scan: one fixed by a merge closes then, or after a run by hand
+# (gh workflow run codeql.yml). A commit that changes Rust code and goes straight to main, without a pull request,
+# is not scanned before then either.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
-  release:
-    types: [published]
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -47,6 +50,7 @@ jobs:
           AFTER: ${{ github.sha }}
         run: |
           all='["rust","javascript-typescript","actions"]'
+          [ "$EVENT" != push ] || all='["javascript-typescript","actions"]'
           case "$EVENT" in
             pull_request)
               files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') ;;
@@ -63,7 +67,9 @@ jobs:
             echo "list=$all" >> "$GITHUB_OUTPUT"; exit 0
           fi
           list=()
-          printf '%s\n' "$files" | grep -qE '^(crates/|Cargo\.(toml|lock)$)' && list+=('"rust"')
+          if [ "$EVENT" != push ]; then
+            printf '%s\n' "$files" | grep -qE '^(crates/|Cargo\.(toml|lock)$)' && list+=('"rust"')
+          fi
           printf '%s\n' "$files" | grep -qE '\.(js|mjs|cjs|ts|tsx)$' && list+=('"javascript-typescript"')
           printf '%s\n' "$files" | grep -qE '^\.github/(workflows|actions)/' && list+=('"actions"')
           echo "list=[$(IFS=,; echo "${list[*]}")]" >> "$GITHUB_OUTPUT"
