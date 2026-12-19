@@ -4,10 +4,11 @@
 //! follows its share until it ends (Ctrl-C stops it), or leaves it running with `--detach`.
 
 mod desktop;
+mod duration;
 mod render;
 mod secure;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -54,8 +55,8 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         downloads: u32,
         /// Keep the link working this much longer, such as 2h or 1d.
-        #[arg(long)]
-        time: Option<humantime::Duration>,
+        #[arg(long, value_parser = duration::parse)]
+        time: Option<Duration>,
     },
     /// Confidential files straight to another QuicFiles client on this network: end-to-end encrypted, direct, with no
     /// server, relay or Cloudflare in between.
@@ -107,8 +108,8 @@ struct SendArgs {
     /// The file or folder to share. A folder is sent as a zip.
     path: PathBuf,
     /// Stop sharing after this long, such as 30m, 2h or 1d (at most 30d).
-    #[arg(long, default_value = "1h")]
-    expires: humantime::Duration,
+    #[arg(long, default_value = "1h", value_parser = duration::parse)]
+    expires: Duration,
     /// Stop sharing after this many completed downloads.
     #[arg(long, default_value_t = 1)]
     max_downloads: u32,
@@ -345,7 +346,7 @@ async fn stop(id: Option<String>, all: bool) -> Result<()> {
     Ok(())
 }
 
-async fn extend(id: String, downloads: u32, time: Option<humantime::Duration>) -> Result<()> {
+async fn extend(id: String, downloads: u32, time: Option<Duration>) -> Result<()> {
     let Some(client) = Client::connect(false).await? else {
         bail!("nothing is shared");
     };
