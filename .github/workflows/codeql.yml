@@ -15,6 +15,9 @@ name: CodeQL
 # So main's Rust alerts are as of the last weekly scan: one fixed by a merge closes then, or after a run by hand
 # (gh workflow run codeql.yml). A commit that changes Rust code and goes straight to main, without a pull request,
 # is not scanned before then either.
+# A pull request may therefore show a Rust alert as new or fixed that an earlier merge that week made or fixed: a run
+# by hand brings main up to date. GitHub turns the weekly scan off after 60 days without activity in a public
+# repository; it is then turned on again under Actions.
 on:
   pull_request:
     branches: [main]
