@@ -1,0 +1,15 @@
+[package]
+name = "quicfiles-update"
+description = "The signature of a Windows update: made by the release workflow, checked by the app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+data-encoding.workspace = true
+ring.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

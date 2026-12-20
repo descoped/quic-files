@@ -54,7 +54,7 @@ Pair once with someone you send to often, and after that files go between you wi
 
 On Windows and Linux, a few things are not there yet: limiting a link to certain email addresses, choosing some files
 of a folder (a folder goes whole), renaming a contact, a link's QR code and who opened it, and the list of shares that
-have ended. A link's card does show how far a download has come, and QuicFiles tells you when someone types a wrong
+have ended. Nor can you drop a file on the window on Windows yet: use **Choose File…** or **Choose Folder…**. A link's card does show how far a download has come, and QuicFiles tells you when someone types a wrong
 passphrase.
 
 ## On Linux

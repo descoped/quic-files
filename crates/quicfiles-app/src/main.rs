@@ -8,6 +8,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod format;
+#[cfg(any(windows, test))]
+mod signed;
 mod updates;
 
 use std::{

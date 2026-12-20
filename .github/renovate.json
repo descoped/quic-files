@@ -51,7 +51,7 @@
       ]
     },
     {
-      "description": "velopack is paired with VPK_VERSION in .github/workflows/release.yml and only built on Windows, so every update gets a pull request of its own",
+      "description": "velopack is paired with VPK_VERSION in .github/workflows/release.yml and only shipped on Windows, so every update gets a pull request of its own",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["velopack"],
       "prBodyNotes": [

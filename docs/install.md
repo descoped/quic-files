@@ -38,7 +38,8 @@ install.
   certificate. Choose **More info**, then **Run anyway**.
 - **QuicFiles keeps itself up to date.** Once a day it looks for a new version, and when one is ready it offers
   **Install and Restart**. It installs only when nothing is shared or on its way, and waits for that if something
-  is. To look now, open **Settings** and choose **Check for Updates…**.
+  is. Versions after 0.3.8 take only an update signed by us. To look now, open **Settings** and choose
+  **Check for Updates…**.
 - **To uninstall,** open Windows' **Settings ▸ Apps ▸ Installed apps**, choose QuicFiles and **Uninstall**. Your
   contacts and settings stay, should you install it again.
 

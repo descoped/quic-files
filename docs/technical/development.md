@@ -44,6 +44,7 @@ drawn by `macos-app/scripts/make-icon.swift`.
 | `crates/quicfiles-client` | the client of the control API |
 | `crates/quicfiles-app` | the Windows app (Slint) |
 | `crates/quicfiles-gnome` | the Linux app (GTK 4 and libadwaita) |
+| `crates/quicfiles-update` | the signature of a Windows update: the release workflow makes it, the app checks it |
 | `macos-app` | the macOS app (SwiftUI) |
 | `docs` | these pages |
 | `site` | the site that shows them |
@@ -57,7 +58,8 @@ A release is built on GitHub's machines by
   feed (`appcast.xml`) that installed copies read with [Sparkle](https://sparkle-project.org).
 - **Windows** x64 (built with MSVC, the C runtime linked in; it also runs on Windows on Arm) as an installer and a
   portable zip, with the app, the service, the command line and `cloudflared`, and the update package and feed that
-  installed copies read with [Velopack](https://velopack.io).
+  installed copies read with [Velopack](https://velopack.io). The package is signed with the key that signs the
+  Mac's updates, and an installed copy refuses one whose signature does not check out.
 - **Linux** as a `.deb` and a Flatpak, each for x64 and Arm, with the GNOME app, the service, the command line and
   `cloudflared`. Linux copies do not update themselves.
 
