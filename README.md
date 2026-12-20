@@ -316,8 +316,9 @@ just gnome-shots    # draw the GNOME app's pages to PNGs, light and dark, wide a
 
 `just desktop-build` cross-compiles the Windows build with mingw-w64; the release workflow builds it on Windows
 itself and packs it into the installer with Velopack's `vpk`. The Linux build was run under a virtual display
-in Docker, paired with a second daemon and sent to and from it. A build in `dist/` is not installed and does not update itself: put the three programs in one folder, with
-`cloudflared` beside them or on the PATH for links.
+in Docker, paired with a second daemon and sent to and from it. A build in `dist/`
+is not installed and does not update itself: put the three programs in one folder, with `cloudflared` beside
+them or on the PATH for links.
 
 A new link can take up to a minute before it opens: DNS servers learn the name of a new tunnel slowly, and
 one asked too early remembers "no such site" for a minute.
@@ -373,8 +374,9 @@ Each release:
 2. Optionally, a dry run: Actions > Release > Run workflow builds and signs everything without publishing
    (tick "notarise" to send it to Apple too); what it built is kept as the run's artifacts.
 3. On `main`, run `just release-tag`: the last version check, then it tags `v<version>` and pushes the tag.
-4. The workflow makes a **draft** release with the disk image and its feed, the Windows installer, its update
-   package and feed, the two `.deb` and two Flatpak packages for Linux, and their SHA-256 sums.
+4. The workflow makes a **draft** release with the disk image and its feed, the Windows installer and
+   portable zip, its update package and feed, the two `.deb` and two Flatpak packages for Linux, and their
+   SHA-256 sums.
    Installed copies see nothing yet. Try the downloads, then press Publish on GitHub. (If a run fails after
    the draft was made, delete the draft before running it again: a tag has one release.)
 

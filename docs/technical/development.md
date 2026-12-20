@@ -55,9 +55,9 @@ A release is built on GitHub's machines by
 
 - **The Mac app** as a disk image signed with Descoped's Developer ID and notarised by Apple, and the signed update
   feed (`appcast.xml`) that installed copies read with [Sparkle](https://sparkle-project.org).
-- **Windows** x64 (built with MSVC, the C runtime linked in) as an installer and a portable zip, with the app, the
-  service, the command line and `cloudflared`, and the update package and feed that installed copies read with
-  [Velopack](https://velopack.io).
+- **Windows** x64 (built with MSVC, the C runtime linked in; it also runs on Windows on Arm) as an installer and a
+  portable zip, with the app, the service, the command line and `cloudflared`, and the update package and feed that
+  installed copies read with [Velopack](https://velopack.io).
 - **Linux** as a `.deb` and a Flatpak, each for x64 and Arm, with the GNOME app, the service, the command line and
   `cloudflared`. Linux copies do not update themselves.
 
