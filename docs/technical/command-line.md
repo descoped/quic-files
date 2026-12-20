@@ -6,7 +6,8 @@ order: 8
 
 # The command line
 
-`quicfiles` comes with both apps. It starts the sharing service when it is not running.
+`quicfiles` comes with QuicFiles for Windows and Linux. The Mac app does not include it: on a Mac, build it from
+source with `just build` ([Development](development.md)). It starts the sharing service when it is not running.
 
 ```console
 quicfiles send ~/Documents/Report --allow name@example.com --passphrase --qr --expires 1d
@@ -29,7 +30,7 @@ quicfiles send ~/Documents/Report --allow name@example.com --passphrase --qr --e
 
 | Option | What it does |
 |---|---|
-| `--expires 1d` | How long the link works, at most 30 days. |
+| `--expires 1d` | How long the link works: 1 hour if left out, at most 30 days. Written as `30m`, `2h`, `1d`, `2w` or `1h30m`; months are not read. `--time` of `extend` is written the same way. |
 | `--max-downloads 3` | How many downloads it allows. |
 | `--allow EMAIL` | Only this address may open it, after a PIN sent by email; repeatable, or `*@domain`. |
 | `--passphrase` | Ask for a passphrase too; five wrong ones end the share. |
