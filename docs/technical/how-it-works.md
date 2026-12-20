@@ -17,13 +17,13 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   Cloudflare quick tunnel (`cloudflared`) and an unguessable 256-bit token.
 - **quicfiles**, the command line, asks the service to start, list and stop shares, and starts the service when it
   is not running. See [the command line](command-line.md).
-- **The apps**: QuicFiles for macOS (SwiftUI), which carries the service and `cloudflared` inside it, and QuicFiles
-  for Windows and Linux (Rust and Slint). See [the apps](../apps.md).
+- **The apps**: QuicFiles for macOS (SwiftUI), for Windows (Rust and Slint) and for Linux (Rust, GTK 4 and
+  libadwaita: a GNOME app). Each carries the service and `cloudflared` with it. See [the apps](../apps.md).
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
 - **quicfiles-client** talks to the service, starting it when it is not running; the command line and the Windows and
-  Linux app use it.
+  Linux apps use it.
 
 The apps and the command line talk to the service through its [control API](control-api.md), on `127.0.0.1` only.
 
