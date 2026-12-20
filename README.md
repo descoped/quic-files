@@ -63,7 +63,7 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   Linux too. A link's card shows how far a download has come, and a wrong passphrase is told. Not there yet
   in either: email access for a link, choosing some files of a folder (a folder goes whole), renaming a
   contact, a link's QR code and activity, and the list of ended shares; the command line has the first
-  (`--allow`).
+  (`--allow`). The Windows app does not take a file dropped on its window yet either.
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
@@ -346,11 +346,12 @@ A release is built on GitHub's machines by `.github/workflows/release.yml`, from
   latest published release (never a draft or a prerelease) and download the full package it names,
   `QuicFiles-<version>-full.nupkg`. The installer's name carries no version, so
   `releases/latest/download/QuicFiles-windows-x64-Setup.exe` is always the newest. Nothing is signed with a
-  certificate yet, so Windows warns before the installer first runs (More info, then Run anyway). Unlike the
-  Mac's, a Windows update is not signed: Velopack checks the package against the SHA-256 in
-  `releases.win.json`, and both come from the same release, so whoever could publish a release on this
-  repository could ship an update. The build attestations prove where a file came from, but the updater does
-  not check them yet; signing the packages, or checking the attestation, comes later.
+  certificate yet, so Windows warns before the installer first runs (More info, then Run anyway). The
+  update package is signed with the same update key as the Mac's, by `crates/quicfiles-update`, over the version
+  and the package's SHA-256; the signature is the release file `QuicFiles-<version>-full.nupkg.sig`. An installed
+  copy checks it before Velopack opens the package and again before it installs, and refuses a package that is
+  changed, unsigned, or an older one offered as new. Copies up to 0.3.8 do not check: they take their next update
+  as before, and check from then on.
 - **Linux** is the GNOME app (`crates/quicfiles-gnome`) with the service, the command line and Cloudflare's
   `cloudflared` (the same pinned version and SHA-256), in two packages for x64 and Arm:
   `QuicFiles-<version>-amd64.deb` and `-arm64.deb` for Ubuntu 24.04+ and Debian 13+ (built on Ubuntu 24.04 by

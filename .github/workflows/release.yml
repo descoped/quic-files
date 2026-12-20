@@ -8,6 +8,8 @@ name: Release
 #   windows  QuicFiles for Windows x64 (it also runs on Windows on Arm) with cloudflared, packed by Velopack:
 #            the installer (QuicFiles-windows-x64-Setup.exe), a portable zip, the full update package and the
 #            update feed (releases.win.json) that installed copies read from the latest published release.
+#   windows-signature  the update package's signature (the package's name with .sig), without which installed
+#            copies refuse it. A job of its own, so that the key is nowhere near the packer and its downloads.
 #   deb      the GNOME app for Ubuntu 24.04+ and Debian 13+, with the service, the command line and cloudflared:
 #            QuicFiles-<version>-amd64.deb and -arm64.deb (packaging/deb/build-deb.sh), built on Ubuntu 24.04.
 #   flatpak  the same as a Flatpak bundle for every other distribution, x86_64 and aarch64 (packaging/flatpak),
@@ -28,7 +30,8 @@ name: Release
 #   DEVELOPER_ID_P12_PASSWORD  that .p12's password
 #   ASC_KEY_ID, ASC_ISSUER_ID  the App Store Connect API key that notarises: its id and its issuer
 #   ASC_PRIVATE_KEY            that key's .p8 file, whole
-#   SPARKLE_PRIVATE_KEY        the update key's private half, as Sparkle's `generate_keys -x` writes it
+#   SPARKLE_PRIVATE_KEY        the update key's private half, as Sparkle's `generate_keys -x` writes it; it signs the
+#                              Mac app's updates and the Windows ones
 on:
   push:
     tags: ['v*']
@@ -166,6 +169,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Here it runs as it will on people's machines, with Windows' own files and paths; the pull request's checks
+      # run on Linux.
+      - name: Test the check on updates
+        run: cargo test --locked -p quicfiles-update -p quicfiles-app
+
       # The C runtime is linked in, so the programs start on a Windows without the Visual C++ runtime installed.
       - name: Build the app, the service and the command line
         env:
@@ -227,6 +235,44 @@ jobs:
         with:
           name: windows-x64
           path: dist/windows/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-signature:
+    name: Sign the Windows update
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built before the key is there: no dependency's build script runs with it.
+      - name: Build the signer
+        run: cargo build --release --locked -p quicfiles-update
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: windows-x64
+          path: dist/windows
+
+      # It refuses a key other than the one the app carries, and checks the signature as an installed copy does.
+      - name: Sign the update package
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          target/release/quicfiles-update sign "dist/windows/QuicFiles-$version-full.nupkg" "$version"
+
+      # Only a release's signature leaves this machine: a dry run may be of any branch, and installed copies would
+      # take what it signed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: windows-signature
+          path: dist/windows/*.sig
           if-no-files-found: error
           retention-days: 14
 
@@ -360,7 +406,7 @@ jobs:
   publish:
     name: Draft the GitHub release
     if: github.event_name == 'push'
-    needs: [macos, windows, deb, flatpak]
+    needs: [macos, windows, windows-signature, deb, flatpak]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -391,7 +437,7 @@ jobs:
           [ -f "assets/QuicFiles-$version.dmg" ] || { echo "::error::no notarised disk image for $version"; exit 1; }
           [ -f assets/appcast.xml ] || { echo "::error::no update feed"; exit 1; }
           for f in QuicFiles-windows-x64-Setup.exe QuicFiles-windows-x64-Portable.zip "QuicFiles-$version-full.nupkg" \
-            releases.win.json; do
+            "QuicFiles-$version-full.nupkg.sig" releases.win.json; do
             [ -f "assets/$f" ] || { echo "::error::no $f for Windows"; exit 1; }
           done
           jq -e --arg v "$version" '.Assets | any(.Version == $v and .Type == "Full")' assets/releases.win.json \

@@ -2,7 +2,8 @@
 //! starts and once a day while it runs, Check for Updates… in Settings, and a line across the top when one
 //! is ready, with Install and Restart. [Velopack](https://velopack.io) installed QuicFiles for this user (no
 //! administrator) and installs the updates; it reads its feed (`releases.win.json`) from this repository's
-//! published GitHub releases, so a draft or a prerelease is never offered.
+//! published GitHub releases, so a draft or a prerelease is never offered. Only an update signed with QuicFiles'
+//! update key is taken (`signed.rs`).
 //!
 //! An update replaces the folder the programs run from, and Windows does not let a running program's file
 //! be replaced; so the sharing service is stopped first (its links' cloudflared with it), and only when
@@ -93,10 +94,18 @@ mod windows {
 
     use anyhow::{Context, Result, bail};
     use quicfiles_client::Client;
+    use quicfiles_update::UPDATE_KEY;
     use slint::SharedString;
-    use velopack::{UpdateCheck, UpdateManager, VelopackAsset, sources::GithubSource};
+    use velopack::{
+        UpdateCheck, UpdateManager, VelopackAsset,
+        locator::{LocationContext, auto_locate_app_manifest},
+        sources::GithubSource,
+    };
 
-    use crate::{App, format};
+    use crate::{
+        App, format,
+        signed::{self, Signed},
+    };
 
     /// The releases are read from here: the feed of the latest published ones, no prerelease.
     const REPOSITORY: &str = "https://github.com/descoped/quic-files";
@@ -131,7 +140,20 @@ mod windows {
         // on purpose, as the client does.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        UpdateManager::new(GithubSource::new(REPOSITORY, None, false), None, None).ok()
+        let source = Signed {
+            source: GithubSource::new(REPOSITORY, None, false),
+            key: UPDATE_KEY,
+        };
+        UpdateManager::new(source, None, None).ok()
+    }
+
+    /// Refuses a downloaded update that is not signed, and removes it. Velopack itself asks nothing of a
+    /// package that is on disk.
+    fn check_downloaded(asset: &VelopackAsset) -> Result<()> {
+        // As the update manager finds it.
+        let packages =
+            auto_locate_app_manifest(LocationContext::FromCurrentExe)?.get_packages_dir();
+        signed::check_downloaded(UPDATE_KEY, &packages, asset)
     }
 
     /// Before Velopack replaces or removes the programs: stops a running service, whatever it is doing (the
@@ -183,7 +205,13 @@ mod windows {
                 .as_ref()
                 .and_then(UpdateManager::get_update_pending_restart)
             {
-                self.update_ready(pending);
+                let this = self.clone();
+                // One refused is gone, and the first look downloads it again.
+                self.rt
+                    .spawn_blocking(move || match check_downloaded(&pending) {
+                        Ok(()) => this.update_ready(pending),
+                        Err(e) => this.update_failed(false, &format!("{e:#}")),
+                    });
             }
             let this = self.clone();
             self.rt.spawn(async move {
@@ -254,7 +282,7 @@ mod windows {
         }
 
         fn update_failed(self: &Arc<Self>, asked: bool, error: &str) {
-            let text = format::sentence(&format!("Could not look for a new version: {error}"));
+            let text = format::sentence(&format!("Could not update QuicFiles: {error}"));
             if asked {
                 self.notice(text.clone());
             }
@@ -359,7 +387,8 @@ mod windows {
 
         /// Stops the service, any that runs, and starts Velopack's updater, which waits for this program to
         /// exit (60 seconds at most), installs the update and, with `restart`, opens QuicFiles again. While
-        /// `updating` is set the service is not started again.
+        /// `updating` is set the service is not started again. An update that is not signed stops nothing, and
+        /// is not offered again.
         async fn hand_over(self: &Arc<Self>, restart: bool) -> Result<()> {
             let manager = self.updates.manager.clone().context("no update manager")?;
             let asset = self
@@ -370,6 +399,16 @@ mod windows {
                 .ready
                 .clone()
                 .context("no update is downloaded")?;
+            let downloaded = asset.clone();
+            let checked =
+                tokio::task::spawn_blocking(move || check_downloaded(&downloaded)).await?;
+            if checked.is_err() {
+                self.updates.state.lock().expect("update lock").ready = None;
+                let _ = self
+                    .ui
+                    .upgrade_in_event_loop(|ui| ui.set_update_ready("".into()));
+            }
+            checked?;
             if let Some(client) = Client::connect(false).await? {
                 stop_service(&client).await?;
             }
@@ -392,6 +431,9 @@ mod windows {
         let _ = app
             .ui
             .upgrade_in_event_loop(move |ui| ui.set_update_status(status));
+        // Velopack keeps a package that is on disk already. One that is not signed is removed here, so that it
+        // is downloaded, and then checked as it is.
+        let _ = check_downloaded(&asset);
         manager.download_updates(&update, None)?;
         Ok(Some(asset))
     }
