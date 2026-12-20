@@ -6,7 +6,12 @@
 //! Velopack takes its own updater out of a package at once. [`check_downloaded`] makes it on a package on disk,
 //! which Velopack offers and installs without asking where it came from.
 
-use std::{fs, path::Path, sync::mpsc::Sender};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::Path,
+    sync::mpsc::Sender,
+};
 
 use anyhow::{Context, Result, bail};
 use quicfiles_update::{PublicKey, check, package_name, signature_name};
@@ -61,8 +66,7 @@ impl<S: UpdateSource> Signed<S> {
         self.source
             .download_release_entry(&signature, &signature_file, None)
             .context("cannot get the update's signature")?;
-        let signature =
-            fs::read_to_string(&signature_file).context("the update's signature cannot be read")?;
+        let signature = read_signature(&signature_file)?;
         self.source
             .download_release_entry(asset, local_file, progress)?;
         check(self.key, local_file, &asset.Version, &signature)
@@ -74,14 +78,23 @@ impl<S: UpdateSource> Signed<S> {
 pub fn check_downloaded(key: PublicKey, packages: &Path, asset: &VelopackAsset) -> Result<()> {
     let package = packages.join(expected_name(asset)?);
     let signature_file = packages.join(signature_name(&asset.FileName));
-    let checked = fs::read_to_string(&signature_file)
-        .context("the update's signature cannot be read")
+    let checked = read_signature(&signature_file)
         .and_then(|signature| check(key, &package, &asset.Version, &signature));
     if checked.is_err() {
         let _ = fs::remove_file(&package);
         let _ = fs::remove_file(&signature_file);
     }
     checked
+}
+
+/// The text of a signature file: 88 characters and a line end. No more than a little is read of one that holds
+/// something else; what is cut off there is no signature either.
+fn read_signature(file: &Path) -> Result<String> {
+    let mut text = String::new();
+    File::open(file)
+        .and_then(|f| f.take(1024).read_to_string(&mut text))
+        .context("the update's signature cannot be read")?;
+    Ok(text)
 }
 
 /// The name a package of this version has. The feed gives a name of its own, and Velopack stores the package under
@@ -330,6 +343,16 @@ mod tests {
         fs::remove_file(s.packages().join(signature_name(&asset.FileName))).unwrap();
         assert!(check_downloaded(KEY, &s.packages(), &asset).is_err());
         assert!(!on_disk.exists());
+    }
+
+    /// A release may put anything in the signature's place.
+    #[test]
+    fn little_is_read_of_a_signature_that_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sig");
+        fs::write(&file, "A".repeat(1 << 20)).unwrap();
+        assert_eq!(read_signature(&file).unwrap().len(), 1024);
+        assert!(read_signature(&dir.path().join("none")).is_err());
     }
 
     #[test]
