@@ -154,6 +154,13 @@ impl Direct {
         book.save(&self.home.join("contacts.json"))
     }
 
+    /// Saves what goes on working until the next start if it cannot be saved, so nothing stops for it.
+    fn save_or_log(&self, book: &Book) {
+        if let Err(e) = self.save(book) {
+            crate::log(format!("contacts.json could not be saved: {e:#}"));
+        }
+    }
+
     /// This machine's settings, made with defaults the first time.
     fn me(&self) -> Me {
         let mut book = self.book();
@@ -167,7 +174,7 @@ impl Direct {
             receive_dir: Some(downloads()),
         };
         book.me = Some(me.clone());
-        let _ = self.save(&book);
+        self.save_or_log(&book);
         me
     }
 
@@ -185,31 +192,28 @@ impl Direct {
         let listen = Listen {
             port: Some(me.port),
             public: me.public.map(|ip| SocketAddr::new(ip, me.port)),
-            loopback: false,
+            // The tests never listen on the network.
+            loopback: cfg!(test),
         };
         let (node, inbox) = match Node::bind(key.clone(), &listen).await {
             Ok(bound) => bound,
-            // The usual port is taken by something else: another one, kept from now on. Not when a port is
-            // forwarded by hand: that one is the only way in.
+            // The usual port is taken by something else: another one, kept from now on, once it is known to
+            // work: contacts know the usual one. Not when a port is forwarded by hand: that one is the only
+            // way in.
             Err(e) if me.public.is_none() => {
                 let port = contacts::new_port();
+                let other = Listen {
+                    port: Some(port),
+                    ..listen
+                };
+                let bound = Node::bind(key, &other).await?;
                 crate::log(format!("port {} is taken ({e:#}); using {port}", me.port));
-                {
-                    let mut book = self.book();
-                    if let Some(me) = book.me.as_mut() {
-                        me.port = port;
-                    }
-                    let _ = self.save(&book);
+                let mut book = self.book();
+                if let Some(me) = book.me.as_mut() {
+                    me.port = port;
                 }
-                Node::bind(
-                    key,
-                    &Listen {
-                        port: Some(port),
-                        public: None,
-                        loopback: false,
-                    },
-                )
-                .await?
+                self.save_or_log(&book);
+                bound
             }
             Err(e) => return Err(e),
         };
@@ -299,12 +303,35 @@ impl Direct {
         // A new port or public address takes effect when the node opens again, at once. (Should a transfer
         // have started since the check above, it is not cut off: the change then waits for a restart.)
         if reopen && self.is_idle() {
-            if let Some(node) = self.node.lock().await.take() {
-                node.close().await;
-            }
-            self.start();
+            // In a task of its own: it goes through even when nobody waits for the answer any more.
+            let this = self.clone();
+            self.tasks
+                .spawn(async move { this.reopen(old).await })
+                .await??;
         }
         Ok(self.me_info())
+    }
+
+    /// Opens the node again with the settings as they are now, if it was open or there are contacts. If it
+    /// cannot be, `old` stays, as contacts reach this machine there, and the error says why.
+    async fn reopen(self: &Arc<Self>, old: Me) -> Result<()> {
+        let open = self.node.lock().await.take();
+        if open.is_none() && self.book().contacts.is_empty() {
+            return Ok(());
+        }
+        if let Some(node) = open {
+            node.close().await;
+        }
+        let Err(e) = self.node().await else {
+            return Ok(());
+        };
+        {
+            let mut book = self.book();
+            book.me = Some(old);
+            self.save_or_log(&book);
+        }
+        self.start();
+        Err(e.context("the settings were not changed"))
     }
 
     fn is_idle(&self) -> bool {
@@ -389,15 +416,16 @@ impl Direct {
             }
             contact.last_seen = now_secs();
             let name = contact.name.clone();
-            let _ = self.save(&book);
+            self.save_or_log(&book);
             name
         };
         self.contacts_changed();
         Some(name)
     }
 
-    fn paired(&self, node: &Node, paired: Paired) -> String {
-        let ids: Vec<EndpointId> = {
+    /// Takes the other machine in as a contact, and returns its name, and whether it was saved.
+    fn paired(&self, node: &Node, paired: Paired) -> (String, Result<()>) {
+        let (ids, saved): (Vec<EndpointId>, _) = {
             let mut book = self.book();
             book.add(Contact {
                 id: paired.id,
@@ -406,14 +434,16 @@ impl Direct {
                 paired_at: now_secs(),
                 last_seen: now_secs(),
             });
-            let _ = self.save(&book);
-            book.contacts.iter().map(|c| c.id).collect()
+            let saved = self.save(&book);
+            (book.contacts.iter().map(|c| c.id).collect(), saved)
         };
         node.set_contacts(ids);
         self.contacts_changed();
-        self.book()
+        let name = self
+            .book()
             .contact(&paired.id)
-            .map_or(paired.name, |c| c.name.clone())
+            .map_or(paired.name, |c| c.name.clone());
+        (name, saved)
     }
 
     // MARK: Transfers
@@ -759,9 +789,14 @@ impl Direct {
     fn end_pairing(&self, node: &Node, p: &Pairing, result: Result<Option<Paired>>) {
         let outcome = result.map(|paired| paired.map(|paired| self.paired(node, paired)));
         p.update(|i| match outcome {
-            Ok(Some(name)) => {
+            Ok(Some((name, saved))) => {
                 i.state = PairingState::Done;
-                i.message = Some(format!("{name} is a contact now."));
+                i.message = Some(match saved {
+                    Ok(()) => format!("{name} is a contact now."),
+                    Err(e) => format!(
+                        "{name} is a contact only until QuicFiles restarts: it could not be saved ({e:#})."
+                    ),
+                });
                 i.peer = Some(name);
             }
             Ok(None) => {
@@ -935,7 +970,8 @@ impl Meter {
         };
         let elapsed = self.last_at.elapsed();
         if elapsed >= PROGRESS_EVERY || done == total {
-            let speed = (done.saturating_sub(self.last_done) as f64 / elapsed.as_secs_f64()) as u64;
+            let speed = (done.saturating_sub(self.last_done) as f64
+                / elapsed.as_secs_f64().max(0.001)) as u64;
             self.last_at = Instant::now();
             self.last_done = done;
             let _ = t.events.send(Event::TransferProgress {
@@ -1230,6 +1266,21 @@ mod tests {
         );
     }
 
+    /// A small file can be done within one tick of the clock: its speed is a number still, not an endless one.
+    #[test]
+    fn a_file_done_in_no_time_has_a_speed() {
+        let t = sending(None);
+        let mut events = t.events.subscribe();
+        let mut meter = Meter::new();
+        // Ahead of the clock, so that no time at all has passed.
+        meter.last_at = Instant::now() + Duration::from_secs(60);
+        meter.set(&t, 0, 10);
+        let Ok(Event::TransferProgress { bytes_per_sec, .. }) = events.try_recv() else {
+            panic!("no progress was reported");
+        };
+        assert_eq!(bytes_per_sec, 10_000);
+    }
+
     /// Someone turned away (a stranger with the transfer key whose code did not match) and the next one who
     /// comes: the event about the first must not wipe out the question about the second, or the owner never
     /// sees the code to confirm and the transfer waits for an answer nobody can give.
@@ -1312,6 +1363,41 @@ mod tests {
         .await;
     }
 
+    /// A contact that could not be saved is gone at the next start: the owner is told so, rather than only that
+    /// the other machine is a contact now.
+    #[tokio::test]
+    async fn a_contact_that_could_not_be_saved_is_told() {
+        let home = tempfile::tempdir().unwrap();
+        let direct = new_direct(home.path());
+        let node = loopback_node().await;
+        let end = |name: &str| {
+            let mut events = direct.events.subscribe();
+            let p = direct.add_pairing(PairingRole::Join, None, None).unwrap();
+            let other = Paired {
+                id: quicfiles_secure::SecretKey::generate().public(),
+                name: name.into(),
+                addrs: Vec::new(),
+            };
+            direct.end_pairing(&node, &p, Ok(Some(other)));
+            std::iter::from_fn(|| events.try_recv().ok())
+                .find_map(|e| match e {
+                    Event::PairingUpdated { pairing } if pairing.state == PairingState::Done => {
+                        pairing.message
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(end("Kari's PC"), "Kari's PC is a contact now.");
+
+        // A folder in the file's place, so that nothing can be saved there.
+        std::fs::remove_file(home.path().join("contacts.json")).unwrap();
+        std::fs::create_dir(home.path().join("contacts.json")).unwrap();
+        let message = end("Studio");
+        assert!(message.contains("could not be saved"), "{message}");
+        assert_eq!(direct.contacts().len(), 2, "it is a contact until then");
+    }
+
     #[test]
     fn finds_the_download_folder_the_desktop_names() {
         let home = std::path::Path::new("/home/kari");
@@ -1383,6 +1469,66 @@ mod tests {
             ..me
         };
         assert_eq!(direct.set_me(renamed).await.unwrap().name, "Studio");
+    }
+
+    /// A new port or public address is in use when the answer comes, which says whether the internet reaches
+    /// this machine now; a port that something else holds is an error, and changes nothing.
+    #[tokio::test]
+    async fn a_new_port_is_in_use_or_refused_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let direct = new_direct(home.path());
+        direct.book().add(Contact {
+            id: quicfiles_secure::SecretKey::generate().public(),
+            name: "Kari's PC".into(),
+            addrs: Vec::new(),
+            paired_at: 0,
+            last_seen: 0,
+        });
+        let free_port = || {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            (socket.local_addr().unwrap().port(), socket)
+        };
+        let me = |port, public: Option<&str>| MeInfo {
+            port,
+            public: public.map(|ip| ip.parse().unwrap()),
+            receive_dir: home.path().to_owned(),
+            ..direct.me_info()
+        };
+
+        let port = free_port().0;
+        let saved = direct.set_me(me(port, None)).await.unwrap();
+        assert_eq!(
+            (saved.port, saved.reachable_from_internet),
+            (port, Some(false))
+        );
+        // The same port, now forwarded in the router.
+        let forwarded = direct.set_me(me(port, Some("203.0.113.7"))).await.unwrap();
+        assert_eq!(
+            (forwarded.port, forwarded.reachable_from_internet),
+            (port, Some(true))
+        );
+
+        let (taken, _held) = free_port();
+        let err = direct
+            .set_me(me(taken, Some("203.0.113.7")))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("in use"), "{err:#}");
+        until(|| direct.me_info().reachable_from_internet).await;
+        assert_eq!(direct.me_info(), forwarded, "nothing changed");
+        assert_eq!(
+            Book::load(&home.path().join("contacts.json"))
+                .unwrap()
+                .me
+                .unwrap()
+                .port,
+            port
+        );
+
+        // Without a forwarded port, another one serves as well, and the answer names it.
+        let other = direct.set_me(me(taken, None)).await.unwrap();
+        assert_ne!(other.port, taken);
+        assert_eq!(other.reachable_from_internet, Some(false));
     }
 
     #[tokio::test]

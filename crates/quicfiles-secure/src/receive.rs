@@ -16,8 +16,8 @@ use tokio::{
 
 use crate::{
     ALPN,
-    manifest::{Manifest, hash_file},
-    node::{IncomingPush, Stream, deliver},
+    manifest::{FileEntry, Manifest, hash_file},
+    node::{DECLINED, IncomingPush, Stream, deliver},
     transfer_key::TransferKey,
     verification_code,
     wire::{self, Request, Response},
@@ -92,11 +92,11 @@ pub async fn receive<F: Future<Output = bool>>(
         Response::Data { .. } => bail!("the sender sent data before an offer"),
     };
     manifest.check()?;
+    let mut stream = Stream { conn, tx, rx };
     if !accept(manifest.clone()).await {
-        conn.close(0u32.into(), b"declined");
+        decline(stream).await;
         return Ok(None);
     }
-    let mut stream = Stream { conn, tx, rx };
     let saved = fetch(&manifest, dest, &mut stream, &events).await?;
     Ok(Some(saved))
 }
@@ -113,22 +113,38 @@ impl IncomingPush {
     }
 
     /// Tells the contact no, and closes.
-    pub async fn decline(mut self) {
-        if wire::write(&mut self.stream.tx, &Request::Decline)
-            .await
-            .is_ok()
-        {
-            deliver(&mut self.stream.tx).await;
-        }
-        self.stream.conn.close(0u32.into(), b"declined");
+    pub async fn decline(self) {
+        decline(self.stream).await;
     }
 }
 
-/// Fetches every file of `manifest` that is not already here and whole, checks each, and puts it in place.
+/// Says no to what was offered, and closes.
+async fn decline(mut stream: Stream) {
+    if wire::write(&mut stream.tx, &Request::Decline).await.is_ok() {
+        deliver(&mut stream.tx).await;
+    }
+    stream.conn.close(0u32.into(), DECLINED);
+}
+
+/// Whether `path` is a file of `size` bytes itself: not a folder, nor a link to a file elsewhere.
+fn is_file_of(path: &Path, size: u64) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
+}
+
+/// Whether `entry` is at `target` already, whole. One that cannot be read counts as another file, and stays.
+async fn is_here(target: &Path, entry: &FileEntry) -> Result<bool> {
+    let (target, entry) = (target.to_owned(), entry.clone());
+    Ok(tokio::task::spawn_blocking(move || {
+        is_file_of(&target, entry.size) && hash_file(&target).is_ok_and(|hash| hash == entry.hash)
+    })
+    .await?)
+}
+
 /// Refuses at once when the disk cannot hold what is still to come (less what an earlier try left), rather
-/// than fill it and fail half way. Space is kept free beyond it too.
+/// than fill it and fail half way. Space is kept free beyond it too, as much as for the zip of a shared folder.
+/// It waits for the disk, which may be a slow one on the network.
 fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
-    const MARGIN: u64 = 256 << 20;
+    const MARGIN: u64 = 512 << 20;
     let needed: u64 = manifest
         .files
         .iter()
@@ -137,16 +153,11 @@ fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
                 .path
                 .split('/')
                 .fold(root.to_owned(), |p, part| p.join(part));
-            let have = std::fs::metadata(&target)
-                .ok()
-                .filter(|m| m.len() == entry.size)
-                .map(|m| m.len())
-                .or_else(|| {
-                    std::fs::metadata(part_name(&target, &entry.hash))
-                        .ok()
-                        .map(|m| m.len())
-                })
-                .unwrap_or(0);
+            let have = if is_file_of(&target, entry.size) {
+                entry.size
+            } else {
+                std::fs::metadata(part_name(&target, &entry.hash)).map_or(0, |m| m.len())
+            };
             entry.size.saturating_sub(have)
         })
         .sum();
@@ -163,6 +174,7 @@ fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Fetches every file of `manifest` that is not already here and whole, checks each, and puts it in place.
 async fn fetch(
     manifest: &Manifest,
     dest: &Path,
@@ -175,7 +187,10 @@ async fn fetch(
     } else {
         dest.to_owned()
     };
-    check_space(manifest, &root, dest)?;
+    {
+        let (manifest, root, dest) = (manifest.clone(), root.clone(), dest.to_owned());
+        tokio::task::spawn_blocking(move || check_space(&manifest, &root, &dest)).await??;
+    }
     // Where the first file ended up: its own name, or "name (2)" beside another file of that name.
     let mut first: Option<PathBuf> = None;
     for (index, entry) in manifest.files.iter().enumerate() {
@@ -188,7 +203,7 @@ async fn fetch(
             tokio::fs::create_dir_all(dir).await?;
         }
         // Already here and whole, from an earlier try: nothing to fetch.
-        if target.exists() && hash_of(&target).await? == entry.hash {
+        if is_here(&target, entry).await? {
             first.get_or_insert(target);
             let _ = events.send(ReceiveEvent::Verified { index });
             continue;
@@ -266,15 +281,20 @@ async fn hash_of(path: &Path) -> Result<String> {
 
 /// Where `target` is fetched to until it is whole: "name.<hash>.quicfiles-part". The start of the file's
 /// hash means only a part of this same file is resumed, never one left by another file of the same name.
-/// The name is cut short, on a character, so the whole stays within the 255 bytes a file name may have.
 fn part_name(target: &Path, hash: &str) -> PathBuf {
     let suffix = format!(".{}{PART}", &hash[..hash.len().min(8)]);
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let mut cut = name.len().min(255 - suffix.len());
+    target.with_file_name(fitted(&name, &suffix))
+}
+
+/// `name` and then `suffix`, the name cut short, on a character, so that the whole stays within the 255 bytes
+/// a file name may have.
+fn fitted(name: &str, suffix: &str) -> String {
+    let mut cut = name.len().min(255usize.saturating_sub(suffix.len()));
     while !name.is_char_boundary(cut) {
         cut -= 1;
     }
-    target.with_file_name(format!("{}{suffix}", &name[..cut]))
+    format!("{}{suffix}", &name[..cut])
 }
 
 /// Fails when anything between `dest` and `path` is a symbolic link: writing through one would put a
@@ -298,31 +318,25 @@ async fn refuse_links(dest: &Path, path: &Path) -> Result<()> {
 
 /// `path`, or "name (2).ext" and so on when something different is there already: nothing is overwritten.
 fn free_name(path: &Path) -> PathBuf {
-    if !path.exists() {
+    // A link is something too, also one that leads nowhere.
+    let is_free = |p: &Path| std::fs::symlink_metadata(p).is_err();
+    if is_free(path) {
         return path.to_owned();
     }
-    let stem = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let ext = path
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // The extension stays whole, unless it is so long that it is none.
+    let dot = name.rfind('.').filter(|at| *at > 0 && name.len() - at < 64);
+    let (stem, ext) = name.split_at(dot.unwrap_or(name.len()));
     (2..)
-        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .map(|n| path.with_file_name(fitted(stem, &format!(" ({n}){ext}"))))
+        .find(|p| is_free(p))
         .expect("some name is free")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        manifest::FileEntry,
-        node::{Listen, Node},
-    };
+    use crate::node::{Listen, Node};
     use iroh::SecretKey;
 
     /// How a sender breaks the protocol, or not.
@@ -507,6 +521,44 @@ mod tests {
         assert_eq!(names_in(dest.path()), ["report.pdf"]);
     }
 
+    /// A folder with the file's name is left alone and the file is saved beside it, also when it comes in two
+    /// tries: the second still finds the part the first one left.
+    #[tokio::test]
+    async fn a_folder_of_the_same_name_is_left_alone() {
+        let dest = tempfile::tempdir().unwrap();
+        let content = content();
+        std::fs::create_dir(dest.path().join("report.pdf")).unwrap();
+        let (got, _) = fetch_from(Sends::CutOffAfter(300_000), &content, dest.path()).await;
+        assert!(got.unwrap_err().to_string().contains("in the middle"));
+
+        let (got, asked) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+        let saved = got.unwrap().unwrap();
+        assert_eq!(asked, [300_000]);
+        assert_eq!(saved, dest.path().join("report (2).pdf"));
+        assert_eq!(std::fs::read(saved).unwrap(), content);
+        assert!(dest.path().join("report.pdf").is_dir());
+        assert_eq!(names_in(dest.path()), ["report (2).pdf", "report.pdf"]);
+    }
+
+    /// A link with the file's name is not the file, whether it leads to the same content elsewhere or nowhere:
+    /// it stays as it is, and the file is saved beside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_of_the_same_name_is_left_alone() {
+        let outside = tempfile::tempdir().unwrap();
+        let content = content();
+        let same = outside.path().join("same.pdf");
+        std::fs::write(&same, &content).unwrap();
+        for aim in [same, outside.path().join("nothing")] {
+            let dest = tempfile::tempdir().unwrap();
+            let link = dest.path().join("report.pdf");
+            std::os::unix::fs::symlink(&aim, &link).unwrap();
+            let (got, _) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+            assert_eq!(got.unwrap().unwrap(), dest.path().join("report (2).pdf"));
+            assert_eq!(std::fs::read_link(&link).unwrap(), aim);
+        }
+    }
+
     /// The same file, already here and whole, is not fetched again, nor saved a second time beside itself.
     #[tokio::test]
     async fn a_file_already_here_and_whole_is_not_fetched_again() {
@@ -517,6 +569,35 @@ mod tests {
         assert!(asked.is_empty(), "{asked:?}");
         assert_eq!(got.unwrap().unwrap(), dest.path().join("report.pdf"));
         assert_eq!(names_in(dest.path()), ["report.pdf"]);
+    }
+
+    /// A name as long as a file name may be, taken already: the name beside it is cut to fit, on a character,
+    /// and keeps its extension.
+    #[test]
+    fn a_long_name_that_is_taken_still_gets_one_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, beside) in [
+            (
+                format!("{}ø.bin", "x".repeat(249)),
+                format!("{} (2).bin", "x".repeat(247)),
+            ),
+            (
+                format!("{}øøø.bin", "x".repeat(245)),
+                format!("{}ø (2).bin", "x".repeat(245)),
+            ),
+            (
+                format!("a.{}", "x".repeat(253)),
+                format!("a.{} (2)", "x".repeat(249)),
+            ),
+        ] {
+            assert_eq!(name.len(), 255);
+            let taken = dir.path().join(&name);
+            std::fs::write(&taken, "old").unwrap();
+            let free = free_name(&taken);
+            assert_eq!(free, dir.path().join(beside));
+            std::fs::write(&free, "new").unwrap();
+            assert_eq!(std::fs::read_to_string(&taken).unwrap(), "old");
+        }
     }
 
     #[test]

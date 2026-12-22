@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 const PREFIX: &str = "qf1-";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferKey {
     /// The sender's public key; the connection is refused unless the other end proves it holds the key.
     pub sender: EndpointId,
@@ -26,6 +26,16 @@ impl TransferKey {
         self.addrs
             .iter()
             .fold(EndpointAddr::new(self.sender), |a, ip| a.with_ip_addr(*ip))
+    }
+}
+
+/// Without the secret, so that it cannot end up in a log.
+impl std::fmt::Debug for TransferKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransferKey")
+            .field("sender", &self.sender)
+            .field("addrs", &self.addrs)
+            .finish_non_exhaustive()
     }
 }
 
@@ -113,6 +123,26 @@ mod tests {
                 .parse::<crate::Invite>()
                 .is_err()
         );
+    }
+
+    /// What `{:?}` prints, in a log or a panic, does not hold the secret that lets someone in.
+    #[test]
+    fn debug_leaves_out_the_secret() {
+        let transfer_key = TransferKey {
+            sender: iroh::SecretKey::generate().public(),
+            addrs: vec!["192.168.1.10:4433".parse().unwrap()],
+            token: [201; 16],
+        };
+        let invite = crate::Invite {
+            inviter: transfer_key.sender,
+            addrs: transfer_key.addrs.clone(),
+            token: [201; 16],
+            name: "Kari's PC".into(),
+        };
+        for text in [format!("{transfer_key:?}"), format!("{invite:?}")] {
+            assert!(text.contains("192.168.1.10:4433"), "{text}");
+            assert!(!text.contains("201, 201"), "{text}");
+        }
     }
 
     #[test]
