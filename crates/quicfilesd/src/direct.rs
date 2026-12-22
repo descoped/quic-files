@@ -189,27 +189,23 @@ impl Direct {
         };
         let (node, inbox) = match Node::bind(key.clone(), &listen).await {
             Ok(bound) => bound,
-            // The usual port is taken by something else: another one, kept from now on. Not when a port is
-            // forwarded by hand: that one is the only way in.
+            // The usual port is taken by something else: another one, kept from now on, once it is known to
+            // work: contacts know the usual one. Not when a port is forwarded by hand: that one is the only
+            // way in.
             Err(e) if me.public.is_none() => {
                 let port = contacts::new_port();
+                let other = Listen {
+                    port: Some(port),
+                    ..listen
+                };
+                let bound = Node::bind(key, &other).await?;
                 crate::log(format!("port {} is taken ({e:#}); using {port}", me.port));
-                {
-                    let mut book = self.book();
-                    if let Some(me) = book.me.as_mut() {
-                        me.port = port;
-                    }
-                    let _ = self.save(&book);
+                let mut book = self.book();
+                if let Some(me) = book.me.as_mut() {
+                    me.port = port;
                 }
-                Node::bind(
-                    key,
-                    &Listen {
-                        port: Some(port),
-                        public: None,
-                        loopback: false,
-                    },
-                )
-                .await?
+                let _ = self.save(&book);
+                bound
             }
             Err(e) => return Err(e),
         };
