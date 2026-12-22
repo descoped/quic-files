@@ -12,7 +12,7 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use quicfiles_core::control::{self, ControlInfo};
 use slint::{ComponentHandle, SharedString, platform::WindowEvent};
 
-use crate::{App, AppWindow, Client, wire};
+use crate::{App, AppWindow, Client, history::Store, wire};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -65,7 +65,7 @@ pub fn window_with_service(
 ) -> (AppWindow, Arc<App>, Asked) {
     let ui = AppWindow::new().unwrap();
     ui.show().unwrap();
-    let app = App::new(&ui, rt.handle());
+    let app = App::new(&ui, rt.handle(), Store::default());
     wire(&ui, &app);
     let (port, asked) = service(answer);
     *app.client.write().unwrap() = Some(client(rt, port));

@@ -12,6 +12,7 @@ mod activity;
 mod contacts;
 mod folder;
 mod format;
+mod history;
 mod qr;
 #[cfg(any(windows, test))]
 mod signed;
@@ -57,6 +58,8 @@ struct Data {
     pairings: BTreeMap<String, PairingInfo>,
     links: Links,
     activity: activity::Activity,
+    /// The links that ended, the newest first.
+    ended: Vec<history::EndedShare>,
     questions: Questions,
 }
 
@@ -69,6 +72,8 @@ enum Effect {
     Show(i32),
     /// Ask the service again whether it can be reached from the internet.
     RefreshReach,
+    /// Something is over: keep it for the next launch.
+    Save,
 }
 
 impl Data {
@@ -94,6 +99,7 @@ impl Data {
                 }
                 if transfer.state.is_finished() {
                     self.speeds.remove(&transfer.id);
+                    effects.push(Effect::Save);
                 }
                 self.transfers.insert(transfer.id.clone(), transfer);
             }
@@ -133,8 +139,10 @@ impl Data {
             // The rest is about links.
             event => {
                 self.activity.follow(&event, &self.links);
-                if let Event::ShareEnded { id, .. } = &event {
-                    self.activity.end(id);
+                if let Event::ShareEnded { id, reason } = &event
+                    && self.end_link(id, (*reason).into())
+                {
+                    effects.push(Effect::Save);
                 }
                 effects.extend(
                     self.links
@@ -173,6 +181,7 @@ struct App {
     ui: slint::Weak<AppWindow>,
     client: RwLock<Option<Client>>,
     data: Mutex<Data>,
+    history: history::Store,
     notice_seq: Mutex<u64>,
     #[cfg(windows)]
     updates: updates::Updates,
@@ -186,8 +195,9 @@ fn main() -> Result<()> {
     updates::startup();
     let rt = tokio::runtime::Runtime::new()?;
     let ui = AppWindow::new()?;
-    let app = App::new(&ui, rt.handle());
+    let app = App::new(&ui, rt.handle(), history::Store::open());
     wire(&ui, &app);
+    app.render();
     rt.spawn(follow(app.clone()));
     app.start_updates();
     ui.run()?;
@@ -282,12 +292,13 @@ async fn follow(app: Arc<App>) {
 }
 
 impl App {
-    fn new(ui: &AppWindow, rt: &tokio::runtime::Handle) -> Arc<Self> {
+    fn new(ui: &AppWindow, rt: &tokio::runtime::Handle, history: history::Store) -> Arc<Self> {
         Arc::new(App {
             rt: rt.clone(),
             ui: ui.as_weak(),
             client: RwLock::default(),
-            data: Mutex::default(),
+            data: Mutex::new(Data::kept(&history)),
+            history,
             notice_seq: Mutex::default(),
             #[cfg(windows)]
             updates: updates::Updates::new(),
@@ -360,24 +371,27 @@ impl App {
             client.pairings(),
             client.me(),
         )?;
-        {
+        let over = {
             let mut d = self.data.lock().expect("data lock");
+            let mut over = transfers.iter().any(|t| t.state.is_finished());
             // What was under way here and the service no longer has, it lost when it stopped.
             let running: HashSet<&str> = transfers.iter().map(|t| t.id.as_str()).collect();
             for t in d.transfers.values_mut() {
                 if !t.state.is_finished() && !running.contains(t.id.as_str()) {
                     t.state = TransferState::Failed;
                     t.message = Some("The sharing service stopped before it finished.".into());
+                    over = true;
                 }
             }
             d.transfers
                 .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
-            for share in &shares {
-                d.activity.started(share);
-            }
-            d.links.load(shares);
+            over |= d.load_links(shares);
             d.contacts = contacts;
             d.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
+            over
+        };
+        if over {
+            self.history.save(&self.data);
         }
         self.show_me(me, true);
         self.render();
@@ -425,6 +439,7 @@ impl App {
                     let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_page(page));
                 }
                 Effect::RefreshReach => self.refresh_reach(),
+                Effect::Save => self.history.save(&self.data),
             }
         }
         self.render();
@@ -463,6 +478,7 @@ impl App {
                 .chain(d.contacts.iter().map(|c| c.name.clone().into()))
                 .collect();
         let links = d.link_rows();
+        let ended = d.ended_rows();
         drop(d);
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
             if let Some(m) = refresh(&ui.get_transfers(), transfers) {
@@ -484,6 +500,9 @@ impl App {
             }
             if let Some(m) = refresh(&ui.get_links(), links) {
                 ui.set_links(m);
+            }
+            if let Some(m) = refresh(&ui.get_ended(), ended) {
+                ui.set_ended(m);
             }
         });
     }
@@ -950,6 +969,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             .expect("data lock")
             .transfers
             .remove(id.as_str());
+        this.history.save(&this.data);
         this.render();
     });
     let this = app.clone();
@@ -959,6 +979,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             .expect("data lock")
             .transfers
             .retain(|_, t| !t.state.is_finished());
+        this.history.save(&this.data);
         this.render();
     });
 
@@ -996,6 +1017,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         this.act(move |c| async move { c.remove_contact(&id).await });
     });
     contacts::wire(ui, app);
+    history::wire(ui, app);
     ui.on_qr(|link| qr::image(&link));
     let this = app.clone();
     ui.on_stop_link(move |id| {
@@ -1476,7 +1498,7 @@ mod window_tests {
         let ui = AppWindow::new().unwrap();
         ui.show().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        wire(&ui, &App::new(&ui, rt.handle()));
+        wire(&ui, &App::new(&ui, rt.handle(), history::Store::default()));
         ui.set_receive_transfer_key("qf1-example".into());
         ui.set_receive_dir("/home/example/Downloads".into());
         ui.set_join_invite("qf1p-example".into());

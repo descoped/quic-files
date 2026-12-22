@@ -5635,6 +5635,7 @@ dependencies = [
  "quicfiles-update",
  "rfd",
  "rustls",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",

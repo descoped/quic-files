@@ -71,6 +71,17 @@ export struct LinkRow {
     activity: string,
 }
 
+// A link that has ended.
+export struct EndedRow {
+    id: string,
+    name: string,
+    path: string,
+    // Why it ended, and when.
+    summary: string,
+    detail: string,
+    activity: string,
+}
+
 global Look {
     out property <color> green: #2e9d52;
     // Information: what someone should know, nothing wrong
@@ -542,6 +553,87 @@ component QrBox inherits HorizontalLayout {
     }
 }
 
+// What happened to a link, the oldest first.
+component ActivityList inherits VerticalLayout {
+    in property <string> text;
+    horizontal-stretch: 1;
+    alignment: start;
+    spacing: 4px;
+    Text {
+        text: "Activity";
+        font-weight: 700;
+    }
+    Secondary {
+        text: root.text;
+    }
+}
+
+// A link that has ended: in a line, and when opened, what happened to it and what can be done.
+component EndedCard inherits Card {
+    in property <EndedRow> e;
+    in property <bool> opened;
+    // Its file or folder is still where it was.
+    in property <bool> there;
+    callback open-close();
+    callback share-again();
+    callback open-folder();
+    callback forget();
+
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Text {
+                text: root.e.name;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Secondary {
+                text: root.e.summary;
+            }
+        }
+        Button {
+            text: root.opened ? "Hide Details" : "Details";
+            clicked => {
+                root.open-close();
+            }
+        }
+    }
+    if root.opened: Secondary {
+        text: root.e.detail;
+    }
+    if root.opened: ActivityList {
+        text: root.e.activity;
+    }
+    if root.opened && !root.there: Text {
+        text: "It is no longer where it was.";
+    }
+    if root.opened: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: "Share Again…";
+            primary: true;
+            enabled: root.there;
+            clicked => {
+                root.share-again();
+            }
+        }
+        Button {
+            text: "Open Folder";
+            clicked => {
+                root.open-folder();
+            }
+        }
+        Button {
+            text: "Remove from History";
+            clicked => {
+                root.forget();
+            }
+        }
+    }
+}
+
 // Another name for a contact.
 component RenameBox inherits VerticalLayout {
     in property <string> name;
@@ -648,6 +740,9 @@ export component AppWindow inherits Window {
     in property <[PairingRow]> pairings;
     in property <int> pairings-asking;
     in property <[LinkRow]> links;
+    in property <[EndedRow]> ended;
+    // The ended link whose details show, by id; empty when none does.
+    property <string> ended-open;
     in-out property <string> join-invite;
 
     in-out property <string> me-name;
@@ -696,6 +791,12 @@ export component AppWindow inherits Window {
     // The text as a QR code; an empty picture when it cannot be one.
     pure callback qr(string) -> image;
     callback more-downloads(string);
+    callback forget-ended(string);
+    callback clear-ended();
+    // Shares the file or folder at this path again, on the Send page.
+    callback share-again(string);
+    // Whether there still is a file or folder at this path.
+    pure callback still-there(string) -> bool;
     callback more-time(string);
     callback choose-me-dir();
     callback save-me();
@@ -1236,16 +1337,8 @@ export component AppWindow inherits Window {
                         if l.curl == "": QrBox {
                             code: root.qr(l.link);
                         }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 4px;
-                            Text {
-                                text: "Activity";
-                                font-weight: 700;
-                            }
-                            Secondary {
-                                text: l.activity;
-                            }
+                        ActivityList {
+                            text: l.activity;
                         }
                     }
                     HorizontalLayout {
@@ -1269,6 +1362,36 @@ export component AppWindow inherits Window {
                                 root.copy(l.sha256);
                             }
                         }
+                    }
+                }
+                if root.ended.length > 0: HorizontalLayout {
+                    padding-top: 10px;
+                    Heading {
+                        text: "Ended";
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Clear History";
+                        clicked => {
+                            root.clear-ended();
+                        }
+                    }
+                }
+                for e in root.ended: EndedCard {
+                    e: e;
+                    opened: root.ended-open == e.id;
+                    there: self.opened && root.still-there(e.path);
+                    open-close => {
+                        root.ended-open = self.opened ? "" : e.id;
+                    }
+                    share-again => {
+                        root.share-again(e.path);
+                    }
+                    open-folder => {
+                        root.open(e.path);
+                    }
+                    forget => {
+                        root.forget-ended(e.id);
                     }
                 }
             }

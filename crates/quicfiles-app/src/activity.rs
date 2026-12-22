@@ -6,11 +6,12 @@ use quicfiles_core::{
     api::{Event, ShareInfo},
     follow::Links,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::format;
 
 /// One thing that happened to a link.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     /// Unix seconds.
     pub at: u64,
