@@ -19,12 +19,23 @@ use crate::{
 const PREFIX: &str = "qf1p-";
 
 /// What the inviter gives the other side: its key, where it can be reached, a one-time secret, and its name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     pub inviter: EndpointId,
     pub addrs: Vec<SocketAddr>,
     pub token: [u8; 16],
     pub name: String,
+}
+
+/// Without the secret, so that it cannot end up in a log.
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("inviter", &self.inviter)
+            .field("addrs", &self.addrs)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Display for Invite {
