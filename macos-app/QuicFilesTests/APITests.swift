@@ -226,6 +226,16 @@ struct FolderSelectionTests {
         }
     }
 
+    /// Cancel, or another folder in the form: the rest of a large folder is not read for nobody.
+    @Test func readingStopsWhenItIsCancelled() async throws {
+        let selection = FolderSelection(folder: try trip())
+        let loading = Task { await selection.load() }
+        loading.cancel()
+        await loading.value
+        #expect(selection.root == nil)
+        #expect(selection.loadError == nil)
+    }
+
     /// A named pipe (or a socket, or a device) is no file: the service shares only regular files, so the
     /// chooser must not offer it, nor count it.
     @Test func onlyRegularFilesAreOffered() async throws {
