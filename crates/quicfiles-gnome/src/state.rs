@@ -674,7 +674,8 @@ impl LinkKind {
         }
     }
 
-    /// Whether nothing passes through a server: shown green, else blue (information).
+    /// Whether nothing passes through a server: shown green, else blue (information), or as a warning for a
+    /// plain link.
     pub fn private(self) -> bool {
         matches!(self, LinkKind::Network | LinkKind::Local)
     }
