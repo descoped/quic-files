@@ -534,6 +534,13 @@ export component AppWindow inherits Window {
     in property <string> status;
     in property <string> notice;
     in property <bool> busy;
+    // The service is asked to connect with the transfer key, or to join with the invite: once at a time.
+    in property <bool> receiving;
+    in property <bool> joining;
+    property <bool> can-receive: root.receive-transfer-key != "" && root.receive-dir != "" && !root.receiving;
+    property <bool> can-join: root.join-invite != "" && !root.joining;
+    // The system's dialog for a file or folder is open: the buttons that open one are off until it closes.
+    in property <bool> choosing;
 
     in-out property <string> send-path;
     in-out property <SendKind> send-kind: SendKind.link;
@@ -707,12 +714,15 @@ export component AppWindow inherits Window {
 
             if root.notice != "": Rectangle {
                 background: Look.orange.with-alpha(0.18);
-                height: 36px;
-                Text {
-                    x: 16px;
-                    width: parent.width - 32px;
-                    text: root.notice;
-                    overflow: elide;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 9px;
+                    padding-bottom: 9px;
+                    Text {
+                        text: root.notice;
+                        wrap: word-wrap;
+                    }
                 }
             }
 
@@ -725,12 +735,14 @@ export component AppWindow inherits Window {
                     alignment: start;
                     Button {
                         text: "Choose File…";
+                        enabled: !root.choosing;
                         clicked => {
                             root.choose-file();
                         }
                     }
                     Button {
                         text: "Choose Folder…";
+                        enabled: !root.choosing;
                         clicked => {
                             root.choose-folder();
                         }
@@ -857,7 +869,9 @@ export component AppWindow inherits Window {
                         text <=> root.receive-transfer-key;
                         placeholder-text: "qf1-…";
                         accepted => {
-                            root.receive();
+                            if root.can-receive {
+                                root.receive();
+                            }
                         }
                     }
                     Button {
@@ -881,6 +895,7 @@ export component AppWindow inherits Window {
                     }
                     Button {
                         text: "Change…";
+                        enabled: !root.choosing;
                         clicked => {
                             root.choose-receive-dir();
                         }
@@ -891,7 +906,7 @@ export component AppWindow inherits Window {
                     Button {
                         text: "Connect";
                         primary: true;
-                        enabled: root.receive-transfer-key != "" && root.receive-dir != "";
+                        enabled: root.can-receive;
                         clicked => {
                             root.receive();
                         }
@@ -967,12 +982,14 @@ export component AppWindow inherits Window {
                         text <=> root.join-invite;
                         placeholder-text: "Or paste an invite you were given (qf1p-…)";
                         accepted => {
-                            root.join();
+                            if root.can-join {
+                                root.join();
+                            }
                         }
                     }
                     Button {
                         text: "Join";
-                        enabled: root.join-invite != "";
+                        enabled: root.can-join;
                         clicked => {
                             root.join();
                         }
@@ -1125,6 +1142,7 @@ export component AppWindow inherits Window {
                         }
                         Button {
                             text: "Change…";
+                            enabled: !root.choosing;
                             clicked => {
                                 root.choose-me-dir();
                             }
