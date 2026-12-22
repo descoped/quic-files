@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod access;
+mod folder;
 mod format;
 #[cfg(any(windows, test))]
 mod signed;
@@ -780,14 +781,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     let clipboard = Rc::new(RefCell::new(None));
 
     let weak = ui.as_weak();
-    ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::set_send_path));
+    ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::invoke_take));
     let weak = ui.as_weak();
     ui.on_choose_folder(move || {
-        choose(
-            &weak,
-            AsyncFileDialog::pick_folder,
-            AppWindow::set_send_path,
-        )
+        choose(&weak, AsyncFileDialog::pick_folder, AppWindow::invoke_take)
     });
     let weak = ui.as_weak();
     ui.on_choose_receive_dir(move || {
@@ -801,6 +798,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_choose_me_dir(move || choose(&weak, AsyncFileDialog::pick_folder, AppWindow::set_me_dir));
 
     ui.on_email_problem(|typed| access::problem(&typed).into());
+    let chooser = folder::Chooser::wire(ui, &app.rt);
     let (weak, this) = (ui.as_weak(), app.clone());
     ui.on_send(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -808,14 +806,21 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         if !ui.get_send_problem().is_empty() {
             return;
         }
-        let path = PathBuf::from(ui.get_send_path().as_str());
+        let Some(include) = chooser.include() else {
+            return;
+        };
+        let taken = ui.get_send_path();
+        let path = PathBuf::from(taken.as_str());
         let busy = Busy::new(&ui, AppWindow::set_busy);
         let weak = weak.clone();
         let done = move |page: Option<i32>| {
             drop(busy);
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                if let Some(page) = page {
-                    ui.set_send_path(SharedString::new());
+                // Another file or folder taken meanwhile stays.
+                if let Some(page) = page
+                    && ui.get_send_path() == taken
+                {
+                    ui.invoke_take(SharedString::new());
                     ui.set_link_passphrase(SharedString::new());
                     ui.set_page(page);
                 }
@@ -824,13 +829,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         if ui.get_send_kind() == SendKind::Direct {
             let to = this.contact_id(ui.get_recipient_index());
             this.act(move |client| async move {
-                let sent = client
-                    .send_direct(&SendDirect {
-                        path,
-                        include: Vec::new(),
-                        to,
-                    })
-                    .await;
+                let sent = client.send_direct(&SendDirect { path, include, to }).await;
                 done(sent.is_ok().then_some(PAGE_TRANSFERS));
                 sent.map(drop)
             });
@@ -857,7 +856,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                         allow,
                         passphrase,
                         local: false,
-                        include: Vec::new(),
+                        include,
                         open: false,
                         network,
                     })
@@ -1303,27 +1302,16 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
-    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::platform::{Key, PointerEventButton};
 
     use super::*;
+    use crate::testing::{press, shown};
 
     pub(crate) fn window() -> AppWindow {
         i_slint_backend_testing::init_no_event_loop();
         let ui = AppWindow::new().unwrap();
         ui.show().unwrap();
         ui
-    }
-
-    fn press(ui: &AppWindow, key: impl Into<SharedString>) {
-        let text = key.into();
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    }
-
-    fn shown(ui: &AppWindow, text: &str) -> usize {
-        ElementHandle::find_by_accessible_label(ui, text).count()
     }
 
     #[test]

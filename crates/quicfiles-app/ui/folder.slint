@@ -1,0 +1,238 @@
+import { Button, ListView, Palette, Spinner } from "std-widgets.slint";
+
+// The folder to be sent: not a folder, being read, unreadable, or its files listed.
+export enum FolderState { none, reading, failed, ready }
+
+// How much of a file or folder is chosen.
+export enum Tick { nothing, some, all }
+
+export struct FolderInfo {
+    state: FolderState,
+    // Why the folder could not be read.
+    error: string,
+    summary: string,
+    // How many files it holds, and how many of them are chosen.
+    files: int,
+    chosen: int,
+}
+
+// A file or folder in the tree, as deep in it as `depth` says.
+export struct FolderRow {
+    node: int,
+    name: string,
+    depth: int,
+    folder: bool,
+    expanded: bool,
+    tick: Tick,
+    size: string,
+}
+
+component TickBox inherits Rectangle {
+    in property <Tick> tick;
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    border-width: root.tick == Tick.nothing ? 1px : 0px;
+    border-color: Palette.foreground.with-alpha(0.6);
+    background: root.tick == Tick.nothing ? transparent : Palette.accent-background;
+    // Pictures, not a Path: Slint's software renderer, used where there is no OpenGL, draws no paths.
+    if root.tick == Tick.all: Image {
+        width: 10px;
+        height: 8px;
+        source: @image-url("tick.svg");
+        colorize: Palette.accent-foreground;
+        accessible-role: none;
+    }
+    if root.tick == Tick.some: Rectangle {
+        width: 8px;
+        height: 2px;
+        background: Palette.accent-foreground;
+    }
+}
+
+// The tree of a folder with a tick box on every file and folder, to send all of it or a part.
+// Tab reaches the list; the arrow keys go through it and open and close folders, and Space ticks.
+export component FolderChooser inherits VerticalLayout {
+    in property <FolderInfo> info;
+    in property <[FolderRow]> rows;
+    callback toggle(int);
+    callback expand(int);
+    callback choose-all();
+    callback choose-none();
+
+    property <length> row-height: 28px;
+    property <int> current: 0;
+
+    function go(to: int) {
+        root.current = clamp(to, 0, root.rows.length - 1);
+        if root.current * root.row-height < -list.content-y {
+            list.content-y = -root.current * root.row-height;
+        } else if (root.current + 1) * root.row-height > list.visible-height - list.content-y {
+            list.content-y = list.visible-height - (root.current + 1) * root.row-height;
+        }
+    }
+
+    spacing: 6px;
+
+    if root.info.state == FolderState.reading: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Spinner {
+            indeterminate: true;
+            width: 18px;
+            height: 18px;
+        }
+        Text {
+            text: "Reading the folder…";
+            opacity: 0.7;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.info.state == FolderState.failed: Text {
+        text: root.info.error;
+        wrap: word-wrap;
+    }
+
+    if root.info.state == FolderState.ready: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.info.summary;
+            opacity: 0.7;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Button {
+            text: "All";
+            enabled: root.info.chosen < root.info.files;
+            clicked => {
+                root.choose-all();
+            }
+        }
+        Button {
+            text: "None";
+            enabled: root.info.chosen > 0;
+            clicked => {
+                root.choose-none();
+            }
+        }
+    }
+
+    if root.info.state == FolderState.ready && root.rows.length == 0: Text {
+        text: "The folder is empty.";
+        opacity: 0.7;
+    }
+
+    // Always there, as the keyboard's part names it; of no height while there is nothing to list.
+    Rectangle {
+        height: root.rows.length > 0 ? min(240px, root.rows.length * root.row-height + 4px) : 0px;
+        visible: root.rows.length > 0;
+        background: Palette.background;
+        border-width: focus.has-focus ? 2px : 1px;
+        border-color: focus.has-focus ? Palette.accent-background : Palette.border;
+        border-radius: 6px;
+        clip: true;
+
+        focus := FocusScope {
+            enabled: root.rows.length > 0;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Files to send";
+            key-pressed(event) => {
+                if root.current >= root.rows.length {
+                    root.current = 0;
+                }
+                if event.text == Key.DownArrow {
+                    root.go(root.current + 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.go(root.current - 1);
+                    return accept;
+                }
+                if event.text == Key.Space {
+                    root.toggle(root.rows[root.current].node);
+                    return accept;
+                }
+                if (event.text == Key.RightArrow && root.rows[root.current].folder && !root.rows[root.current].expanded) || (event.text == Key.LeftArrow && root.rows[root.current].expanded) {
+                    root.expand(root.rows[root.current].node);
+                    return accept;
+                }
+                reject
+            }
+
+            list := ListView {
+                x: 2px;
+                y: 2px;
+                width: parent.width - 4px;
+                height: parent.height - 4px;
+                for row[i] in root.rows: Rectangle {
+                    height: root.row-height;
+                    background: focus.has-focus && root.current == i ? Palette.accent-background.with-alpha(0.2) : touch.has-hover ? Palette.control-background : transparent;
+                    accessible-role: checkbox;
+                    accessible-label: row.name + ", " + row.size;
+                    accessible-checkable: true;
+                    accessible-checked: row.tick != Tick.nothing;
+                    accessible-expandable: row.folder;
+                    accessible-expanded: row.expanded;
+                    accessible-action-default => {
+                        root.toggle(row.node);
+                    }
+                    accessible-action-expand => {
+                        root.expand(row.node);
+                    }
+
+                    touch := TouchArea {
+                        clicked => {
+                            root.current = i;
+                            focus.focus();
+                            root.toggle(row.node);
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px + row.depth * 20px;
+                        padding-right: 14px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 16px;
+                            if row.folder: Image {
+                                width: 10px;
+                                height: 10px;
+                                source: row.expanded ? @image-url("open.svg") : @image-url("closed.svg");
+                                colorize: Palette.foreground.with-alpha(0.7);
+                                accessible-role: none;
+                            }
+                            if row.folder: TouchArea {
+                                clicked => {
+                                    root.current = i;
+                                    focus.focus();
+                                    root.expand(row.node);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            TickBox {
+                                tick: row.tick;
+                            }
+                        }
+                        Text {
+                            text: row.name;
+                            opacity: row.tick == Tick.nothing ? 0.6 : 1;
+                            font-weight: row.folder ? 600 : 400;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        Text {
+                            text: row.size;
+                            opacity: 0.7;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

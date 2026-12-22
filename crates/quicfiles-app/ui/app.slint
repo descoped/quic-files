@@ -9,6 +9,7 @@ export enum SendKind { direct, link, network }
 import {
     Button, CheckBox, LineEdit, ComboBox, ScrollView, ProgressIndicator, Palette, Spinner,
 } from "std-widgets.slint";
+import { FolderChooser, FolderInfo, FolderRow, FolderState } from "folder.slint";
 
 export struct TransferRow {
     id: string,
@@ -545,6 +546,10 @@ export component AppWindow inherits Window {
     in property <bool> choosing;
 
     in-out property <string> send-path;
+    // The files of the folder at `send-path`, and which of them are sent; `none` for a file.
+    in property <FolderInfo> folder;
+    in property <[FolderRow]> folder-rows;
+    property <bool> nothing-ticked: root.folder.state == FolderState.ready && root.folder.chosen == 0;
     in-out property <SendKind> send-kind: SendKind.link;
     in property <[string]> recipients;
     in-out property <int> recipient-index: 0;
@@ -557,8 +562,8 @@ export component AppWindow inherits Window {
     // What is wrong with the addresses; empty when nothing is.
     pure callback email-problem(string) -> string;
     // Why it cannot be sent as it stands; shown once something is typed to be wrong.
-    out property <string> send-problem: root.send-kind == SendKind.link && root.only-people ? root.email-problem(root.link-emails) : "";
-    property <bool> show-problem: root.link-emails != "";
+    out property <string> send-problem: root.folder.state == FolderState.failed ? "The folder cannot be shared until all of it can be read." : root.nothing-ticked ? "Tick at least one file to share." : root.send-kind == SendKind.link && root.only-people ? root.email-problem(root.link-emails) : "";
+    property <bool> show-problem: root.link-emails != "" || root.nothing-ticked;
 
     in-out property <string> receive-transfer-key;
     in-out property <string> receive-dir;
@@ -591,6 +596,12 @@ export component AppWindow inherits Window {
 
     callback choose-file();
     callback choose-folder();
+    // Takes a file or folder to be sent, by its path; nothing when it is empty.
+    callback take(string);
+    callback toggle-file(int);
+    callback expand-folder(int);
+    callback choose-all();
+    callback choose-none();
     callback send();
     callback choose-receive-dir();
     callback paste-transfer-key();
@@ -763,6 +774,22 @@ export component AppWindow inherits Window {
                     opacity: root.send-path != "" ? 1 : 0.6;
                     wrap: word-wrap;
                 }
+                if root.folder.state != FolderState.none: FolderChooser {
+                    info: root.folder;
+                    rows: root.folder-rows;
+                    toggle(node) => {
+                        root.toggle-file(node);
+                    }
+                    expand(node) => {
+                        root.expand-folder(node);
+                    }
+                    choose-all => {
+                        root.choose-all();
+                    }
+                    choose-none => {
+                        root.choose-none();
+                    }
+                }
                 // `primary`, not `checkable`: a checkable button flips its own `checked` when clicked, which
                 // replaces the binding, so a button once clicked stayed lit after another was chosen.
                 HorizontalLayout {
@@ -869,7 +896,7 @@ export component AppWindow inherits Window {
                     Button {
                         text: root.send-kind == SendKind.direct ? "Send Directly" : root.send-kind == SendKind.network ? "Make curl Command" : "Make Link";
                         primary: true;
-                        enabled: root.send-path != "" && !root.busy && root.send-problem == "";
+                        enabled: root.send-path != "" && !root.busy && root.send-problem == "" && root.folder.state != FolderState.reading;
                         clicked => {
                             root.send();
                         }

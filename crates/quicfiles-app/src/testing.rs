@@ -10,7 +10,7 @@ use std::{
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use quicfiles_core::control::{self, ControlInfo};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, SharedString, platform::WindowEvent};
 
 use crate::{App, AppWindow, Client, wire};
 
@@ -139,6 +139,14 @@ fn service(answer: fn(&str) -> Option<String>) -> (u16, Asked) {
         }
     });
     (port, asked)
+}
+
+pub fn press(ui: &AppWindow, key: impl Into<SharedString>) {
+    let text = key.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
 /// How many elements a screen reader reads as `text`.
