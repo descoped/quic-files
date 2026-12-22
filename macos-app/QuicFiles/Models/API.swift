@@ -34,20 +34,23 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
     /// The link does not open yet: Cloudflare has not published its name. `link_ready` tells when it has.
     var pending = false
 
-    /// What the app says beside a link that is `pending`: the words of the Rust apps' `PENDING_LINK`.
-    static let pendingText = "This link does not open yet: Cloudflare has not published its address. That can take "
-        + "from a few minutes to half an hour. To send the file now, use Direct."
+    /// What the app says of a link that is `pending`, in the place of the link: the words of the Rust apps'
+    /// `PENDING_LINK`.
+    static let pendingText = "Do not send this link yet: it does not open until Cloudflare has published its "
+        + "address. That can take from a few minutes to half an hour, and QuicFiles tells you when it opens. To send "
+        + "the file now, use Direct."
 
     /// What Copy puts on the clipboard: a network link's curl command, or the link.
     var copyText: String { curl ?? link }
-    /// What the app says once a new link is on the clipboard; nothing for one that opens only on this Mac.
+    /// What the app says of a new link: what is on the clipboard, or that it is not there as it does not open yet.
+    /// Nothing for one that opens only on this Mac.
     var copiedNote: String? {
         if curl != nil {
             return "curl command copied. Paste it into the other device's terminal."
         }
-        return isLocal ? nil : pending ? "Link copied. \(Self.pendingText)" : "Link copied."
+        return isLocal ? nil : pending ? Self.pendingText : "Link copied."
     }
-    var copyTitle: String { curl == nil ? "Copy Link" : "Copy curl Command" }
+    var copyTitle: String { pending ? "Copy Link Anyway" : curl == nil ? "Copy Link" : "Copy curl Command" }
 
     var expiresDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }

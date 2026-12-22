@@ -308,7 +308,9 @@ struct FolderSelectionTests {
         }
         let link = "https://quiet-river-1234.trycloudflare.com/t#k"
         #expect(try share(link).copiedNote == "Link copied.")
-        #expect(try share(link, #","pending":true"#).copiedNote == "Link copied. \(ShareInfo.pendingText)")
+        #expect(try share(link, #","pending":true"#).copiedNote == ShareInfo.pendingText)
+        #expect(try share(link, #","pending":true"#).copyTitle == "Copy Link Anyway")
+        #expect(try share(link).copyTitle == "Copy Link")
         #expect(try share("http://127.0.0.1:8080/t").copiedNote == nil)
         let curl = try share("https://203.0.113.5:8443/t", #","curl":"curl x""#).copiedNote
         #expect(curl == "curl command copied. Paste it into the other device's terminal.")

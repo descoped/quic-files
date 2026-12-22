@@ -7,9 +7,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::api::{EndReason, Event, ShareInfo};
 
-/// What an app says beside a link that is `pending`.
-pub const PENDING_LINK: &str = "This link does not open yet: Cloudflare has not published its address. That can \
-     take from a few minutes to half an hour. To send the file now, use Direct.";
+/// What an app says of a link that is `pending`, in the place of the link: one that is shown gets sent.
+pub const PENDING_LINK: &str = "Do not send this link yet: it does not open until Cloudflare has published its \
+     address. That can take from a few minutes to half an hour, and QuicFiles tells you when it opens. To send \
+     the file now, use Direct.";
+
+/// Its Copy button: some networks hide from the service that the address is there.
+pub const COPY_PENDING: &str = "Copy Link Anyway";
 
 /// The links that run, by id, and the downloads under way.
 #[derive(Default)]

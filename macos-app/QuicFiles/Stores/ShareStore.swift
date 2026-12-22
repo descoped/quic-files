@@ -241,7 +241,7 @@ final class ShareStore {
         log[id, default: []].append(ActivityEntry(at: Date(), symbol: symbol, text: text))
     }
 
-    /// Starts a share; the link (a network link's curl command) is copied to the clipboard once it works.
+    /// Starts a share; the link (a network link's curl command) is copied to the clipboard, unless it is `pending`.
     /// Nil when it failed, with the reason in `createError`.
     func create(_ request: CreateShare) async -> ShareInfo? {
         isCreating = true
@@ -253,7 +253,7 @@ final class ShareStore {
             added(share)
             // As the store has it: that the link opens may have been told before this answer came.
             activity[share.id] = (shares.first { $0.id == share.id } ?? share).copiedNote
-            copy(share)
+            if !share.pending { copy(share) }
             return share
         } catch {
             createError = error.localizedDescription

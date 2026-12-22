@@ -1030,6 +1030,24 @@ export component AppWindow inherits Window {
                     text: "No links running. Make one in Send, with Link or curl.";
                 }
                 for l in root.links: Card {
+                    if l.pending != "": HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: start;
+                            Spinner {
+                                indeterminate: true;
+                                width: 20px;
+                                height: 20px;
+                            }
+                        }
+                        Text {
+                            text: l.pending;
+                            horizontal-stretch: 1;
+                            color: Look.orange;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                    }
                     if l.curl != "": NetworkBadge { }
                     if l.local: LocalBadge { }
                     if l.curl == "" && !l.local && l.sealed: LinkBadge { }
@@ -1048,7 +1066,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         Button {
-                            text: l.curl != "" ? "Copy curl Command" : "Copy Link";
+                            text: l.curl != "" ? "Copy curl Command" : l.pending != "" ? "Copy Link Anyway" : "Copy Link";
                             clicked => {
                                 root.copy(l.curl != "" ? l.curl : l.link);
                             }
@@ -1066,15 +1084,10 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    Text {
+                    if l.pending == "": Text {
                         text: l.curl != "" ? l.curl : l.link;
                         font-family: "monospace";
                         overflow: elide;
-                    }
-                    if l.pending != "": Text {
-                        text: l.pending;
-                        font-weight: 700;
-                        wrap: word-wrap;
                     }
                     if l.progress != "": VerticalLayout {
                         spacing: 6px;

@@ -9,7 +9,7 @@ use quicfiles_core::api::{
     TransferState,
 };
 
-use quicfiles_core::follow::{LinkNews, Links, Questions};
+use quicfiles_core::follow::{COPY_PENDING, LinkNews, Links, Questions};
 
 use crate::format;
 
@@ -753,7 +753,9 @@ impl LinkRow {
     }
 
     pub fn copy_label(&self) -> &'static str {
-        if self.curl.is_empty() {
+        if self.pending {
+            COPY_PENDING
+        } else if self.curl.is_empty() {
             "Copy Link"
         } else {
             "Copy curl Command"

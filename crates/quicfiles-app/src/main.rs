@@ -1297,6 +1297,7 @@ mod window_tests {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
+    use quicfiles_core::follow::COPY_PENDING;
 
     fn window() -> AppWindow {
         i_slint_backend_testing::init_no_event_loop();
@@ -1412,10 +1413,17 @@ mod window_tests {
         d.apply(Event::ShareStarted { share: waiting });
         ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
         assert_eq!(shown(&ui, PENDING_LINK), 1);
+        // Nor is it shown, or copied as if it opened.
+        let link = "https://word-word.example.com/a1#key";
+        assert_eq!(shown(&ui, link), 0);
+        assert_eq!(shown(&ui, "Copy Link"), 0);
+        assert_eq!(shown(&ui, COPY_PENDING), 1);
         let effects = d.apply(Event::LinkReady { id: "a1".into() });
         assert!(effects.contains(&Effect::Notice("The link for report.pdf opens now.".into())));
         ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
         assert_eq!(shown(&ui, PENDING_LINK), 0);
+        assert_eq!(shown(&ui, link), 1);
+        assert_eq!(shown(&ui, "Copy Link"), 1);
     }
 
     /// A transfer key and an invite work once: a second Return, or a click after it, does not use them again.

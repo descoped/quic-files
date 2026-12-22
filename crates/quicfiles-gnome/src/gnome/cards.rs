@@ -522,8 +522,6 @@ impl Card for LinkCard {
 
         let body = &self.body;
         widgets::clear(body);
-        body.append(&widgets::hint(icon, class, l.kind.badge()));
-        body.append(&widgets::mono(l.shown()));
         if l.pending {
             body.append(&widgets::hint(
                 "dialog-warning-symbolic",
@@ -531,11 +529,15 @@ impl Card for LinkCard {
                 PENDING_LINK,
             ));
         }
+        body.append(&widgets::hint(icon, class, l.kind.badge()));
+        if !l.pending {
+            body.append(&widgets::mono(l.shown()));
+        }
         let mut buttons = vec![action_button(
             l.copy_label(),
             "win.copy",
             l.shown().to_variant(),
-            "suggested-action",
+            if l.pending { "" } else { "suggested-action" },
         )];
         if !l.curl_windows.is_empty() {
             buttons.push(action_button(
@@ -951,9 +953,16 @@ mod tests {
         s.pending = true;
         let card = link_card(&LinkRow::new(&s));
         assert!(shows(&card.widget(), PENDING_LINK));
+        // Nor is it shown, or copied as if it opened.
+        assert!(!shows(&card.widget(), &s.link));
+        assert!(!labels(&card.widget()).contains(&"Copy Link".to_owned()));
+        let anyway = button(&card.widget(), "Copy Link Anyway");
+        assert_eq!(anyway.target, Some(s.link.to_variant()));
         s.pending = false;
         card.update(&LinkRow::new(&s));
         assert!(!shows(&card.widget(), PENDING_LINK));
+        assert!(shows(&card.widget(), &s.link));
+        button(&card.widget(), "Copy Link");
     }
 
     #[gtk::test]
