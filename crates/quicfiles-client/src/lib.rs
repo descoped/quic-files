@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use quicfiles_core::{
     api::{
         Answer, ApiError, ChangeShare, ContactInfo, CreateShare, Event, Health, JoinPairing,
@@ -26,6 +26,9 @@ const OLDER_SERVICE: &str = "the sharing service running is older and cannot mak
 /// Why the service did not understand a request: it is of another version than this client.
 const OTHER_VERSION: &str = "the sharing service running is of another version and did not understand \
      this; quit it (quicfiles quit, once nothing is shared) and try again";
+
+/// Why an answer or an event of the service could not be read.
+const UNREADABLE: &str = "the sharing service sent something this version cannot read";
 
 /// How long a request waits for the service's answer, as the Mac app waits: it answers health at once, and
 /// most requests in a moment. A port that takes the connection and never answers (an old `control.json` whose
@@ -148,24 +151,17 @@ impl Client {
     }
 
     pub async fn health(&self) -> Result<Health> {
-        Ok(checked(
+        read(
             self.request(Method::GET, "/v1/health")
                 .timeout(HEALTH)
                 .send()
                 .await?,
         )
-        .await?
-        .json()
-        .await?)
+        .await
     }
 
     pub async fn list(&self) -> Result<Vec<ShareInfo>> {
-        Ok(
-            checked(self.request(Method::GET, "/v1/shares").send().await?)
-                .await?
-                .json()
-                .await?,
-        )
+        read(self.request(Method::GET, "/v1/shares").send().await?).await
     }
 
     pub async fn create(&self, req: &CreateShare) -> Result<ShareInfo> {
@@ -175,7 +171,7 @@ impl Client {
             .json(req)
             .send()
             .await?;
-        let share: ShareInfo = checked(res).await?.json().await?;
+        let share: ShareInfo = read(res).await?;
         // A service from before network links ignores `network` and makes a Cloudflare link instead.
         if req.network && share.curl.is_none() {
             if let Err(e) = self.stop(&share.id).await {
@@ -196,7 +192,7 @@ impl Client {
             .json(change)
             .send()
             .await?;
-        Ok(checked(res).await?.json().await?)
+        read(res).await
     }
 
     pub async fn stop(&self, id: &str) -> Result<()> {
@@ -221,10 +217,7 @@ impl Client {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        Ok(checked(self.request(Method::GET, path).send().await?)
-            .await?
-            .json()
-            .await?)
+        read(self.request(Method::GET, path).send().await?).await
     }
 
     async fn send<T: DeserializeOwned>(
@@ -244,7 +237,7 @@ impl Client {
         timeout: Duration,
     ) -> Result<T> {
         let req = self.request(method, path).timeout(timeout).json(body);
-        Ok(checked(req.send().await?).await?.json().await?)
+        read(req.send().await?).await
     }
 
     /// For answers with no body.
@@ -271,7 +264,7 @@ impl Client {
             .json(req)
             .send()
             .await?;
-        Ok(checked(res).await?.json().await?)
+        read(res).await
     }
 
     pub async fn receive_direct(&self, req: &ReceiveDirect) -> Result<TransferInfo> {
@@ -384,6 +377,13 @@ fn is_older(version: &str, other: &str) -> bool {
     false
 }
 
+/// Reads the service's answer, or its error. What cannot be read is told without serde's own words: they
+/// quote the value, which may be a transfer key, an invite or a code.
+async fn read<T: DeserializeOwned>(res: Response) -> Result<T> {
+    let body = checked(res).await?.bytes().await?;
+    serde_json::from_slice(&body).map_err(|_| anyhow!(UNREADABLE))
+}
+
 /// Turns an error answer into an error, with the daemon's own message.
 async fn checked(res: Response) -> Result<Response> {
     if res.status().is_success() {
@@ -441,7 +441,8 @@ fn decode(json: &str) -> Result<Option<Event>> {
     match serde_json::from_str(json) {
         Ok(event) => Ok(Some(event)),
         Err(e) if e.is_data() && e.to_string().starts_with("unknown variant") => Ok(None),
-        Err(e) => Err(e.into()),
+        // As in `read`, without the value it could not read.
+        Err(_) => bail!(UNREADABLE),
     }
 }
 
@@ -647,6 +648,23 @@ mod tests {
             .expect("the event is here already")
             .unwrap();
         assert!(matches!(event, Some(Event::ShareEnded { .. })));
+    }
+
+    /// An answer or an event that cannot be read may hold a transfer key or a code: the error, which the apps
+    /// show, does not quote it.
+    #[tokio::test]
+    async fn what_cannot_be_read_is_not_quoted() {
+        let (port, _) = service("0.4.0", r#""qf1-example""#).await;
+        let client = client(port);
+        for err in [
+            decode(r#"{"type":"transfer_updated","transfer":"qf1-example"}"#).unwrap_err(),
+            client.pairings().await.unwrap_err(),
+        ] {
+            for text in [format!("{err:#}"), format!("{err:?}")] {
+                assert!(text.contains("cannot read"), "{text}");
+                assert!(!text.contains("qf1-example"), "{text}");
+            }
+        }
     }
 
     #[test]
