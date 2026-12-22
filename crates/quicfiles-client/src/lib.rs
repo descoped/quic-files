@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use quicfiles_core::{
     api::{
         Answer, ApiError, ChangeShare, ContactInfo, CreateShare, Event, Health, JoinPairing,
@@ -26,6 +26,9 @@ const OLDER_SERVICE: &str = "the sharing service running is older and cannot mak
 /// Why the service did not understand a request: it is of another version than this client.
 const OTHER_VERSION: &str = "the sharing service running is of another version and did not understand \
      this; quit it (quicfiles quit, once nothing is shared) and try again";
+
+/// Why an answer or an event of the service could not be read.
+const UNREADABLE: &str = "the sharing service sent something this version cannot read";
 
 /// How long a request waits for the service's answer, as the Mac app waits: it answers health at once, and
 /// most requests in a moment. A port that takes the connection and never answers (an old `control.json` whose
@@ -148,24 +151,17 @@ impl Client {
     }
 
     pub async fn health(&self) -> Result<Health> {
-        Ok(checked(
+        read(
             self.request(Method::GET, "/v1/health")
                 .timeout(HEALTH)
                 .send()
                 .await?,
         )
-        .await?
-        .json()
-        .await?)
+        .await
     }
 
     pub async fn list(&self) -> Result<Vec<ShareInfo>> {
-        Ok(
-            checked(self.request(Method::GET, "/v1/shares").send().await?)
-                .await?
-                .json()
-                .await?,
-        )
+        read(self.request(Method::GET, "/v1/shares").send().await?).await
     }
 
     pub async fn create(&self, req: &CreateShare) -> Result<ShareInfo> {
@@ -175,7 +171,7 @@ impl Client {
             .json(req)
             .send()
             .await?;
-        let share: ShareInfo = checked(res).await?.json().await?;
+        let share: ShareInfo = read(res).await?;
         // A service from before network links ignores `network` and makes a Cloudflare link instead.
         if req.network && share.curl.is_none() {
             if let Err(e) = self.stop(&share.id).await {
@@ -192,16 +188,16 @@ impl Client {
 
     pub async fn change(&self, id: &str, change: &ChangeShare) -> Result<ShareInfo> {
         let res = self
-            .request(Method::PATCH, &format!("/v1/shares/{id}"))
+            .request(Method::PATCH, &path_of("shares", id)?)
             .json(change)
             .send()
             .await?;
-        Ok(checked(res).await?.json().await?)
+        read(res).await
     }
 
     pub async fn stop(&self, id: &str) -> Result<()> {
         checked(
-            self.request(Method::DELETE, &format!("/v1/shares/{id}"))
+            self.request(Method::DELETE, &path_of("shares", id)?)
                 .send()
                 .await?,
         )
@@ -221,10 +217,7 @@ impl Client {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        Ok(checked(self.request(Method::GET, path).send().await?)
-            .await?
-            .json()
-            .await?)
+        read(self.request(Method::GET, path).send().await?).await
     }
 
     async fn send<T: DeserializeOwned>(
@@ -244,7 +237,7 @@ impl Client {
         timeout: Duration,
     ) -> Result<T> {
         let req = self.request(method, path).timeout(timeout).json(body);
-        Ok(checked(req.send().await?).await?.json().await?)
+        read(req.send().await?).await
     }
 
     /// For answers with no body.
@@ -271,7 +264,7 @@ impl Client {
             .json(req)
             .send()
             .await?;
-        Ok(checked(res).await?.json().await?)
+        read(res).await
     }
 
     pub async fn receive_direct(&self, req: &ReceiveDirect) -> Result<TransferInfo> {
@@ -279,13 +272,13 @@ impl Client {
     }
 
     pub async fn answer_transfer(&self, id: &str, accept: bool) -> Result<()> {
-        let path = format!("/v1/transfers/{id}/answer");
+        let path = path_of("transfers", id)? + "/answer";
         self.act(Method::POST, &path, Some(&Answer { accept }))
             .await
     }
 
     pub async fn cancel_transfer(&self, id: &str) -> Result<()> {
-        let path = format!("/v1/transfers/{id}");
+        let path = path_of("transfers", id)?;
         self.act(Method::DELETE, &path, None::<&()>).await
     }
 
@@ -303,12 +296,12 @@ impl Client {
 
     pub async fn rename_contact(&self, id: &str, name: &str) -> Result<ContactInfo> {
         let body = RenameContact { name: name.into() };
-        self.send(Method::PATCH, &format!("/v1/contacts/{id}"), &body)
+        self.send(Method::PATCH, &path_of("contacts", id)?, &body)
             .await
     }
 
     pub async fn remove_contact(&self, id: &str) -> Result<()> {
-        let path = format!("/v1/contacts/{id}");
+        let path = path_of("contacts", id)?;
         self.act(Method::DELETE, &path, None::<&()>).await
     }
 
@@ -331,13 +324,13 @@ impl Client {
     }
 
     pub async fn answer_pairing(&self, id: &str, accept: bool) -> Result<()> {
-        let path = format!("/v1/pairings/{id}/answer");
+        let path = path_of("pairings", id)? + "/answer";
         self.act(Method::POST, &path, Some(&Answer { accept }))
             .await
     }
 
     pub async fn cancel_pairing(&self, id: &str) -> Result<()> {
-        let path = format!("/v1/pairings/{id}");
+        let path = path_of("pairings", id)?;
         self.act(Method::DELETE, &path, None::<&()>).await
     }
 
@@ -348,6 +341,15 @@ impl Client {
             buf: Vec::new(),
         })
     }
+}
+
+/// The path of one share, transfer, contact or pairing. Every id is letters and digits; anything else, as
+/// `../contacts/…` typed on the command line, could lead to another path.
+fn path_of(kind: &str, id: &str) -> Result<String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        bail!("{id:?} is not an id");
+    }
+    Ok(format!("/v1/{kind}/{id}"))
 }
 
 /// Whether no daemon holds its lock: none runs.
@@ -373,6 +375,13 @@ fn is_older(version: &str, other: &str) -> bool {
         }
     }
     false
+}
+
+/// Reads the service's answer, or its error. What cannot be read is told without serde's own words: they
+/// quote the value, which may be a transfer key, an invite or a code.
+async fn read<T: DeserializeOwned>(res: Response) -> Result<T> {
+    let body = checked(res).await?.bytes().await?;
+    serde_json::from_slice(&body).map_err(|_| anyhow!(UNREADABLE))
 }
 
 /// Turns an error answer into an error, with the daemon's own message.
@@ -409,12 +418,13 @@ impl Events {
                     .map(|d| d.strip_prefix(' ').unwrap_or(d))
                     .collect();
                 // Blocks with no data are keep-alive comments.
-                if data.is_empty() {
-                    continue;
-                }
-                if let Some(event) = decode(&data.join("\n"))? {
+                if !data.is_empty()
+                    && let Some(event) = decode(&data.join("\n"))?
+                {
                     return Ok(Some(event));
                 }
+                // The next event may be here already.
+                continue;
             }
             match self.res.chunk().await? {
                 Some(chunk) => self.buf.extend_from_slice(&chunk),
@@ -431,7 +441,8 @@ fn decode(json: &str) -> Result<Option<Event>> {
     match serde_json::from_str(json) {
         Ok(event) => Ok(Some(event)),
         Err(e) if e.is_data() && e.to_string().starts_with("unknown variant") => Ok(None),
-        Err(e) => Err(e.into()),
+        // As in `read`, without the value it could not read.
+        Err(_) => bail!(UNREADABLE),
     }
 }
 
@@ -596,6 +607,63 @@ mod tests {
                 (replaced, replaced),
                 "{version} {pairings}"
             );
+        }
+    }
+
+    /// An id leads only to what it names: none that could lead to another path is sent.
+    #[tokio::test]
+    async fn an_id_cannot_lead_to_another_path() {
+        let (port, asked) = service("0.4.0", "[]").await;
+        let client = client(port);
+        for id in ["../contacts/ab12", "ab12/answer", "..", "a?b", "a%2fb", ""] {
+            assert!(client.stop(id).await.is_err(), "{id}");
+            assert!(client.answer_transfer(id, true).await.is_err(), "{id}");
+        }
+        assert!(asked.lock().unwrap().is_empty());
+        client.stop("ab12").await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["/v1/shares/ab12"]);
+    }
+
+    /// An event right behind one that is skipped is read at once, not when the service next sends something.
+    #[tokio::test]
+    async fn an_event_behind_a_skipped_one_does_not_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let _ = conn.read(&mut [0u8; 4096]).await;
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+                  data: {\"type\":\"something_new\"}\n\n\
+                  data: {\"type\":\"share_ended\",\"id\":\"x\",\"reason\":\"stopped\"}\n\n",
+            )
+            .await
+            .unwrap();
+            // The stream stays open, with nothing more to say.
+            std::future::pending::<()>().await;
+        });
+        let mut events = client(port).events().await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), events.next())
+            .await
+            .expect("the event is here already")
+            .unwrap();
+        assert!(matches!(event, Some(Event::ShareEnded { .. })));
+    }
+
+    /// An answer or an event that cannot be read may hold a transfer key or a code: the error, which the apps
+    /// show, does not quote it.
+    #[tokio::test]
+    async fn what_cannot_be_read_is_not_quoted() {
+        let (port, _) = service("0.4.0", r#""qf1-example""#).await;
+        let client = client(port);
+        for err in [
+            decode(r#"{"type":"transfer_updated","transfer":"qf1-example"}"#).unwrap_err(),
+            client.pairings().await.unwrap_err(),
+        ] {
+            for text in [format!("{err:#}"), format!("{err:?}")] {
+                assert!(text.contains("cannot read"), "{text}");
+                assert!(!text.contains("qf1-example"), "{text}");
+            }
         }
     }
 

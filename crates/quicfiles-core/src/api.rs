@@ -373,6 +373,7 @@ pub enum EndReason {
 }
 
 impl EndReason {
+    /// Why sharing ended, to follow "because".
     pub fn describe(self) -> &'static str {
         match self {
             EndReason::LimitReached => "the download limit was reached",

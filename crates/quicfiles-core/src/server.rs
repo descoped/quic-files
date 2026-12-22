@@ -179,6 +179,23 @@ impl Share {
         r.get_or_insert(reason);
     }
 
+    /// Ends sharing for `reason` if it is `over`, asked while no change to the share can come between.
+    pub fn end_if(&self, reason: EndReason, over: impl FnOnce(&Share) -> bool) -> bool {
+        let mut r = self.end_reason.lock().expect("end reason lock");
+        let over = over(self);
+        if over {
+            r.get_or_insert(reason);
+        }
+        over
+    }
+
+    /// Runs `change` unless sharing is ending: one change at a time, and sharing does not end until it is
+    /// done, so that nothing is added to a share that has ended.
+    pub fn unless_ending<T>(&self, change: impl FnOnce() -> T) -> Option<T> {
+        let reason = self.end_reason.lock().expect("end reason lock");
+        (reason.is_none() && !self.closed()).then(change)
+    }
+
     pub fn end_reason(&self) -> EndReason {
         self.end_reason
             .lock()
@@ -251,6 +268,7 @@ impl Share {
     }
 
     fn interrupted(&self, at: u64) {
+        self.progress.download_ended();
         self.emit(Event::DownloadInterrupted {
             id: self.id.clone(),
             percent: self.progress.percent(at),
@@ -277,7 +295,7 @@ impl Share {
 
     /// Past its expiry by the wall clock. The engine's timer ends the share too, but a timer does not count
     /// the time the machine slept, so every request checks the clock itself.
-    fn expired(&self) -> bool {
+    pub fn expired(&self) -> bool {
         crate::util::now_secs() >= self.expires_at.load(Ordering::SeqCst)
     }
 
@@ -1010,6 +1028,9 @@ impl Stream for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.share.progress.end();
+        if self.counted {
+            self.share.progress.download_ended();
+        }
         let at = self.offset();
         match &self.piece_for {
             Some(who) => {
@@ -1031,14 +1052,15 @@ fn completed(share: &Share, held: &mut Held) {
         }
         share.completed.fetch_add(1, Ordering::SeqCst) + 1
     };
+    share.progress.download_completed();
     let max = share.max_downloads.load(Ordering::SeqCst);
     share.emit(Event::DownloadCompleted {
         id: share.id.clone(),
         completed: n,
         max_downloads: max,
     });
-    if n >= max {
-        share.finish_with(EndReason::LimitReached);
+    if share.end_if(EndReason::LimitReached, Share::used_up) {
+        share.done.notify_one();
     }
 }
 
@@ -1909,6 +1931,7 @@ mod tests {
                 assert_eq!(status, 206);
                 settle().await;
                 assert_eq!(under_way(&mut seen, &mut count), 0, "after the rest");
+                assert_eq!(share.progress.furthest(), 0, "the next starts from zero");
                 assert_eq!(count, (2, 1, 1));
                 continue;
             }
@@ -1919,6 +1942,7 @@ mod tests {
             assert_eq!(under_way(&mut seen, &mut count), 1, "while it may go on");
             share.end_idle_downloads(crate::util::now_secs() + NEW_DOWNLOAD_AFTER_SECS + 1);
             assert_eq!(under_way(&mut seen, &mut count), 0, "left between pieces");
+            assert_eq!(share.progress.furthest(), 0, "the next starts from zero");
 
             // Back later: it goes on from the second piece. The second is cut off part way and fetched again.
             let mut cut = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1933,6 +1957,7 @@ mod tests {
             }
             settle().await;
             assert_eq!(under_way(&mut seen, &mut count), 0, "after the last piece");
+            assert_eq!(share.progress.furthest(), 0, "the next starts from zero");
             assert_eq!(count.2, 1, "{count:?}");
         }
     }

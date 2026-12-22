@@ -50,6 +50,33 @@ async function open(body, key, i, last, want) {
   return plain;
 }
 
+// Writes all of plain at the place given: a write may take only a part of it, as when the disk is nearly full.
+async function writeAll(handle, plain, at) {
+  let written = 0;
+  while (written < plain.byteLength) {
+    const n = await handle.write(plain.subarray(written), { at: at + written });
+    if (!(n > 0)) {
+      throw new DOMException("nothing was written", "QuotaExceededError");
+    }
+    written += n;
+  }
+}
+
+// Why the browser did not open its copy of the file for writing.
+function notOpened(err) {
+  // Held by another worker: Safari calls it InvalidStateError, the others NoModificationAllowedError.
+  if (["NoModificationAllowedError", "InvalidStateError"].includes(err?.name)) {
+    return new Fatal("This file is downloading in another tab or window. Go on there, or close it and reload this page.");
+  }
+  // Refused, or not there at all: a private window or an older browser.
+  if (["SecurityError", "NotAllowedError", "TypeError"].includes(err?.name)) {
+    return new Fatal(
+      "This browser cannot hold the download. Open the link in a current Chrome, Edge, Firefox or Safari, not in a private window.",
+    );
+  }
+  return err;
+}
+
 // What to tell the recipient when the download stops.
 function explain(err) {
   if (err instanceof Fatal) {
@@ -101,8 +128,8 @@ onmessage = async (e) => {
     const file = await root.getFileHandle(part, { create: true });
     try {
       handle = await file.createSyncAccessHandle();
-    } catch {
-      throw new Fatal("This file is downloading in another tab or window. Go on there, or close it and reload this page.");
+    } catch (err) {
+      throw notOpened(err);
     }
     // Older browsers made these return promises; awaiting works either way.
     const have = await handle.getSize();
@@ -114,7 +141,7 @@ onmessage = async (e) => {
     postMessage({ type: "progress", done: Math.min(next * meta.chunk_size, meta.size) });
     for (let i = next; i < meta.chunks; i++) {
       const plain = await fetchPiece(base, key, i, meta);
-      await handle.write(plain, { at: i * meta.chunk_size });
+      await writeAll(handle, plain, i * meta.chunk_size);
       await handle.flush();
       postMessage({ type: "progress", done: i * meta.chunk_size + plain.byteLength });
     }

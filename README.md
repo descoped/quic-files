@@ -225,11 +225,11 @@ buffered or read ahead; a test (`the_download_goes_at_the_recipients_pace`) hold
 Through the tunnel the same holds: measured with a recipient at 1 MB/s, `cloudflared` and Cloudflare keep a
 fixed window of 16 MB in flight and no more. Because of that window the last bytes are still on their way
 when this side counts the download as done, so the tunnel stays up until twice the window would have
-drained at the recipient's measured speed (at least 30 seconds, at most an hour), and the link meanwhile
-answers with a page saying it has ended. A recipient's page that is open meanwhile asks the link (`HEAD`,
-every few seconds) and turns its Download button into a disabled "No longer available", with the reason. A
-dropped download resumes where it stopped (HTTP Range, with an
-ETag so a resumed download is of the same file).
+drained at the recipient's measured speed (at least 30 seconds, at most an hour, counted from the last
+download that completed; 30 seconds when none did), and the link meanwhile answers with a page saying it
+has ended. A recipient's page that is open meanwhile asks the link (`HEAD`, every few seconds) and turns
+its Download button into a disabled "No longer available", with the reason. A dropped download resumes
+where it stopped (HTTP Range, with an ETag so a resumed download is of the same file).
 
 ## Commands
 

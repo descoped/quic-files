@@ -107,14 +107,14 @@ fn public_addr(public: Option<IpAddr>, port: Option<u16>) -> Result<Option<Socke
 
 async fn show_sending(mut rx: UnboundedReceiver<SendEvent>, sizes: Vec<u64>, total: u64) {
     let mut done_before: Vec<u64> = vec![0; sizes.len()];
-    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut last: Option<Instant> = None;
     let start = Instant::now();
     while let Some(event) = rx.recv().await {
         match event {
             SendEvent::Progress { index, offset } => {
                 done_before[index] = offset;
-                if last.elapsed() >= Duration::from_millis(200) {
-                    last = Instant::now();
+                if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                    last = Some(Instant::now());
                     let at: u64 = done_before.iter().sum();
                     let speed = (at as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
                     progress_line("Sending  ", at, total, speed);
@@ -186,7 +186,7 @@ pub async fn receive_cmd(transfer_key: String, to: Option<PathBuf>, yes: bool) -
 }
 
 async fn show_receiving(mut rx: UnboundedReceiver<ReceiveEvent>, sizes: Arc<Mutex<Vec<u64>>>) {
-    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut last: Option<Instant> = None;
     let mut have: Vec<u64> = Vec::new();
     let start = Instant::now();
     while let Some(event) = rx.recv().await {
@@ -201,8 +201,8 @@ async fn show_receiving(mut rx: UnboundedReceiver<ReceiveEvent>, sizes: Arc<Mute
                 if let Some(h) = have.get_mut(index) {
                     *h = offset;
                 }
-                if last.elapsed() >= Duration::from_millis(200) {
-                    last = Instant::now();
+                if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                    last = Some(Instant::now());
                     let at: u64 = have.iter().sum();
                     let speed = (at as f64 / start.elapsed().as_secs_f64().max(0.001)) as u64;
                     progress_line("Receiving  ", at, sizes.iter().sum(), speed);

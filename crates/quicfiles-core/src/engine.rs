@@ -18,6 +18,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     api::{ChangeShare, CreateShare, EndReason, Event, ShareInfo},
     network,
+    progress::Progress,
     sealed::Seal,
     server::{self, Sealed, Share},
     source::{self, Source},
@@ -40,13 +41,20 @@ const IN_FLIGHT: u64 = 32 << 20;
 /// The longest the tunnel waits for a slow recipient to receive the end of a download.
 const MAX_LINGER: Duration = Duration::from_secs(3600);
 
-/// How long the tunnel stays up after sharing ends: long enough for the window in flight to reach a
-/// recipient downloading at `bytes_per_sec`, and never less than `TUNNEL_LINGER`.
-fn linger(bytes_per_sec: u64) -> Duration {
+/// How long the tunnel stays up after sharing ends: long enough for the window in flight to reach the
+/// recipient of the download that completed last, at the speed it went, and never less than
+/// `TUNNEL_LINGER`. A download that was cut off has nothing in flight worth the wait.
+fn linger(progress: &Progress) -> Duration {
+    let Some((since, speed)) = progress.last_completed() else {
+        return TUNNEL_LINGER;
+    };
     let drain = IN_FLIGHT
-        .checked_div(bytes_per_sec)
+        .checked_div(speed)
         .map_or(Duration::ZERO, Duration::from_secs);
-    drain.clamp(TUNNEL_LINGER, MAX_LINGER)
+    drain
+        .min(MAX_LINGER)
+        .saturating_sub(since)
+        .max(TUNNEL_LINGER)
 }
 
 /// Where a share listens: on loopback behind the tunnel (or for testing), or on the network over HTTPS.
@@ -91,9 +99,12 @@ impl RunningShare {
         if change.add_downloads == 0 && change.extend_secs == 0 {
             bail!("nothing to change");
         }
-        if self.share.ending() {
-            bail!("this share has ended");
-        }
+        self.share
+            .unless_ending(|| self.apply(change))
+            .context("this share has ended")?
+    }
+
+    fn apply(&self, change: &ChangeShare) -> Result<ShareInfo> {
         let max = self.share.max_downloads.load(Ordering::SeqCst);
         let new_max = max.saturating_add(change.add_downloads);
         if new_max > MAX_DOWNLOADS {
@@ -101,7 +112,8 @@ impl RunningShare {
         }
         let expires = self.share.expires_at.load(Ordering::SeqCst);
         let new_expires = expires.saturating_add(change.extend_secs);
-        if new_expires.saturating_sub(now_secs()) > MAX_EXPIRY.as_secs() {
+        // Only for more time: once the clock has stepped back, a link of 30 days is already past them.
+        if change.extend_secs > 0 && new_expires.saturating_sub(now_secs()) > MAX_EXPIRY.as_secs() {
             bail!("a link can work for at most 30 days from now");
         }
         self.share.max_downloads.store(new_max, Ordering::SeqCst);
@@ -309,8 +321,7 @@ pub async fn start(
                         // At most a minute at a time: the timer does not count the time the machine
                         // slept, so after a wake the share still ends within a minute of its expiry.
                         _ = tokio::time::sleep(Duration::from_secs(left.min(60))) => {
-                            if now_secs() >= share.expires_at.load(Ordering::SeqCst) {
-                                share.set_end_reason(EndReason::Expired);
+                            if share.end_if(EndReason::Expired, Share::expired) {
                                 break;
                             }
                         }
@@ -369,7 +380,7 @@ pub async fn start(
         if let Some((local, mut tunnel)) = tunnel {
             let share = share.clone();
             lingering.spawn(async move {
-                let wait = linger(share.progress.speed());
+                let wait = linger(&share.progress);
                 let ended = async {
                     match TcpListener::bind(local).await {
                         Ok(listener) => {
@@ -654,6 +665,87 @@ mod tests {
         assert!(change(1, 0).unwrap_err().to_string().contains("ended"));
     }
 
+    /// The clock was set back after a link of 30 days was made: it still takes one more download, only no
+    /// more time.
+    #[tokio::test]
+    async fn a_clock_set_back_does_not_refuse_one_more_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, [7u8; 1000]).unwrap();
+        let (events, _seen) = broadcast::channel(64);
+        let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+        let (running, _task) = start(
+            local(path),
+            "s1".into(),
+            dir.path().into(),
+            events,
+            &parent,
+            &tasks,
+        )
+        .await
+        .unwrap();
+        let expires = now_secs() + MAX_EXPIRY.as_secs() + 60;
+        running.share.expires_at.store(expires, Ordering::SeqCst);
+        let change = |add_downloads, extend_secs| {
+            running.change(&ChangeShare {
+                add_downloads,
+                extend_secs,
+            })
+        };
+        assert_eq!(change(1, 0).unwrap().max_downloads, 2);
+        assert!(change(0, 1).is_err(), "past 30 days from now");
+        running.stop();
+    }
+
+    /// Changes sent at once all count, and none comes after the share has ended: an app would list the
+    /// ended link again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn changes_at_once_all_count_and_none_after_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, [7u8; 1000]).unwrap();
+        for i in 0..50 {
+            let (events, mut seen) = broadcast::channel(256);
+            let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+            let (running, task) = start(
+                local(path.clone()),
+                format!("s{i}"),
+                dir.path().into(),
+                events,
+                &parent,
+                &tasks,
+            )
+            .await
+            .unwrap();
+            let add = |times: u32| {
+                let running = running.clone();
+                std::thread::spawn(move || {
+                    let one = ChangeShare {
+                        add_downloads: 1,
+                        extend_secs: 0,
+                    };
+                    (0..times).filter(|_| running.change(&one).is_ok()).count()
+                })
+            };
+            let done: usize = [add(10), add(10), add(10), add(10)]
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .sum();
+            assert_eq!((done, running.info().max_downloads), (40, 41));
+
+            let late = add(40);
+            running.stop();
+            task.await.unwrap();
+            late.join().unwrap();
+            let mut ended = false;
+            while let Ok(event) = seen.try_recv() {
+                assert!(!ended, "after the end: {event:?}");
+                ended = matches!(event, Event::ShareEnded { .. });
+            }
+            assert!(ended);
+        }
+    }
+
     #[test]
     fn a_new_share_is_checked_before_anything_is_done() {
         let ok = local(PathBuf::from("/tmp/a.bin"));
@@ -751,10 +843,25 @@ mod tests {
 
     #[test]
     fn the_tunnel_waits_for_a_slow_recipient() {
-        assert_eq!(linger(0), TUNNEL_LINGER);
-        assert_eq!(linger(10 << 20), TUNNEL_LINGER);
+        let progress = Progress::new(1000);
+        let at = |bytes_per_sec| {
+            progress.set_speed(bytes_per_sec);
+            progress.download_completed();
+            linger(&progress)
+        };
+        // None completed: one cut off by a stop, however slow, holds nothing up.
+        progress.set_speed(1);
+        assert_eq!(linger(&progress), TUNNEL_LINGER);
+
+        assert_eq!(at(0), TUNNEL_LINGER);
+        assert_eq!(at(10 << 20), TUNNEL_LINGER);
         // 100 KB/s takes over five minutes to receive the window in flight.
-        assert!(linger(100 << 10) > Duration::from_secs(300));
-        assert_eq!(linger(1), MAX_LINGER);
+        assert!(at(100 << 10) > Duration::from_secs(300));
+        let longest = at(1);
+        assert!(longest <= MAX_LINGER && longest > MAX_LINGER - Duration::from_secs(60));
+        // Nor does a slow one cut off after a fast one that completed.
+        assert_eq!(at(10 << 20), TUNNEL_LINGER);
+        progress.set_speed(1);
+        assert_eq!(linger(&progress), TUNNEL_LINGER);
     }
 }

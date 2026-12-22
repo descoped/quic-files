@@ -6,7 +6,7 @@
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::{fs, io::Write, path::PathBuf};
+use std::{ffi::OsString, fs, io::Write, path::PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -39,15 +39,20 @@ pub fn home_dir() -> Result<PathBuf> {
         let appdata = std::env::var_os("APPDATA").context("APPDATA is not set")?;
         return Ok(PathBuf::from(appdata).join("quicfiles"));
     }
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    let home = std::env::var_os("HOME");
     if cfg!(target_os = "macos") {
+        let home = home.context("HOME is not set")?;
         return Ok(PathBuf::from(home).join("Library/Application Support/quicfiles"));
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(home).join(".local/share"));
-    Ok(data.join("quicfiles"))
+    Ok(xdg_data_dir(std::env::var_os("XDG_DATA_HOME"), home)?.join("quicfiles"))
+}
+
+/// The user's data folder on Linux: `$XDG_DATA_HOME` when it is a full path, which needs no `HOME`.
+fn xdg_data_dir(data: Option<OsString>, home: Option<OsString>) -> Result<PathBuf> {
+    if let Some(data) = data.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Ok(data);
+    }
+    Ok(PathBuf::from(home.context("HOME is not set")?).join(".local/share"))
 }
 
 pub fn control_file() -> Result<PathBuf> {
@@ -165,6 +170,17 @@ pub fn remove_if_owned(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_xdg_data_home_needs_no_home() {
+        let full = std::env::temp_dir();
+        let given = |s: &std::path::Path| Some(s.as_os_str().to_owned());
+        assert_eq!(xdg_data_dir(given(&full), None).unwrap(), full);
+        // A path that is not full is passed over, as the XDG specification says.
+        let home = xdg_data_dir(Some("data".into()), given(&full)).unwrap();
+        assert_eq!(home, full.join(".local/share"));
+        assert!(xdg_data_dir(None, None).is_err());
+    }
 
     #[test]
     fn takes_over_the_folder_of_the_old_name() -> Result<()> {

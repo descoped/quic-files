@@ -161,17 +161,25 @@
     go.onclick = () => download(root, raw, meta);
   }
 
+  // How much more the browser can keep for this site, or null when it does not say.
+  async function room() {
+    try {
+      const { quota, usage } = await navigator.storage.estimate();
+      return quota === undefined || usage === undefined ? null : Math.max(0, quota - usage);
+    } catch {
+      return null;
+    }
+  }
+
   async function download(root, raw, meta) {
     const have = await partSize(root);
-    if (navigator.storage.estimate) {
-      const { quota, usage } = await navigator.storage.estimate();
-      if (quota !== undefined && usage !== undefined && quota - usage < meta.size - have) {
-        return say(
-          `This browser can keep about ${human(quota - usage)} more for this site, and the file needs ` +
-            `${human(meta.size - have)}. Free some disk space, or open the link in another browser.`,
-          true,
-        );
-      }
+    const free = await room();
+    if (free !== null && free < meta.size - have) {
+      return say(
+        `This browser can keep about ${human(free)} more for this site, and the file needs ` +
+          `${human(meta.size - have)}. Free some disk space, or open the link in another browser.`,
+        true,
+      );
     }
     $("go").hidden = true;
     $("bar").hidden = false;
@@ -199,7 +207,8 @@
       if (m.type === "progress") {
         $("progress").value = meta.size ? Math.floor((1000 * m.done) / meta.size) : 1000;
         const secs = (performance.now() - started.at) / 1000;
-        const speed = secs > 1 ? `, ${human((m.done - started.done) / secs)}/s` : "";
+        // Less than there was at first when a piece kept only in part is fetched again whole.
+        const speed = secs > 1 ? `, ${human(Math.max(0, m.done - started.done) / secs)}/s` : "";
         $("count").textContent = `${human(m.done)} of ${human(meta.size)}${speed}`;
         say("");
       } else if (m.type === "retry") {

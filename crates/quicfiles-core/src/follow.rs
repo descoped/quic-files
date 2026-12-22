@@ -66,9 +66,10 @@ impl LinkNews {
             LinkNews::WrongPassphrase { name, count, max } => Some(format!(
                 "Someone typed a wrong passphrase for {name} ({count} of {max})."
             )),
-            LinkNews::Ended { name, reason, .. } => {
-                Some(format!("The link for {name} ended: {}.", reason.describe()))
-            }
+            LinkNews::Ended { name, reason, .. } => Some(format!(
+                "The link for {name} ended because {}.",
+                reason.describe()
+            )),
             LinkNews::DownloadStarted { .. } | LinkNews::DownloadCompleted { .. } => None,
         }
     }
@@ -196,6 +197,27 @@ mod tests {
         assert!(q.ask("t1", true, "ConfirmCode", Some("56-78")));
         assert!(!q.ask("t1", false, "Connecting", None));
         assert!(q.ask("t1", true, "ConfirmCode", Some("56-78")));
+    }
+
+    #[test]
+    fn the_notice_of_an_ended_link_reads_as_a_sentence() {
+        for (reason, why) in [
+            (EndReason::LimitReached, "the download limit was reached"),
+            (EndReason::Expired, "the link expired"),
+            (EndReason::Stopped, "it was stopped"),
+            (EndReason::Locked, "of too many wrong passphrases"),
+            (EndReason::Failed, "of an error"),
+        ] {
+            let news = LinkNews::Ended {
+                id: "s1".into(),
+                name: "report.pdf".into(),
+                reason,
+            };
+            assert_eq!(
+                news.notice().unwrap(),
+                format!("The link for report.pdf ended because {why}.")
+            );
+        }
     }
 
     #[test]
