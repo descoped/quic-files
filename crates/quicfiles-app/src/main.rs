@@ -730,11 +730,24 @@ fn folder_of(path: &Path) -> PathBuf {
     }
 }
 
+/// Does `work` with the clipboard, opened the first time and kept; one that could not be opened is tried again
+/// the next time.
+fn with_clipboard<T>(
+    board: &RefCell<Option<arboard::Clipboard>>,
+    work: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
+) -> Result<T, arboard::Error> {
+    let mut board = board.borrow_mut();
+    let open = match board.take() {
+        Some(open) => open,
+        None => arboard::Clipboard::new()?,
+    };
+    work(board.insert(open))
+}
+
 /// Connects the window's buttons to the service.
 fn wire(ui: &AppWindow, app: &Arc<App>) {
     // The clipboard lives as long as the window: on Linux, what was copied goes when it is dropped.
-    let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> =
-        Rc::new(RefCell::new(arboard::Clipboard::new().ok()));
+    let clipboard = Rc::new(RefCell::new(None));
 
     let weak = ui.as_weak();
     ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::set_send_path));
@@ -835,24 +848,26 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         });
     });
 
-    let (weak, board) = (ui.as_weak(), clipboard.clone());
+    let (weak, this, board) = (ui.as_weak(), app.clone(), clipboard.clone());
     ui.on_paste_transfer_key(move || {
-        let text = board.borrow_mut().as_mut().and_then(|b| b.get_text().ok());
-        if let (Some(ui), Some(text)) = (weak.upgrade(), text) {
-            ui.set_receive_transfer_key(text.trim().into());
+        let Some(ui) = weak.upgrade() else { return };
+        match with_clipboard(&board, |b| b.get_text()) {
+            Ok(text) if !text.trim().is_empty() => ui.set_receive_transfer_key(text.trim().into()),
+            // An empty clipboard, or one holding a picture or files, has no text to give.
+            Ok(_) | Err(arboard::Error::ContentNotAvailable) => {
+                this.notice("There is no text to paste.".into());
+            }
+            Err(_) => this.notice("Could not paste. Try again.".into()),
         }
     });
 
     let this = app.clone();
     ui.on_copy(move |text| {
-        let copied = clipboard
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|b| b.set_text(text.to_string()).is_ok());
-        this.notice(if copied {
+        let copied = with_clipboard(&clipboard, |b| b.set_text(text.to_string()));
+        this.notice(if copied.is_ok() {
             "Copied.".into()
         } else {
-            "Could not copy: no clipboard here.".into()
+            "Could not copy. Try again.".into()
         });
     });
     ui.on_open(|path| open_folder(&path));
