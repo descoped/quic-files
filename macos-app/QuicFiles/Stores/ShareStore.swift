@@ -61,8 +61,8 @@ final class ShareStore {
 
     /// `persistHistory: false` keeps the history and the settings in memory, for previews and tests.
     init(persistHistory: Bool = true) {
-        notificationsOn = UserDefaults.standard.object(forKey: "notificationsOn") as? Bool ?? true
         history = HistoryStore(defaults: persistHistory ? .standard : nil)
+        notificationsOn = history.defaults?.object(forKey: "notificationsOn") as? Bool ?? true
         ended = history.load()
         direct = DirectStore(defaults: history.defaults)
         direct.client = { [unowned self] in try await currentClient() }

@@ -79,11 +79,15 @@ final class DirectStore {
 
     /// What the daemon has now, after (re)connecting: transfers it no longer has were lost with it.
     func reconcile(_ now: [TransferInfo]) {
+        var lost = false
         for i in transfers.indices where !transfers[i].state.isFinished && !now.contains(where: { $0.id == transfers[i].id }) {
             transfers[i].state = .lost
             transfers[i].message = "The sharing service stopped during the transfer."
             speed[transfers[i].id] = nil
             note(transfers[i].id, "exclamationmark.triangle", "The sharing service stopped during the transfer.")
+            lost = true
+        }
+        if lost {
             saveHistory()
         }
         for t in now {

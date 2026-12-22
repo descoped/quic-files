@@ -265,15 +265,19 @@ private struct CopyChecksumButton: View {
     let checksum: String
     /// The checksum just copied, for two seconds.
     @State private var copied: String?
+    @State private var clearing: Task<Void, Never>?
 
     var body: some View {
         Button {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(checksum, forType: .string)
             copied = checksum
-            Task {
+            clearing?.cancel()
+            clearing = Task {
                 try? await Task.sleep(for: .seconds(2))
-                copied = nil
+                if !Task.isCancelled {
+                    copied = nil
+                }
             }
         } label: {
             Label(copied == checksum ? "Copied" : "Copy SHA-256",
