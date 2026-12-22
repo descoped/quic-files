@@ -192,7 +192,7 @@ impl Client {
 
     pub async fn change(&self, id: &str, change: &ChangeShare) -> Result<ShareInfo> {
         let res = self
-            .request(Method::PATCH, &format!("/v1/shares/{id}"))
+            .request(Method::PATCH, &path_of("shares", id)?)
             .json(change)
             .send()
             .await?;
@@ -201,7 +201,7 @@ impl Client {
 
     pub async fn stop(&self, id: &str) -> Result<()> {
         checked(
-            self.request(Method::DELETE, &format!("/v1/shares/{id}"))
+            self.request(Method::DELETE, &path_of("shares", id)?)
                 .send()
                 .await?,
         )
@@ -279,13 +279,13 @@ impl Client {
     }
 
     pub async fn answer_transfer(&self, id: &str, accept: bool) -> Result<()> {
-        let path = format!("/v1/transfers/{id}/answer");
+        let path = path_of("transfers", id)? + "/answer";
         self.act(Method::POST, &path, Some(&Answer { accept }))
             .await
     }
 
     pub async fn cancel_transfer(&self, id: &str) -> Result<()> {
-        let path = format!("/v1/transfers/{id}");
+        let path = path_of("transfers", id)?;
         self.act(Method::DELETE, &path, None::<&()>).await
     }
 
@@ -303,12 +303,12 @@ impl Client {
 
     pub async fn rename_contact(&self, id: &str, name: &str) -> Result<ContactInfo> {
         let body = RenameContact { name: name.into() };
-        self.send(Method::PATCH, &format!("/v1/contacts/{id}"), &body)
+        self.send(Method::PATCH, &path_of("contacts", id)?, &body)
             .await
     }
 
     pub async fn remove_contact(&self, id: &str) -> Result<()> {
-        let path = format!("/v1/contacts/{id}");
+        let path = path_of("contacts", id)?;
         self.act(Method::DELETE, &path, None::<&()>).await
     }
 
@@ -331,13 +331,13 @@ impl Client {
     }
 
     pub async fn answer_pairing(&self, id: &str, accept: bool) -> Result<()> {
-        let path = format!("/v1/pairings/{id}/answer");
+        let path = path_of("pairings", id)? + "/answer";
         self.act(Method::POST, &path, Some(&Answer { accept }))
             .await
     }
 
     pub async fn cancel_pairing(&self, id: &str) -> Result<()> {
-        let path = format!("/v1/pairings/{id}");
+        let path = path_of("pairings", id)?;
         self.act(Method::DELETE, &path, None::<&()>).await
     }
 
@@ -348,6 +348,15 @@ impl Client {
             buf: Vec::new(),
         })
     }
+}
+
+/// The path of one share, transfer, contact or pairing. Every id is letters and digits; anything else, as
+/// `../contacts/…` typed on the command line, could lead to another path.
+fn path_of(kind: &str, id: &str) -> Result<String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        bail!("{id:?} is not an id");
+    }
+    Ok(format!("/v1/{kind}/{id}"))
 }
 
 /// Whether no daemon holds its lock: none runs.
@@ -409,12 +418,13 @@ impl Events {
                     .map(|d| d.strip_prefix(' ').unwrap_or(d))
                     .collect();
                 // Blocks with no data are keep-alive comments.
-                if data.is_empty() {
-                    continue;
-                }
-                if let Some(event) = decode(&data.join("\n"))? {
+                if !data.is_empty()
+                    && let Some(event) = decode(&data.join("\n"))?
+                {
                     return Ok(Some(event));
                 }
+                // The next event may be here already.
+                continue;
             }
             match self.res.chunk().await? {
                 Some(chunk) => self.buf.extend_from_slice(&chunk),
@@ -597,6 +607,46 @@ mod tests {
                 "{version} {pairings}"
             );
         }
+    }
+
+    /// An id leads only to what it names: none that could lead to another path is sent.
+    #[tokio::test]
+    async fn an_id_cannot_lead_to_another_path() {
+        let (port, asked) = service("0.4.0", "[]").await;
+        let client = client(port);
+        for id in ["../contacts/ab12", "ab12/answer", "..", "a?b", "a%2fb", ""] {
+            assert!(client.stop(id).await.is_err(), "{id}");
+            assert!(client.answer_transfer(id, true).await.is_err(), "{id}");
+        }
+        assert!(asked.lock().unwrap().is_empty());
+        client.stop("ab12").await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["/v1/shares/ab12"]);
+    }
+
+    /// An event right behind one that is skipped is read at once, not when the service next sends something.
+    #[tokio::test]
+    async fn an_event_behind_a_skipped_one_does_not_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let _ = conn.read(&mut [0u8; 4096]).await;
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+                  data: {\"type\":\"something_new\"}\n\n\
+                  data: {\"type\":\"share_ended\",\"id\":\"x\",\"reason\":\"stopped\"}\n\n",
+            )
+            .await
+            .unwrap();
+            // The stream stays open, with nothing more to say.
+            std::future::pending::<()>().await;
+        });
+        let mut events = client(port).events().await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), events.next())
+            .await
+            .expect("the event is here already")
+            .unwrap();
+        assert!(matches!(event, Some(Event::ShareEnded { .. })));
     }
 
     #[test]
