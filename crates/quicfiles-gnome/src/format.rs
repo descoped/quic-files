@@ -55,7 +55,12 @@ pub fn seen(at: u64) -> String {
     if at == 0 {
         return "Not seen yet".into();
     }
-    format!("Last seen {} ago", span(now().saturating_sub(at)))
+    format!("Last seen {}", ago(at))
+}
+
+/// "5 minutes ago"
+pub fn ago(at: u64) -> String {
+    format!("{} ago", span(now().saturating_sub(at)))
 }
 
 pub fn reach(reachable: Option<bool>) -> String {

@@ -9,6 +9,7 @@ use gtk::gio;
 use super::{
     cards::{Cards, LinkCard, PairingCard, TransferCard},
     chooser::Chooser,
+    ended::EndedCard,
     widgets,
 };
 use crate::state::{self, Page, SendKind};
@@ -30,7 +31,7 @@ pub struct Ui {
     pub receive: ReceivePage,
     pub transfers: ListPage<TransferCard>,
     pub contacts: ContactsPage,
-    pub links: ListPage<LinkCard>,
+    pub links: LinksPage,
 }
 
 pub struct SendPage {
@@ -68,7 +69,17 @@ pub struct ReceivePage {
 /// A page of cards, with a status page while there are none.
 pub struct ListPage<C: super::cards::Card> {
     pub stack: gtk::Stack,
+    /// Holds the cards; more can go under them.
+    pub content: gtk::Box,
     pub cards: Cards<C>,
+}
+
+/// The links that run, and under them those that ended.
+pub struct LinksPage {
+    pub running: ListPage<LinkCard>,
+    /// The heading over the ended ones, with Clear History, and their cards.
+    pub history: gtk::Box,
+    pub ended: Cards<EndedCard>,
 }
 
 pub struct ContactsPage {
@@ -173,18 +184,14 @@ pub fn build(app: &adw::Application) -> Ui {
         "Nothing yet. Files you send directly, and files sent to you, show here.",
     );
     let (contacts_widget, contacts) = contacts_page();
-    let links = list_page(
-        "insert-link-symbolic",
-        "No Links Running",
-        "Make one in Send, as a download link or with curl.",
-    );
+    let links = links_page();
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.add_named(&send.page, Some(Page::Send.id()));
     stack.add_named(&receive.page, Some(Page::Receive.id()));
     stack.add_named(&transfers.stack, Some(Page::Transfers.id()));
     stack.add_named(&contacts_widget, Some(Page::Contacts.id()));
-    stack.add_named(&links.stack, Some(Page::Links.id()));
+    stack.add_named(&links.running.stack, Some(Page::Links.id()));
 
     let clear_finished = gtk::Button::builder()
         .icon_name("edit-clear-all-symbolic")
@@ -454,6 +461,34 @@ fn receive_page() -> ReceivePage {
     }
 }
 
+fn links_page() -> LinksPage {
+    let running: ListPage<LinkCard> = list_page(
+        "insert-link-symbolic",
+        "No Links Running",
+        "Make one in Send, as a download link or with curl.",
+    );
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let title = widgets::heading("Ended");
+    title.set_hexpand(true);
+    heading.append(&title);
+    let clear = gtk::Button::builder()
+        .label("Clear History")
+        .action_name("win.clear-history")
+        .build();
+    clear.add_css_class("flat");
+    heading.append(&clear);
+    let cards = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let history = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    history.append(&heading);
+    history.append(&cards);
+    running.content.append(&history);
+    LinksPage {
+        running,
+        history,
+        ended: Cards::new(cards),
+    }
+}
+
 fn list_page<C: super::cards::Card>(icon: &str, title: &str, description: &str) -> ListPage<C> {
     let empty = adw::StatusPage::builder()
         .icon_name(icon)
@@ -465,9 +500,12 @@ fn list_page<C: super::cards::Card>(icon: &str, title: &str, description: &str) 
     stack.add_named(&empty, Some("empty"));
     stack.add_named(&scrolled, Some("list"));
     stack.set_visible_child_name("empty");
+    let cards = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    content.append(&cards);
     ListPage {
         stack,
-        cards: Cards::new(content),
+        content,
+        cards: Cards::new(cards),
     }
 }
 
@@ -654,7 +692,7 @@ mod tests {
         let app = app();
         for (stack, title) in [
             (&app.ui.transfers.stack, "No Transfers"),
-            (&app.ui.links.stack, "No Links Running"),
+            (&app.ui.links.running.stack, "No Links Running"),
         ] {
             assert_eq!(stack.visible_child_name().as_deref(), Some("empty"));
             assert!(shows(&stack.visible_child().unwrap(), title));

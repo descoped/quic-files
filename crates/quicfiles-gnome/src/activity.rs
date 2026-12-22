@@ -1,13 +1,14 @@
-//! What happened to each link, oldest first, as the Mac app lists it. No GTK here, as in `state.rs`.
+//! What happened to each link and direct transfer, oldest first, as the Mac app lists it. No GTK here, as in `state.rs`.
 
 use std::collections::HashMap;
 
-use quicfiles_core::api::{Event, ShareInfo};
+use quicfiles_core::api::{Direction, Event, ShareInfo, TransferInfo, TransferState};
+use serde::{Deserialize, Serialize};
 
 use crate::format;
 
 /// One thing that happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// Unix seconds.
     pub at: u64,
@@ -26,7 +27,7 @@ impl Entry {
     }
 }
 
-/// The activity of each link, by its id.
+/// The activity of each link and transfer, by its id.
 #[derive(Debug, Default)]
 pub struct Log(HashMap<String, Vec<Entry>>);
 
@@ -41,6 +42,11 @@ impl Log {
             .entry(id.to_owned())
             .or_default()
             .push(Entry::new(format::now(), icon, text));
+    }
+
+    /// Puts back what was kept of `id`.
+    pub fn put(&mut self, id: &str, entries: Vec<Entry>) {
+        self.0.insert(id.to_owned(), entries);
     }
 
     /// Takes out the activity of `id`: it is over.
@@ -117,12 +123,68 @@ impl Log {
             _ => {}
         }
     }
+
+    /// Notes the state a transfer reached; the same thing twice in a row is noted once.
+    pub fn transfer(&mut self, t: &TransferInfo) {
+        let (icon, text) = describe(t);
+        if self.of(&t.id).last().is_none_or(|last| last.text != text) {
+            self.note(&t.id, icon, text);
+        }
+    }
+}
+
+/// A line for the state a transfer is in, in the Mac app's words. Never its transfer key or code.
+fn describe(t: &TransferInfo) -> (&'static str, String) {
+    let sending = t.direction == Direction::Send;
+    let peer = t.contact.as_deref().unwrap_or(if sending {
+        "The recipient"
+    } else {
+        "The sender"
+    });
+    let said = |or: &str| t.message.clone().unwrap_or_else(|| or.into());
+    match t.state {
+        TransferState::Waiting if t.message.is_some() => ("dialog-information-symbolic", said("")),
+        TransferState::Waiting if sending => (
+            "network-transmit-receive-symbolic",
+            "Ready. Waiting for the recipient to connect with the transfer key.".into(),
+        ),
+        TransferState::Waiting => (
+            "network-transmit-receive-symbolic",
+            "Connecting directly to the sender…".into(),
+        ),
+        TransferState::ConfirmCode => (
+            "dialog-password-symbolic",
+            "Someone connected with the transfer key. Check the code with the recipient.".into(),
+        ),
+        TransferState::ShowCode => (
+            "dialog-password-symbolic",
+            "Connected. Read the code to the sender.".into(),
+        ),
+        TransferState::Offered => (
+            "folder-download-symbolic",
+            format!("{peer} offers {}.", t.name),
+        ),
+        TransferState::Transferring if sending => {
+            ("document-send-symbolic", said("Sending directly."))
+        }
+        TransferState::Transferring => ("folder-download-symbolic", "Receiving directly.".into()),
+        TransferState::Done if sending => (
+            "object-select-symbolic",
+            format!("Sent. {peer} has every file, and each matched its checksum."),
+        ),
+        TransferState::Done => (
+            "object-select-symbolic",
+            "Received. Every file matched its checksum.".into(),
+        ),
+        TransferState::Failed => ("dialog-warning-symbolic", said("It failed.")),
+        TransferState::Cancelled => ("process-stop-symbolic", said("Cancelled.")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::tests::share;
+    use crate::state::tests::{share, transfer};
 
     fn texts(log: &Log, id: &str) -> Vec<String> {
         log.of(id).iter().map(|e| e.text.clone()).collect()
@@ -207,6 +269,58 @@ mod tests {
         assert!(last.contains("2027"), "{last}");
         assert_eq!(log.take("a1").len(), 8);
         assert!(log.of("a1").is_empty());
+    }
+
+    #[test]
+    fn a_transfers_activity_tells_each_state_once() {
+        let mut log = Log::default();
+        for (state, message) in [
+            (TransferState::Waiting, None),
+            (TransferState::ConfirmCode, None),
+            (TransferState::ConfirmCode, Some("Not told twice.")),
+            (TransferState::Waiting, Some("The connection dropped.")),
+            (TransferState::Transferring, None),
+            (TransferState::Done, None),
+        ] {
+            let mut t = transfer("d1", Direction::Send, state);
+            t.message = message.map(Into::into);
+            log.transfer(&t);
+        }
+        assert_eq!(
+            texts(&log, "d1"),
+            [
+                "Ready. Waiting for the recipient to connect with the transfer key.",
+                "Someone connected with the transfer key. Check the code with the recipient.",
+                "The connection dropped.",
+                "Sending directly.",
+                "Sent. The recipient has every file, and each matched its checksum.",
+            ]
+        );
+        for state in [
+            TransferState::Waiting,
+            TransferState::ShowCode,
+            TransferState::Offered,
+            TransferState::Transferring,
+            TransferState::Done,
+            TransferState::Failed,
+            TransferState::Cancelled,
+        ] {
+            let mut t = transfer("d2", Direction::Receive, state);
+            t.contact = Some("Laptop".into());
+            log.transfer(&t);
+        }
+        assert_eq!(
+            texts(&log, "d2"),
+            [
+                "Connecting directly to the sender…",
+                "Connected. Read the code to the sender.",
+                "Laptop offers holiday.zip.",
+                "Receiving directly.",
+                "Received. Every file matched its checksum.",
+                "It failed.",
+                "Cancelled.",
+            ]
+        );
     }
 
     #[test]

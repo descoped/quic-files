@@ -77,6 +77,7 @@ pub struct TransferCard {
     cancel: gtk::Button,
     forget: gtk::Button,
     body: gtk::Box,
+    activity: ActivityRow,
     drawn: RefCell<Option<TransferRow>>,
     progress: RefCell<Option<(gtk::ProgressBar, gtk::Label)>>,
 }
@@ -106,6 +107,8 @@ impl Card for TransferCard {
         list.append(&header);
         let (row, body) = widgets::body_row();
         list.append(&row);
+        let activity = ActivityRow::new();
+        list.append(&activity.row);
         TransferCard {
             list,
             header,
@@ -113,6 +116,7 @@ impl Card for TransferCard {
             cancel,
             forget,
             body,
+            activity,
             drawn: RefCell::default(),
             progress: RefCell::default(),
         }
@@ -147,6 +151,7 @@ impl Card for TransferCard {
             bar.set_fraction(t.fraction);
             label.set_label(&t.progress);
         }
+        self.activity.set(&t.activity);
     }
 
     fn widget(&self) -> gtk::Widget {

@@ -15,7 +15,7 @@ use super::{App, Loaded, Msg};
 use crate::{
     folder::tests::trip,
     state::{
-        Page, SendKind,
+        Data, Page, SendKind,
         tests::{share, transfer},
     },
 };
@@ -47,7 +47,7 @@ pub fn app() -> Rc<App> {
         .build();
     gapp.register(None::<&gio::Cancellable>)
         .expect("the application registers");
-    let app = App::build(&gapp, rt.handle().clone());
+    let app = App::build(&gapp, rt.handle().clone(), Data::default());
     app.ui.window.present();
     app
 }
@@ -492,7 +492,10 @@ fn what_the_service_has_is_drawn() {
     assert!(badge.is_visible());
     assert_eq!(badge.label(), "1");
     assert!(!ui.badges[&Page::Contacts].is_visible());
-    assert_eq!(ui.links.stack.visible_child_name().as_deref(), Some("list"));
+    assert_eq!(
+        ui.links.running.stack.visible_child_name().as_deref(),
+        Some("list")
+    );
     assert!(shows(&ui.contacts.contacts, "No contacts yet."));
     // The folder for files received comes from the service until the owner chooses one.
     assert_eq!(
@@ -576,7 +579,7 @@ async fn the_times_go_on_while_the_service_says_nothing() {
         ..contact("a", "Anna")
     };
     load(&app, vec![ends_soon], Vec::new(), vec![just_seen]);
-    let links = app.ui.links.stack.child_by_name("list").unwrap();
+    let links = app.ui.links.running.stack.child_by_name("list").unwrap();
     let ends = |time: &str| texts(&links).iter().any(|t| t.contains(time));
     let contacts = &app.ui.contacts.contacts;
     assert!(ends("ends in 1 hour"));
@@ -645,6 +648,8 @@ fn finished_transfers_can_be_removed_one_or_all() {
 #[gtk::test]
 async fn every_button_on_a_card_runs_an_action_the_window_has() {
     let app = app();
+    // One link that ended, once the next is all there is.
+    load(&app, vec![share("l0")], Vec::new(), Vec::new());
     load(
         &app,
         vec![share("l1")],
@@ -680,7 +685,7 @@ async fn every_button_on_a_card_runs_an_action_the_window_has() {
     let pages = [
         ui.transfers.stack.child_by_name("list").unwrap(),
         ui.stack.child_by_name(Page::Contacts.id()).unwrap(),
-        ui.links.stack.child_by_name("list").unwrap(),
+        ui.links.running.stack.child_by_name("list").unwrap(),
     ];
     let mut used: Vec<(String, Option<glib::Variant>)> = pages
         .iter()
@@ -701,15 +706,18 @@ async fn every_button_on_a_card_runs_an_action_the_window_has() {
     assert_eq!(
         names,
         [
+            "win.clear-history",
             "win.contact-remove",
             "win.contact-rename",
             "win.copy",
+            "win.ended-remove",
             "win.link-more-downloads",
             "win.link-more-time",
             "win.link-stop",
             "win.open-folder",
             "win.pairing-answer",
             "win.pairing-cancel",
+            "win.share-again",
             "win.transfer-answer",
             "win.transfer-cancel",
             "win.transfer-forget",
@@ -793,7 +801,7 @@ async fn a_links_activity_is_on_its_card() {
     let app = app();
     load(&app, vec![share("l1")], Vec::new(), Vec::new());
     let latest = |app: &App| {
-        shown_of::<adw::ExpanderRow>(&app.ui.links.stack)
+        shown_of::<adw::ExpanderRow>(&app.ui.links.running.stack)
             .into_iter()
             .find(|r| r.title() == "Activity")
             .map(|r| r.subtitle().to_string())
@@ -812,6 +820,50 @@ async fn a_links_activity_is_on_its_card() {
     toasted(&app, NOT_RUNNING).await;
     let failed = format!("Could not change it: {NOT_RUNNING}");
     assert_eq!(latest(&app), Some(failed));
+    app.ui.window.destroy();
+}
+
+/// A link that ended goes under those that run, and what it shared can be sent again.
+#[gtk::test]
+async fn a_link_that_ended_is_in_the_history() {
+    let app = app();
+    let links = &app.ui.links;
+    let dir = trip();
+    let mut of_trip = share("l1");
+    of_trip.path = dir.path().to_owned();
+    load(&app, vec![of_trip, share("l2")], Vec::new(), Vec::new());
+    assert!(!links.history.is_visible());
+    // Gone while the service was away: nothing is said over the window.
+    load(&app, Vec::new(), Vec::new(), Vec::new());
+    // No link runs, but there is something to show.
+    assert_eq!(
+        links.running.stack.visible_child_name().as_deref(),
+        Some("list")
+    );
+    assert!(links.history.is_visible());
+    assert!(shows(&links.history, "Ended"));
+
+    // The one whose file is gone stays where it is.
+    activate(&app, "win.share-again", Some("l2".to_variant()));
+    toasted(&app, "It is no longer where it was.").await;
+    activate(&app, "win.share-again", Some("unknown".to_variant()));
+    assert!(app.send_path.borrow().is_none());
+    activate(&app, "win.share-again", Some("l1".to_variant()));
+    assert_eq!(page(&app).as_deref(), Some("send"));
+    assert_eq!(app.send_path.borrow().as_deref(), Some(dir.path()));
+
+    activate(&app, "win.ended-remove", Some("l2".to_variant()));
+    let kept = |app: &App| app.data.borrow().ended.len();
+    assert_eq!(kept(&app), 1);
+    assert!(links.history.is_visible());
+    let clear = button(&links.history, "Clear History");
+    assert_eq!(clear.action.as_deref(), Some("win.clear-history"));
+    activate(&app, "win.clear-history", None);
+    assert_eq!(kept(&app), 0);
+    assert_eq!(
+        links.running.stack.visible_child_name().as_deref(),
+        Some("empty")
+    );
     app.ui.window.destroy();
 }
 

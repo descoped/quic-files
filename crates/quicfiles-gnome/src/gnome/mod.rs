@@ -3,6 +3,7 @@
 mod activity;
 mod cards;
 mod chooser;
+mod ended;
 mod prefs;
 mod qr;
 #[cfg(test)]
@@ -22,14 +23,18 @@ use adw::prelude::*;
 use anyhow::Result;
 use gtk::{gdk, gio, glib};
 use quicfiles_client::Client;
-use quicfiles_core::api::{
-    ChangeShare, ContactInfo, CreateShare, Event, MeInfo, PairingInfo, ReceiveDirect, SendDirect,
-    ShareInfo, TransferInfo,
+use quicfiles_core::{
+    api::{
+        ChangeShare, ContactInfo, CreateShare, Event, MeInfo, PairingInfo, ReceiveDirect,
+        SendDirect, ShareInfo, TransferInfo,
+    },
+    control,
 };
 use tokio::sync::mpsc;
 
 use crate::{
     format,
+    history::History,
     state::{self, Data, Effect, Page, SendKind},
 };
 use window::Ui;
@@ -183,13 +188,20 @@ pub struct App {
 impl App {
     /// The window, which then starts the sharing service (if it is not running) and follows it.
     fn new(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
-        let app = App::build(gapp, rt);
+        let history = control::ensure_home()
+            .map(|home| History::at(home.join("history.json")))
+            .unwrap_or_else(|e| {
+                eprintln!("The history is not kept: {e:#}");
+                History::default()
+            });
+        let app = App::build(gapp, rt, Data::with_history(history));
+        app.render();
         app.follow_service();
         app
     }
 
     /// The window and its actions, not yet talking to the service.
-    fn build(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
+    fn build(gapp: &adw::Application, rt: tokio::runtime::Handle, data: Data) -> Rc<App> {
         let ui = window::build(gapp);
         let app = Rc::new(App {
             rt,
@@ -199,7 +211,7 @@ impl App {
             background_request: RefCell::default(),
             client: Arc::default(),
             follow: RefCell::default(),
-            data: RefCell::default(),
+            data: RefCell::new(data),
             me: RefCell::default(),
             status: RefCell::new(("Starting the sharing service…".into(), false)),
             send_path: RefCell::default(),
@@ -516,10 +528,18 @@ impl App {
         }
 
         let links = d.link_rows();
-        ui.links.cards.set(&links);
+        ui.links.running.cards.set(&links);
+        let ended = d.ended_rows();
+        ui.links.ended.set(&ended);
+        ui.links.history.set_visible(!ended.is_empty());
         ui.links
+            .running
             .stack
-            .set_visible_child_name(if links.is_empty() { "empty" } else { "list" });
+            .set_visible_child_name(if links.is_empty() && ended.is_empty() {
+                "empty"
+            } else {
+                "list"
+            });
     }
 
     /// The id of the contact chosen under "To" on the Send page; none for a one-off transfer key.
@@ -846,6 +866,23 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Chooses what an ended link shared, on the Send page.
+    fn share_again(&self, id: &str) {
+        let path = {
+            let data = self.data.borrow();
+            let ended = data.ended.iter().find(|e| e.id == id);
+            ended.map(|e| e.path.clone())
+        };
+        match path {
+            Some(path) if path.exists() => {
+                self.set_send_path(Some(path));
+                self.show_page(Page::Send, true);
+            }
+            Some(_) => self.toast("It is no longer where it was."),
+            None => {}
+        }
     }
 
     fn link_failed(&self, id: &str, what: &str, e: &anyhow::Error) {
@@ -1189,6 +1226,21 @@ impl App {
         });
         add(window, self, "clear-finished", None, |app, _| {
             app.data.borrow_mut().clear_finished();
+            app.render();
+        });
+        add(window, self, "share-again", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.str()) {
+                app.share_again(id);
+            }
+        });
+        add(window, self, "ended-remove", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.str()) {
+                app.data.borrow_mut().forget_ended(id);
+                app.render();
+            }
+        });
+        add(window, self, "clear-history", None, |app, _| {
+            app.data.borrow_mut().clear_ended();
             app.render();
         });
         add(window, self, "pairing-answer", answer, |app, v| {

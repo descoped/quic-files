@@ -5691,6 +5691,8 @@ dependencies = [
  "qrcode",
  "quicfiles-client",
  "quicfiles-core",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

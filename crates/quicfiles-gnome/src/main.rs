@@ -13,6 +13,8 @@ mod folder;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod format;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod history;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod state;
 
 #[cfg(target_os = "linux")]
