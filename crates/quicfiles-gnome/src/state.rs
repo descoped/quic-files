@@ -196,6 +196,8 @@ impl Data {
         self.transfers
             .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
         self.links.load(shares);
+        // Each comes again with the transfer's next progress.
+        self.speeds.clear();
         self.contacts = contacts;
         self.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
     }
@@ -221,8 +223,8 @@ impl Data {
                 if let Some(t) = self.transfers.get_mut(&id) {
                     t.done = done;
                     t.total = total;
+                    self.speeds.insert(id, bytes_per_sec);
                 }
-                self.speeds.insert(id, bytes_per_sec);
             }
             Event::PairingUpdated { pairing } => self.pairing_updated(pairing, &mut effects),
             Event::ContactsChanged { contacts } => {
@@ -1309,6 +1311,28 @@ pub(crate) mod tests {
             t.message.as_deref(),
             Some("The sharing service stopped before it finished.")
         );
+    }
+
+    #[test]
+    fn a_speed_is_kept_only_for_a_transfer_under_way() {
+        let mut d = Data::default();
+        let progress = |id: &str| Event::TransferProgress {
+            id: id.into(),
+            done: 2,
+            total: 3,
+            bytes_per_sec: 9,
+        };
+        d.apply(progress("gone"));
+        assert!(d.speeds.is_empty());
+        let t = transfer("d1", Direction::Send, TransferState::Transferring);
+        d.apply(Event::TransferUpdated {
+            transfer: t.clone(),
+        });
+        d.apply(progress("d1"));
+        assert_eq!(d.speeds.get("d1"), Some(&9));
+        // Connected again: the speed from before says nothing about now.
+        d.load(Vec::new(), vec![t], Vec::new(), Vec::new());
+        assert!(d.speeds.is_empty());
     }
 
     #[test]
