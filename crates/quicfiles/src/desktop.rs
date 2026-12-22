@@ -42,7 +42,9 @@ fn pipe_to(cmd: &[&str], text: &str) -> bool {
         .stdin
         .take()
         .is_some_and(|mut stdin| stdin.write_all(&bytes).is_ok());
-    wrote && child.wait().is_ok_and(|s| s.success())
+    // Waited for also when it did not take the text, or it is left behind as a zombie.
+    let worked = child.wait().is_ok_and(|s| s.success());
+    wrote && worked
 }
 
 /// What `clip` reads as Unicode: UTF-16LE after a byte order mark. Plain UTF-8 it reads in the console's
