@@ -251,13 +251,7 @@ final class ShareStore {
             let client = try await currentClient()
             let share = try await client.create(request)
             added(share)
-            if share.curl != nil {
-                activity[share.id] = "curl command copied. Paste it into the other device's terminal."
-            } else if share.pending {
-                activity[share.id] = "Link copied. \(ShareInfo.pendingText)"
-            } else if !request.local {
-                activity[share.id] = "Link copied."
-            }
+            activity[share.id] = share.copiedNote
             copy(share)
             return share
         } catch {

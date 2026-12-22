@@ -40,6 +40,13 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
 
     /// What Copy puts on the clipboard: a network link's curl command, or the link.
     var copyText: String { curl ?? link }
+    /// What the app says once a new link is on the clipboard; nothing for one that opens only on this Mac.
+    var copiedNote: String? {
+        if curl != nil {
+            return "curl command copied. Paste it into the other device's terminal."
+        }
+        return isLocal ? nil : pending ? "Link copied. \(Self.pendingText)" : "Link copied."
+    }
     var copyTitle: String { curl == nil ? "Copy Link" : "Copy curl Command" }
 
     var expiresDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
@@ -173,10 +180,9 @@ nonisolated enum DaemonEvent: Decodable, Equatable, Sendable {
         let type = try c.decode(String.self, forKey: .type)
         func id() throws -> String { try c.decode(String.self, forKey: .id) }
         switch type {
-        case "share_started":
-            self = .shareStarted(try c.decode(ShareInfo.self, forKey: .share))
-        case "share_changed":
-            self = .shareChanged(try c.decode(ShareInfo.self, forKey: .share))
+        case "share_started", "share_changed":
+            let share = try c.decode(ShareInfo.self, forKey: .share)
+            self = type == "share_started" ? .shareStarted(share) : .shareChanged(share)
         case "link_ready":
             self = .linkReady(id: try id())
         case "download_started":
