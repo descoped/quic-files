@@ -71,11 +71,11 @@ impl Source {
         // refuse at once, rather than fill the disk and fail half way.
         let needed = chosen_bytes(path, &chosen)?;
         if let Ok(free) = fs4::available_space(scratch) {
-            let margin = (needed / 50).max(MARGIN);
-            if free < needed.saturating_add(margin) {
+            let room = needed.saturating_add((needed / 50).max(MARGIN));
+            if free < room {
                 anyhow::bail!(
                     "not enough free space for the zip: it needs about {} and {} has {} free",
-                    crate::util::human_size(needed + margin),
+                    crate::util::human_size(room),
                     scratch.display(),
                     crate::util::human_size(free)
                 );
