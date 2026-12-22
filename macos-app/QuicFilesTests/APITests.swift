@@ -93,6 +93,14 @@ struct FormatTests {
         #expect(!Format.isEmailLike("example.com"))
         #expect(!Format.isEmailLike("a@b"))
     }
+
+    /// As the service counts (`engine::validate`): it refuses "øøøøø", and takes three letters with a combining accent.
+    @Test func passphraseLength() {
+        #expect(Format.isPassphraseLongEnough("123456"))
+        #expect(Format.isPassphraseLongEnough("e\u{301}e\u{301}e\u{301}"))
+        #expect(!Format.isPassphraseLongEnough("12345"))
+        #expect(!Format.isPassphraseLongEnough("øøøøø"))
+    }
 }
 
 struct StoreTests {
