@@ -655,6 +655,12 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
     }
 }
 
+/// How many downloads a link allows, as typed. What is no such number (nothing, or one too large) is 0, which
+/// the service refuses, saying what it allows.
+fn download_count(typed: &str) -> u32 {
+    typed.trim().parse().unwrap_or(0)
+}
+
 /// Work under way that the window shows in one of its properties, and does not start again meanwhile. The
 /// property is cleared when this is dropped: however the work ends, and when it never runs (no service yet).
 struct Busy {
@@ -804,7 +810,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                 .get(ui.get_link_expiry_index() as usize)
                 .copied()
                 .unwrap_or(86_400);
-            let max_downloads = ui.get_link_downloads().trim().parse().unwrap_or(1).max(1);
+            let max_downloads = download_count(&ui.get_link_downloads());
             let network = ui.get_send_kind() == SendKind::Network;
             let passphrase =
                 Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty() && !network);
@@ -1030,6 +1036,30 @@ mod tests {
             "https://word-word.trycloudflare.com/abc#key"
         ));
         assert!(!is_loopback_link("https://192.168.1.20:5000/abc"));
+    }
+
+    /// A link is never made with another number of downloads than the owner typed.
+    #[test]
+    fn a_wrong_download_count_is_refused() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let allowed = |typed: &str| {
+            quicfiles_core::engine::validate(&CreateShare {
+                path: file.path().to_owned(),
+                expires_secs: 3600,
+                max_downloads: download_count(typed),
+                allow: Vec::new(),
+                passphrase: None,
+                local: false,
+                include: Vec::new(),
+                open: false,
+                network: false,
+            })
+            .is_ok()
+        };
+        assert!(allowed("3") && allowed(" 1 "));
+        for typed in ["", "0", "1001", "99999999999"] {
+            assert!(!allowed(typed), "{typed:?}");
+        }
     }
 
     fn transfer(state: TransferState, code: &str) -> TransferInfo {
