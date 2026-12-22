@@ -122,6 +122,7 @@ pub fn event(event: &Event, prefix: &str, notify: bool) -> bool {
             "{prefix}Started sharing {} at {}",
             share.name, share.link
         )),
+        Event::LinkReady { .. } => tell("The link opens now.".into()),
         Event::ShareChanged { share } => say(format!(
             "{prefix}Now allows {} download(s), for {}.",
             share.max_downloads,

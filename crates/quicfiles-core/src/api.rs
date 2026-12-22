@@ -279,6 +279,9 @@ pub struct ShareInfo {
     /// The same for a Windows terminal (PowerShell or the Command Prompt): `curl.exe`, quoted for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curl_windows: Option<String>,
+    /// The link does not open yet: Cloudflare has not published its name. `LinkReady` tells when it has.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// Events on `GET /v1/events`, sent as Server-Sent Events with this JSON as data.
@@ -318,6 +321,10 @@ pub enum Event {
         id: String,
         reason: EndReason,
     },
+    /// Cloudflare has published the name of a link that was `pending`: it opens now.
+    LinkReady {
+        id: String,
+    },
     /// The owner allowed more downloads or more time.
     ShareChanged {
         share: ShareInfo,
@@ -347,7 +354,8 @@ impl Event {
     pub fn share_id(&self) -> &str {
         match self {
             Event::ShareStarted { share } | Event::ShareChanged { share } => &share.id,
-            Event::DownloadStarted { id, .. }
+            Event::LinkReady { id }
+            | Event::DownloadStarted { id, .. }
             | Event::Progress { id, .. }
             | Event::DownloadCompleted { id, .. }
             | Event::DownloadInterrupted { id, .. }

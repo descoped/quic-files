@@ -719,14 +719,7 @@ impl App {
                             .await
                     },
                     move |app, made| match made {
-                        Ok(share) => {
-                            done(app, Some(Page::Links));
-                            if share.curl.is_none() {
-                                // DNS servers learn a new tunnel's name slowly; one asked too early says
-                                // "no such site".
-                                app.toast("A new link can take up to a minute before it opens.");
-                            }
-                        }
+                        Ok(_) => done(app, Some(Page::Links)),
                         Err(e) => {
                             done(app, None);
                             app.toast(&format::sentence(&format!("{e:#}")));

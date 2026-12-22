@@ -39,7 +39,7 @@ use quicfiles_core::api::{
     ChangeShare, ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole,
     PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
-use quicfiles_core::follow::{Download, Links, Questions};
+use quicfiles_core::follow::{Download, Links, PENDING_LINK, Questions};
 use rfd::{AsyncFileDialog, FileHandle};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -718,6 +718,7 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
         sha256: s.sha256.clone().into(),
         detail: detail.into(),
         access: access::line(&s.allow, s.passphrase).into(),
+        pending: if s.pending { PENDING_LINK } else { "" }.into(),
         fraction,
         progress: progress.into(),
         activity: SharedString::new(),
@@ -1221,6 +1222,7 @@ pub(crate) mod tests {
             sealed: true,
             curl: None,
             curl_windows: None,
+            pending: false,
         }
     }
 
@@ -1359,6 +1361,7 @@ mod window_tests {
 
     use super::*;
     use crate::testing::{press, shown};
+    use quicfiles_core::follow::COPY_PENDING;
 
     pub(crate) fn window() -> AppWindow {
         i_slint_backend_testing::init_no_event_loop();
@@ -1447,6 +1450,36 @@ mod window_tests {
             .match_accessible_role(AccessibleRole::ProgressIndicator)
             .find_all();
         assert!(bars.is_empty());
+    }
+
+    /// A link whose name Cloudflare has not published says so, until it opens; then a notice tells.
+    #[test]
+    fn a_link_that_does_not_open_yet_says_so() {
+        let ui = window();
+        ui.set_page(PAGE_LINKS);
+        let mut d = Data::default();
+        ui.on_qr(|link| qr::image(&link));
+        let waiting = ShareInfo {
+            pending: true,
+            ..tests::share()
+        };
+        d.apply(Event::ShareStarted { share: waiting });
+        ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
+        assert_eq!(shown(&ui, PENDING_LINK), 1);
+        // Nor is it shown, or copied as if it opened.
+        let link = "https://word-word.example.com/a1#key";
+        assert_eq!(shown(&ui, link), 0);
+        assert_eq!(shown(&ui, "Copy Link"), 0);
+        assert_eq!(shown(&ui, COPY_PENDING), 1);
+        assert_eq!(shown(&ui, "QR code of the link"), 0);
+        let effects = d.apply(Event::LinkReady { id: "a1".into() });
+        assert!(effects.contains(&Effect::Notice("The link for report.pdf opens now.".into())));
+        ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
+        assert_eq!(shown(&ui, PENDING_LINK), 0);
+        assert_eq!(shown(&ui, link), 1);
+        assert_eq!(shown(&ui, "Copy Link"), 1);
+        assert_eq!(shown(&ui, "QR code of the link"), 1);
+        assert!(d.activity.of("a1").ends_with("The link opens now."));
     }
 
     /// A transfer key and an invite work once: a second Return, or a click after it, does not use them again.

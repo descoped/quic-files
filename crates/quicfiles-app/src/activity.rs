@@ -71,6 +71,7 @@ pub fn text(log: &[Entry]) -> String {
 
 fn lines(event: &Event, links: &Links) -> Vec<String> {
     match event {
+        Event::LinkReady { .. } => vec!["The link opens now.".into()],
         Event::DownloadStarted {
             from,
             resumed_at_percent: None,
