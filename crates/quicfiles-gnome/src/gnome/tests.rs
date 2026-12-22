@@ -308,6 +308,11 @@ fn each_way_of_sending_asks_only_what_it_needs() {
             *kind == SendKind::Link,
             "{kind:?}: Passphrase"
         );
+        assert_eq!(
+            send.only_people.is_visible(),
+            *kind == SendKind::Link,
+            "{kind:?}: Only People I Name"
+        );
     }
     app.ui.window.destroy();
 }
@@ -336,6 +341,38 @@ fn what_to_send_shows_by_its_name_and_where_it_is() {
     app.set_send_path(None);
     assert!(!send.path.is_visible());
     assert!(!send.button.is_sensitive());
+    app.ui.window.destroy();
+}
+
+/// Only the people named may open a link: it cannot be made before there is a name, and what is typed wrong is
+/// said. A curl command and a direct transfer take none.
+#[gtk::test]
+async fn a_link_for_named_people_needs_their_addresses() {
+    let app = app();
+    let send = &app.ui.send;
+    app.set_send_path(Some(PathBuf::from("/home/example/report.pdf")));
+    assert!(!send.emails.is_visible());
+    send.only_people.set_active(true);
+    assert!(send.emails.is_visible());
+    assert!(!send.button.is_sensitive());
+    // Nothing typed yet: nothing to complain about.
+    assert!(!send.problem.is_visible());
+    send.emails.set_text("name@example.com, <b>");
+    assert!(!send.button.is_sensitive());
+    assert!(shows(&send.page, "“<b>” is not an email address."));
+    app.send();
+    assert!(!send.busy.is_visible(), "not sent as it is");
+
+    send.kinds[1].1.set_active(true);
+    assert!(send.button.is_sensitive() && !send.emails.is_visible());
+    assert!(!send.problem.is_visible());
+    send.kinds[0].1.set_active(true);
+    send.emails.set_text("name@example.com, *@example.org");
+    assert!(send.button.is_sensitive() && !send.problem.is_visible());
+    activate(&app, "win.send", None);
+    assert!(send.busy.is_visible());
+    toasted(&app, NOT_RUNNING).await;
+    assert_eq!(send.emails.text(), "name@example.com, *@example.org");
     app.ui.window.destroy();
 }
 

@@ -398,6 +398,7 @@ pub struct LinkCard {
     downloading: gtk::ListBoxRow,
     bar: gtk::ProgressBar,
     progress: gtk::Label,
+    access: adw::ActionRow,
     checksum: adw::ActionRow,
     copy_checksum: gtk::Button,
     drawn: RefCell<Option<(LinkKind, String, String)>>,
@@ -434,6 +435,8 @@ impl Card for LinkCard {
         progress_box.append(&progress);
         downloading.set_visible(false);
         list.append(&downloading);
+        let access = widgets::property_row("Who Can Open It");
+        list.append(&access);
         let checksum = adw::ActionRow::builder()
             .title("SHA-256")
             .subtitle_selectable(true)
@@ -456,6 +459,7 @@ impl Card for LinkCard {
             downloading,
             bar,
             progress,
+            access,
             checksum,
             copy_checksum,
             drawn: RefCell::default(),
@@ -474,6 +478,8 @@ impl Card for LinkCard {
         };
         self.icon.set_icon_name(Some(icon));
         self.icon.set_css_classes(&[class]);
+        self.access
+            .set_subtitle(&glib::markup_escape_text(&l.access));
         self.checksum.set_subtitle(&l.sha256);
         self.copy_checksum
             .set_action_target_value(Some(&l.sha256.to_variant()));
@@ -927,6 +933,20 @@ mod tests {
         );
         // No download under way: no progress row.
         assert!(!card.downloading.is_visible());
+    }
+
+    #[gtk::test]
+    fn a_link_card_says_who_can_open_it() {
+        init();
+        let mut s = share("l1");
+        let card = link_card(&LinkRow::new(&s));
+        assert!(shows(&card.widget(), "Anyone with the link"));
+        s.allow = vec!["a&b@example.com".into()];
+        card.update(&LinkRow::new(&s));
+        assert!(shows(
+            &card.widget(),
+            "Only a&b@example.com, after an emailed PIN"
+        ));
     }
 
     #[gtk::test]

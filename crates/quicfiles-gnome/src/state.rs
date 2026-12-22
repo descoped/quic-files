@@ -695,6 +695,8 @@ pub struct LinkRow {
     /// The file's SHA-256, for the recipient to check what arrived.
     pub sha256: String,
     pub detail: String,
+    /// Who can open it.
+    pub access: String,
     /// How far the download has come, while one runs; empty when none does.
     pub fraction: f64,
     pub progress: String,
@@ -712,6 +714,9 @@ impl LinkRow {
         );
         if s.active_downloads > 0 {
             detail.push_str(&format!(" · {} downloading now", s.active_downloads));
+        }
+        if !s.allow.is_empty() {
+            detail.push_str(" · email PIN");
         }
         if s.passphrase {
             detail.push_str(" · passphrase");
@@ -734,6 +739,7 @@ impl LinkRow {
             curl_windows: s.curl_windows.clone().unwrap_or_default(),
             sha256: s.sha256.clone(),
             detail,
+            access: access(s),
             fraction: 0.0,
             progress: String::new(),
         }
@@ -757,6 +763,17 @@ impl LinkRow {
     }
 }
 
+/// Who can open a link, in the Mac app's words.
+fn access(s: &ShareInfo) -> String {
+    let named = format!("Only {}, after an emailed PIN", s.allow.join(", "));
+    match (s.allow.is_empty(), s.passphrase) {
+        (true, false) => "Anyone with the link".into(),
+        (true, true) => "Anyone with the link and the passphrase".into(),
+        (false, false) => named,
+        (false, true) => format!("{named}, and the passphrase"),
+    }
+}
+
 /// A link served on this computer only (`quicfiles send --local`): its host is a loopback address.
 pub fn is_loopback_link(link: &str) -> bool {
     let host = link
@@ -774,6 +791,37 @@ pub fn is_loopback_link(link: &str) -> bool {
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Email addresses from what the owner typed: separated by commas, spaces or new lines.
+pub fn emails(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True for "name@example.com" and "*@example.com", as the service takes them (`engine::validate`).
+fn is_email_like(entry: &str) -> bool {
+    entry.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty()
+            && !domain.contains('@')
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+    })
+}
+
+/// What is wrong with the addresses typed for the only people who may open a link.
+pub fn emails_problem(text: &str) -> Option<String> {
+    let emails = emails(text);
+    if emails.is_empty() {
+        return Some("Add at least one email address.".into());
+    }
+    emails
+        .iter()
+        .find(|e| !is_email_like(e))
+        .map(|bad| format!("“{bad}” is not an email address."))
 }
 
 /// A transfer key or invite as typed or pasted: without the spaces and line breaks a chat adds.
@@ -890,6 +938,54 @@ pub(crate) mod tests {
         assert_eq!(row.copy_label(), "Copy Link");
         s.max_downloads = 1;
         assert!(LinkRow::new(&s).detail.contains("1 of 1 download ·"));
+    }
+
+    #[test]
+    fn a_link_says_who_can_open_it() {
+        let mut s = share("a1");
+        assert_eq!(LinkRow::new(&s).access, "Anyone with the link");
+        s.passphrase = true;
+        assert_eq!(
+            LinkRow::new(&s).access,
+            "Anyone with the link and the passphrase"
+        );
+        s.allow = vec!["name@example.com".into(), "*@example.org".into()];
+        let row = LinkRow::new(&s);
+        assert_eq!(
+            row.access,
+            "Only name@example.com, *@example.org, after an emailed PIN, and the passphrase"
+        );
+        assert!(row.detail.ends_with(" · email PIN · passphrase"));
+        s.passphrase = false;
+        assert!(LinkRow::new(&s).access.ends_with(", after an emailed PIN"));
+    }
+
+    #[test]
+    fn addresses_are_read_as_they_are_typed() {
+        assert_eq!(
+            emails(" name@example.com, *@example.org;\tb@example.com\n"),
+            ["name@example.com", "*@example.org", "b@example.com"]
+        );
+        assert_eq!(emails_problem("name@example.com *@example.org"), None);
+        assert_eq!(
+            emails_problem(" , ").as_deref(),
+            Some("Add at least one email address.")
+        );
+        for bad in [
+            "@",
+            "alice@",
+            "@example.com",
+            "a@b@example.com",
+            "a@example",
+            "a@.example.com",
+            "a@example.com.",
+            "example.com",
+        ] {
+            assert_eq!(
+                emails_problem(&format!("name@example.com, {bad}")),
+                Some(format!("“{bad}” is not an email address."))
+            );
+        }
     }
 
     #[test]

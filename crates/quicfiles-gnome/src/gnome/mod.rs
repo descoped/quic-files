@@ -623,14 +623,32 @@ impl App {
         send.to.set_visible(kind == SendKind::Direct);
         send.expiry.set_visible(kind != SendKind::Direct);
         send.downloads.set_visible(kind != SendKind::Direct);
+        send.only_people.set_visible(kind == SendKind::Link);
         send.passphrase.set_visible(kind == SendKind::Link);
         send.button.set_label(kind.button());
+        self.update_send_button();
     }
 
+    /// Why what is chosen cannot be sent as it is.
+    fn send_problem(&self) -> Option<String> {
+        let send = &self.ui.send;
+        (self.send_kind.get() == SendKind::Link && send.only_people.is_active())
+            .then(|| state::emails_problem(&send.emails.text()))
+            .flatten()
+    }
+
+    /// The Send button, and what keeps it from being pressed, once there is something typed to be wrong.
     fn update_send_button(&self) {
         let send = &self.ui.send;
-        send.button
-            .set_sensitive(self.send_path.borrow().is_some() && !send.busy.is_visible());
+        send.emails
+            .set_visible(self.send_kind.get() == SendKind::Link && send.only_people.is_active());
+        let problem = self.send_problem();
+        send.button.set_sensitive(
+            self.send_path.borrow().is_some() && !send.busy.is_visible() && problem.is_none(),
+        );
+        let shown = problem.filter(|_| !send.emails.text().is_empty());
+        send.problem.set_visible(shown.is_some());
+        send.problem.set_label(&shown.unwrap_or_default());
     }
 
     fn set_receive_dir(&self, dir: PathBuf) {
@@ -657,6 +675,9 @@ impl App {
         let Some(path) = self.send_path.borrow().clone() else {
             return;
         };
+        if self.send_problem().is_some() {
+            return;
+        }
         let send = &self.ui.send;
         widgets::set_waiting_text(&send.busy, "Listing and checksumming every file…");
         send.busy.set_visible(true);
@@ -702,6 +723,11 @@ impl App {
                 let network = kind == SendKind::Network;
                 let passphrase =
                     Some(send.passphrase.text().to_string()).filter(|p| !p.is_empty() && !network);
+                let allow = if !network && send.only_people.is_active() {
+                    state::emails(&send.emails.text())
+                } else {
+                    Vec::new()
+                };
                 self.act_then(
                     move |client| async move {
                         client
@@ -709,7 +735,7 @@ impl App {
                                 path,
                                 expires_secs,
                                 max_downloads,
-                                allow: Vec::new(),
+                                allow,
                                 passphrase,
                                 local: false,
                                 include: Vec::new(),
@@ -1179,6 +1205,28 @@ impl App {
                 }
             ));
         }
+
+        ui.send.only_people.connect_active_notify(glib::clone!(
+            #[strong]
+            weak,
+            move |only| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_send_button();
+                    if only.is_active() {
+                        app.ui.send.emails.grab_focus();
+                    }
+                }
+            }
+        ));
+        ui.send.emails.connect_changed(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_send_button();
+                }
+            }
+        ));
 
         // A file or folder dropped anywhere on the window is what to send.
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);

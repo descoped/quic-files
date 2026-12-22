@@ -43,7 +43,12 @@ pub struct SendPage {
     pub recipients: gtk::StringList,
     pub expiry: adw::ComboRow,
     pub downloads: adw::SpinRow,
+    /// Whether only the people named in `emails` may open the link.
+    pub only_people: adw::SwitchRow,
+    pub emails: adw::EntryRow,
     pub passphrase: adw::PasswordEntryRow,
+    /// What is wrong with what was typed or ticked, under the button.
+    pub problem: gtk::Label,
     pub button: gtk::Button,
     pub busy: gtk::Box,
 }
@@ -343,6 +348,20 @@ fn send_page() -> SendPage {
         .numeric(true)
         .build();
     options.add(&downloads);
+    let only_people = adw::SwitchRow::builder()
+        .title("Only People I Name")
+        .subtitle(
+            "Cloudflare emails them a one-time PIN before the link opens. Separate addresses with commas; \
+             *@example.com allows a whole domain.",
+        )
+        .build();
+    options.add(&only_people);
+    let emails = adw::EntryRow::builder()
+        .title("Email Addresses")
+        .input_purpose(gtk::InputPurpose::Email)
+        .visible(false)
+        .build();
+    options.add(&emails);
     let passphrase = adw::PasswordEntryRow::builder()
         .title("Passphrase (optional, give it another way than the link)")
         .build();
@@ -352,6 +371,11 @@ fn send_page() -> SendPage {
     let finish = adw::PreferencesGroup::new();
     let (area, button, busy) = widgets::finish_button(SendKind::Direct.button());
     button.set_action_name(Some("win.send"));
+    let problem = widgets::text("", &["error"]);
+    problem.set_justify(gtk::Justification::Center);
+    problem.set_xalign(0.5);
+    problem.set_visible(false);
+    area.append(&problem);
     finish.add(&area);
     page.add(&finish);
 
@@ -366,7 +390,10 @@ fn send_page() -> SendPage {
         recipients,
         expiry,
         downloads,
+        only_people,
+        emails,
         passphrase,
+        problem,
         button,
         busy,
     }
