@@ -19,7 +19,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use iroh::{EndpointAddr, EndpointId};
+use iroh::{
+    EndpointAddr, EndpointId,
+    endpoint::{Connection, ConnectionError},
+};
 use quicfiles_core::pinned::Pinned;
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
@@ -29,7 +32,7 @@ use tokio::{
 use crate::{
     ALPN_PUSH,
     manifest::Manifest,
-    node::{Node, Route, Stream, Visitor, deliver},
+    node::{DECLINED, Node, Route, Stream, Visitor, deliver},
     transfer_key::TransferKey,
     verification_code,
     wire::{self, Push, Request, Response},
@@ -103,6 +106,14 @@ impl std::fmt::Display for Changed {
 }
 
 impl std::error::Error for Changed {}
+
+/// Whether the recipient closed the connection to say no, as [`DECLINED`] tells.
+fn closed_as_declined(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(ConnectionError::ApplicationClosed(close)) if close.reason == DECLINED
+    )
+}
 
 impl Sender {
     /// Lists and checksums what is shared and makes the transfer key for it on `node`.
@@ -180,7 +191,7 @@ impl Sender {
 
     async fn push_on(
         &self,
-        conn: iroh::endpoint::Connection,
+        conn: Connection,
         to: &PushTo,
         events: &UnboundedSender<SendEvent>,
     ) -> Result<Outcome> {
@@ -295,17 +306,19 @@ impl Sender {
     }
 
     /// Answers the recipient's requests for files until it is done. `pushed_to` names the contact when the
-    /// files were offered by a push: it may decline them, and its first request says it took them.
+    /// files were offered by a push: its first request says it took them.
     async fn serve_files(
         &self,
         stream: &mut Stream,
         events: &UnboundedSender<SendEvent>,
         pushed_to: Option<EndpointId>,
     ) -> Result<Outcome> {
-        let pushed = pushed_to.is_some();
         let mut first = true;
         loop {
-            let request = wire::read(&mut stream.rx).await?;
+            let request = match wire::read(&mut stream.rx).await {
+                Err(_) if closed_as_declined(&stream.conn) => Request::Decline,
+                request => request?,
+            };
             if let Some(peer) = pushed_to
                 && first
                 && matches!(request, Request::Get { .. } | Request::Done)
@@ -324,8 +337,8 @@ impl Sender {
                     let _ = stream.tx.finish();
                     return Ok(Outcome::Finished);
                 }
-                Request::Decline if pushed => return Ok(Outcome::Declined),
-                Request::Decline | Request::Hello { .. } => {
+                Request::Decline => return Ok(Outcome::Declined),
+                Request::Hello { .. } => {
                     bail!("the recipient sent something out of turn")
                 }
             }
@@ -398,5 +411,49 @@ impl Sender {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ALPN, node::Listen};
+
+    /// A recipient of version 0.3.8 or older declines what came with a transfer key by closing the connection
+    /// with a reason, and no message: the sender ends then too, rather than wait for it to come back.
+    #[tokio::test]
+    async fn an_older_recipient_that_declines_ends_the_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "hello").unwrap();
+        let listen = Listen {
+            loopback: true,
+            ..Listen::default()
+        };
+        let (node, _) = Node::ephemeral(&listen).await.unwrap();
+        let (recipient, _) = Node::ephemeral(&listen).await.unwrap();
+        let sender = Sender::prepare(&node, &notes, &[]).await.unwrap();
+        let key = sender.transfer_key().clone();
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let sending = tokio::spawn(sender.run(|_| async { true }, events));
+
+        let conn = recipient
+            .endpoint()
+            .connect(key.endpoint_addr(), ALPN)
+            .await
+            .unwrap();
+        let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+        let token = data_encoding::HEXLOWER.encode(&key.token);
+        wire::write(&mut tx, &Request::Hello { token })
+            .await
+            .unwrap();
+        while !matches!(wire::read(&mut rx).await.unwrap(), Response::Offer { .. }) {}
+        conn.close(0u32.into(), b"declined");
+
+        let sent = tokio::time::timeout(Duration::from_secs(10), sending)
+            .await
+            .expect("the sender went on waiting")
+            .unwrap();
+        assert!(sent.unwrap_err().to_string().contains("declined"));
     }
 }

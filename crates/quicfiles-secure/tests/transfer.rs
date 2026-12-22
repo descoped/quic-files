@@ -334,6 +334,43 @@ async fn a_contact_may_decline_and_a_stranger_may_not_push() {
     pushing.abort();
 }
 
+/// A recipient that came with the transfer key, was confirmed, and then declines ends the transfer: the
+/// sender is told so, and does not go on waiting for it as if the connection had dropped.
+#[tokio::test]
+async fn declining_what_came_with_a_transfer_key_ends_the_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = folder(dir.path());
+    let dest = dir.path().join("inbox");
+    std::fs::create_dir_all(&dest).unwrap();
+    let (sending_node, _) = node().await;
+    let (receiving_node, _) = node().await;
+    let sender = Sender::prepare(&sending_node, &trip, &[]).await.unwrap();
+    let transfer_key = sender.transfer_key().clone();
+    let (stx, mut srx) = unbounded_channel();
+    let sending = tokio::spawn(sender.run(|_| async { true }, stx));
+    let (rtx, _) = unbounded_channel();
+    let saved = receive(
+        receiving_node.endpoint(),
+        &transfer_key,
+        &dest,
+        |_| async { false },
+        rtx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved, None);
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(10), sending)
+        .await
+        .expect("the sender went on waiting")
+        .unwrap();
+    let err = sent.unwrap_err();
+    assert!(format!("{err:#}").contains("declined"), "{err:#}");
+    while let Ok(e) = srx.try_recv() {
+        assert!(!matches!(e, SendEvent::Interrupted { .. }), "{e:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_contact_with_a_transfer_key_needs_no_code() {
     let ((alex, _, kari_seen), (kari, _, _)) = paired().await;

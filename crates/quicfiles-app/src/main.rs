@@ -31,6 +31,7 @@ use quicfiles_core::api::{
     PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
 use quicfiles_core::follow::{Download, Links, Questions};
+use rfd::{AsyncFileDialog, FileHandle};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -132,12 +133,21 @@ impl Data {
         effects
     }
 
+    /// The links, the newest first, as the transfers are.
     fn link_rows(&self) -> Vec<LinkRow> {
-        self.links
-            .shares
-            .values()
+        let mut shares: Vec<&ShareInfo> = self.links.shares.values().collect();
+        shares.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        shares
+            .into_iter()
             .map(|s| link_row(s, self.links.download(&s.id)))
             .collect()
+    }
+
+    /// The invites, given and joined, the oldest first, as in the Mac app.
+    fn pairing_rows(&self) -> Vec<PairingRow> {
+        let mut pairings: Vec<&PairingInfo> = self.pairings.values().collect();
+        pairings.sort_by_key(|p| p.created_at);
+        pairings.into_iter().map(pairing_row).collect()
     }
 }
 
@@ -159,16 +169,7 @@ fn main() -> Result<()> {
     updates::startup();
     let rt = tokio::runtime::Runtime::new()?;
     let ui = AppWindow::new()?;
-    let app = Arc::new(App {
-        rt: rt.handle().clone(),
-        ui: ui.as_weak(),
-        client: RwLock::default(),
-        data: Mutex::default(),
-        notice_seq: Mutex::default(),
-        #[cfg(windows)]
-        updates: updates::Updates::new(),
-        updating: AtomicBool::new(false),
-    });
+    let app = App::new(&ui, rt.handle());
     wire(&ui, &app);
     rt.spawn(follow(app.clone()));
     app.start_updates();
@@ -231,23 +232,52 @@ async fn follow(app: Arc<App>) {
         // A service started again has lost what was under way: an update that waited for it goes ahead.
         #[cfg(windows)]
         app.install_when_idle();
-        while let Ok(Some(event)) = events.next().await {
-            app.apply(event);
+        let lost = loop {
+            match events.next().await {
+                Ok(Some(event)) => app.apply(event),
+                Ok(None) => break None,
+                Err(e) => break Some(e),
+            }
             // An update waiting for the service goes ahead once nothing is shared or on its way.
             #[cfg(windows)]
             app.install_when_idle();
-        }
+        };
         *app.client.write().expect("client lock") = None;
         // An update stops the service on purpose; it is started again only if the update does not go ahead.
         while app.updating.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        app.status("The sharing service stopped; starting it again…");
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // An error is no stop: the service may well run, and say something this app cannot read.
+        let wait = match lost {
+            None => {
+                app.status("The sharing service stopped; starting it again…");
+                1
+            }
+            Some(e) => {
+                app.status(&format!(
+                    "Lost the connection to the sharing service: {e:#}. Connecting again…"
+                ));
+                3
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(wait)).await;
     }
 }
 
 impl App {
+    fn new(ui: &AppWindow, rt: &tokio::runtime::Handle) -> Arc<Self> {
+        Arc::new(App {
+            rt: rt.clone(),
+            ui: ui.as_weak(),
+            client: RwLock::default(),
+            data: Mutex::default(),
+            notice_seq: Mutex::default(),
+            #[cfg(windows)]
+            updates: updates::Updates::new(),
+            updating: AtomicBool::new(false),
+        })
+    }
+
     fn client(&self) -> Option<Client> {
         self.client.read().expect("client lock").clone()
     }
@@ -393,7 +423,7 @@ impl App {
             .into_iter()
             .map(|t| transfer_row(t, d.speeds.get(&t.id).copied().unwrap_or(0)))
             .collect();
-        let pairings: Vec<PairingRow> = d.pairings.values().map(pairing_row).collect();
+        let pairings = d.pairing_rows();
         let pairings_asking = d
             .pairings
             .values()
@@ -645,13 +675,56 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
     }
 }
 
-/// The Send page's busy state, cleared when this is dropped.
-struct Busy(slint::Weak<AppWindow>);
+/// How many downloads a link allows, as typed. What is no such number (nothing, or one too large) is 0, which
+/// the service refuses, saying what it allows.
+fn download_count(typed: &str) -> u32 {
+    typed.trim().parse().unwrap_or(0)
+}
+
+/// Work under way that the window shows in one of its properties, and does not start again meanwhile. The
+/// property is cleared when this is dropped: however the work ends, and when it never runs (no service yet).
+struct Busy {
+    ui: slint::Weak<AppWindow>,
+    set: fn(&AppWindow, bool),
+}
+
+impl Busy {
+    fn new(ui: &AppWindow, set: fn(&AppWindow, bool)) -> Self {
+        set(ui, true);
+        let ui = ui.as_weak();
+        Busy { ui, set }
+    }
+}
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        let _ = self.0.upgrade_in_event_loop(|ui| ui.set_busy(false));
+        let set = self.set;
+        let _ = self.ui.upgrade_in_event_loop(move |ui| set(&ui, false));
     }
+}
+
+/// Asks for a file or folder in the system's dialog, and puts its path in the window. The event loop goes on
+/// meanwhile, so the window is still drawn and shows what the service says.
+fn choose<F>(
+    ui: &slint::Weak<AppWindow>,
+    pick: fn(AsyncFileDialog) -> F,
+    set: fn(&AppWindow, SharedString),
+) where
+    F: Future<Output = Option<FileHandle>> + 'static,
+{
+    let Some(ui) = ui.upgrade() else { return };
+    ui.set_choosing(true);
+    // In front of the window, never behind it.
+    let dialog = AsyncFileDialog::new().set_parent(&ui.window().window_handle());
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let picked = pick(dialog).await;
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_choosing(false);
+        if let Some(file) = picked {
+            set(&ui, file.path().display().to_string().into());
+        }
+    });
 }
 
 /// Opens, in the system's file manager, the folder that was saved, or the one a saved file is in.
@@ -685,44 +758,52 @@ fn folder_of(path: &Path) -> PathBuf {
     }
 }
 
+/// Does `work` with the clipboard, opened with `open` the first time and kept; one that could not be opened is
+/// tried again the next time.
+fn with_clipboard<C, T, E>(
+    board: &RefCell<Option<C>>,
+    open: fn() -> Result<C, E>,
+    work: impl FnOnce(&mut C) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut board = board.borrow_mut();
+    let opened = match board.take() {
+        Some(opened) => opened,
+        None => open()?,
+    };
+    work(board.insert(opened))
+}
+
 /// Connects the window's buttons to the service.
 fn wire(ui: &AppWindow, app: &Arc<App>) {
     // The clipboard lives as long as the window: on Linux, what was copied goes when it is dropped.
-    let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> =
-        Rc::new(RefCell::new(arboard::Clipboard::new().ok()));
+    let clipboard = Rc::new(RefCell::new(None));
 
     let weak = ui.as_weak();
-    ui.on_choose_file(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_file()) {
-            ui.set_send_path(path.display().to_string().into());
-        }
-    });
+    ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::set_send_path));
     let weak = ui.as_weak();
     ui.on_choose_folder(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
-            ui.set_send_path(path.display().to_string().into());
-        }
+        choose(
+            &weak,
+            AsyncFileDialog::pick_folder,
+            AppWindow::set_send_path,
+        )
     });
     let weak = ui.as_weak();
     ui.on_choose_receive_dir(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
-            ui.set_receive_dir(path.display().to_string().into());
-        }
+        choose(
+            &weak,
+            AsyncFileDialog::pick_folder,
+            AppWindow::set_receive_dir,
+        )
     });
     let weak = ui.as_weak();
-    ui.on_choose_me_dir(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
-            ui.set_me_dir(path.display().to_string().into());
-        }
-    });
+    ui.on_choose_me_dir(move || choose(&weak, AsyncFileDialog::pick_folder, AppWindow::set_me_dir));
 
     let (weak, this) = (ui.as_weak(), app.clone());
     ui.on_send(move || {
         let Some(ui) = weak.upgrade() else { return };
         let path = PathBuf::from(ui.get_send_path().as_str());
-        ui.set_busy(true);
-        // Clears busy however the work ends, and when it never runs (no service yet).
-        let busy = Busy(weak.clone());
+        let busy = Busy::new(&ui, AppWindow::set_busy);
         let weak = weak.clone();
         let done = move |page: Option<i32>| {
             drop(busy);
@@ -752,7 +833,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                 .get(ui.get_link_expiry_index() as usize)
                 .copied()
                 .unwrap_or(86_400);
-            let max_downloads = ui.get_link_downloads().trim().parse().unwrap_or(1).max(1);
+            let max_downloads = download_count(&ui.get_link_downloads());
             let network = ui.get_send_kind() == SendKind::Network;
             let passphrase =
                 Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty() && !network);
@@ -780,9 +861,14 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_receive(move || {
         let Some(ui) = weak.upgrade() else { return };
         let transfer_key: String = ui.get_receive_transfer_key().split_whitespace().collect();
+        if transfer_key.is_empty() {
+            return;
+        }
         let dest = PathBuf::from(ui.get_receive_dir().as_str());
+        let receiving = Busy::new(&ui, AppWindow::set_receiving);
         let weak = weak.clone();
         this.act(move |client| async move {
+            let _receiving = receiving;
             client
                 .receive_direct(&ReceiveDirect { transfer_key, dest })
                 .await?;
@@ -794,24 +880,28 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         });
     });
 
-    let (weak, board) = (ui.as_weak(), clipboard.clone());
+    let (weak, this, board) = (ui.as_weak(), app.clone(), clipboard.clone());
     ui.on_paste_transfer_key(move || {
-        let text = board.borrow_mut().as_mut().and_then(|b| b.get_text().ok());
-        if let (Some(ui), Some(text)) = (weak.upgrade(), text) {
-            ui.set_receive_transfer_key(text.trim().into());
+        let Some(ui) = weak.upgrade() else { return };
+        match with_clipboard(&board, arboard::Clipboard::new, |b| b.get_text()) {
+            Ok(text) if !text.trim().is_empty() => ui.set_receive_transfer_key(text.trim().into()),
+            // An empty clipboard, or one holding a picture or files, has no text to give.
+            Ok(_) | Err(arboard::Error::ContentNotAvailable) => {
+                this.notice("There is no text to paste.".into());
+            }
+            Err(_) => this.notice("Could not paste. Try again.".into()),
         }
     });
 
     let this = app.clone();
     ui.on_copy(move |text| {
-        let copied = clipboard
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|b| b.set_text(text.to_string()).is_ok());
-        this.notice(if copied {
+        let copied = with_clipboard(&clipboard, arboard::Clipboard::new, |b| {
+            b.set_text(text.to_string())
+        });
+        this.notice(if copied.is_ok() {
             "Copied.".into()
         } else {
-            "Could not copy: no clipboard here.".into()
+            "Could not copy. Try again.".into()
         });
     });
     ui.on_open(|path| open_folder(&path));
@@ -851,8 +941,13 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_join(move || {
         let Some(ui) = weak.upgrade() else { return };
         let invite: String = ui.get_join_invite().split_whitespace().collect();
+        if invite.is_empty() {
+            return;
+        }
+        let joining = Busy::new(&ui, AppWindow::set_joining);
         let weak = weak.clone();
         this.act(move |c| async move {
+            let _joining = joining;
             c.join(&invite).await?;
             let _ = weak.upgrade_in_event_loop(|ui| ui.set_join_invite(SharedString::new()));
             Ok(())
@@ -972,6 +1067,55 @@ mod tests {
             "https://word-word.trycloudflare.com/abc#key"
         ));
         assert!(!is_loopback_link("https://192.168.1.20:5000/abc"));
+    }
+
+    /// A clipboard that could not be opened (another program held it) is opened the next time, and then kept.
+    #[test]
+    fn a_clipboard_that_failed_is_opened_again() {
+        thread_local!(static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        let open = || {
+            OPENED.set(OPENED.get() + 1);
+            if OPENED.get() == 1 {
+                Err("held by another program")
+            } else {
+                Ok(String::new())
+            }
+        };
+        let board = RefCell::new(None);
+        let copy = |text: &str| {
+            with_clipboard(&board, open, |b| {
+                b.push_str(text);
+                Ok(b.clone())
+            })
+        };
+        assert!(copy("a").is_err());
+        assert_eq!(copy("b").unwrap(), "b");
+        assert_eq!(copy("c").unwrap(), "bc", "the open one is kept");
+        assert_eq!(OPENED.get(), 2);
+    }
+
+    /// A link is never made with another number of downloads than the owner typed.
+    #[test]
+    fn a_wrong_download_count_is_refused() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let allowed = |typed: &str| {
+            quicfiles_core::engine::validate(&CreateShare {
+                path: file.path().to_owned(),
+                expires_secs: 3600,
+                max_downloads: download_count(typed),
+                allow: Vec::new(),
+                passphrase: None,
+                local: false,
+                include: Vec::new(),
+                open: false,
+                network: false,
+            })
+            .is_ok()
+        };
+        assert!(allowed("3") && allowed(" 1 "));
+        for typed in ["", "0", "1001", "99999999999"] {
+            assert!(!allowed(typed), "{typed:?}");
+        }
     }
 
     fn transfer(state: TransferState, code: &str) -> TransferInfo {
@@ -1103,6 +1247,35 @@ mod tests {
         );
     }
 
+    /// Ids are random: the order they sort in says nothing to the owner.
+    #[test]
+    fn links_are_newest_first_and_invites_oldest_first() {
+        let mut d = Data::default();
+        for (id, created_at) in [("a", 20), ("b", 30), ("c", 10)] {
+            let share = ShareInfo {
+                id: id.into(),
+                created_at,
+                ..share()
+            };
+            d.apply(Event::ShareStarted { share });
+            let pairing = PairingInfo {
+                id: id.into(),
+                role: PairingRole::Invite,
+                state: PairingState::Waiting,
+                code: None,
+                invite: Some("qf1p-example".into()),
+                peer: None,
+                message: None,
+                created_at,
+            };
+            d.apply(Event::PairingUpdated { pairing });
+        }
+        let links: Vec<_> = d.link_rows().into_iter().map(|l| l.id).collect();
+        assert_eq!(links, ["b", "a", "c"]);
+        let invites: Vec<_> = d.pairing_rows().into_iter().map(|p| p.id).collect();
+        assert_eq!(invites, ["c", "a", "b"]);
+    }
+
     #[test]
     fn a_refresh_changes_the_rows_in_place() {
         let first = refresh(&ModelRc::default(), vec![1, 2, 3]).expect("a model the first time");
@@ -1119,7 +1292,7 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
-    use slint::platform::{Key, WindowEvent};
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
 
@@ -1222,6 +1395,123 @@ mod window_tests {
             .match_accessible_role(AccessibleRole::ProgressIndicator)
             .find_all();
         assert!(bars.is_empty());
+    }
+
+    /// A transfer key and an invite work once: a second Return, or a click after it, does not use them again.
+    #[test]
+    fn a_transfer_key_and_an_invite_are_used_once_at_a_time() {
+        let ui = window();
+        let used = Rc::new(RefCell::new(Vec::new()));
+        // The service has not answered yet when the second Return comes.
+        let (weak, log) = (ui.as_weak(), used.clone());
+        ui.on_receive(move || {
+            log.borrow_mut().push("receive");
+            weak.unwrap().set_receiving(true);
+        });
+        let (weak, log) = (ui.as_weak(), used.clone());
+        ui.on_join(move || {
+            log.borrow_mut().push("join");
+            weak.unwrap().set_joining(true);
+        });
+        ui.set_receive_dir("/home/example/Downloads".into());
+
+        for (page, placeholder, button, used_once) in [
+            (1, "qf1-…", "Connect", vec!["receive"]),
+            (
+                PAGE_CONTACTS,
+                "Or paste an invite you were given (qf1p-…)",
+                "Join",
+                vec!["receive", "join"],
+            ),
+        ] {
+            let before = used.borrow().clone();
+            ui.set_page(page);
+            ElementQuery::from_root(&ui)
+                .match_descendants()
+                .match_accessible_role(AccessibleRole::TextInput)
+                .match_predicate(move |e| {
+                    e.accessible_placeholder_text().as_deref() == Some(placeholder)
+                })
+                .find_first()
+                .expect("the field")
+                .mock_single_click(PointerEventButton::Left);
+            press(&ui, Key::Return);
+            assert_eq!(*used.borrow(), before, "Return with nothing typed");
+            press(&ui, "x");
+            press(&ui, Key::Return);
+            press(&ui, Key::Return);
+            assert_eq!(*used.borrow(), used_once);
+            let button = ElementHandle::find_by_accessible_label(&ui, button)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                .expect("the button");
+            assert_eq!(button.accessible_enabled(), Some(false));
+        }
+    }
+
+    /// The window's own buttons, before the service runs: each says so, and can be used again.
+    #[test]
+    fn a_button_is_free_again_when_the_service_is_not_running() {
+        i_slint_backend_testing::init_integration_test_with_system_time();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        wire(&ui, &App::new(&ui, rt.handle()));
+        ui.set_receive_transfer_key("qf1-example".into());
+        ui.set_receive_dir("/home/example/Downloads".into());
+        ui.set_join_invite("qf1p-example".into());
+        ui.set_send_path("/home/example/report.pdf".into());
+
+        type Use = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
+        let buttons: [Use; 3] = [
+            ("Connect", |ui| ui.invoke_receive(), |ui| ui.get_receiving()),
+            ("Join", |ui| ui.invoke_join(), |ui| ui.get_joining()),
+            ("Send", |ui| ui.invoke_send(), |ui| ui.get_busy()),
+        ];
+        for (name, click, under_way) in buttons {
+            ui.set_notice(SharedString::new());
+            click(&ui);
+            assert!(under_way(&ui), "{name}");
+            let (weak, started) = (ui.as_weak(), std::time::Instant::now());
+            let timer = slint::Timer::default();
+            timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(5),
+                move || {
+                    let ui = weak.unwrap();
+                    let answered = !under_way(&ui) && ui.get_notice() != "";
+                    if answered || started.elapsed() > Duration::from_secs(10) {
+                        slint::quit_event_loop().unwrap();
+                    }
+                },
+            );
+            slint::run_event_loop().unwrap();
+            assert!(!under_way(&ui), "{name}");
+            assert!(ui.get_notice().contains("not running yet"), "{name}");
+        }
+
+        // Nothing but spaces is no transfer key and no invite: nothing is asked.
+        ui.set_receive_transfer_key("  ".into());
+        ui.set_join_invite("  ".into());
+        ui.invoke_receive();
+        ui.invoke_join();
+        assert!(!ui.get_receiving() && !ui.get_joining());
+    }
+
+    /// An error from the service can be longer than the window is wide.
+    #[test]
+    fn a_long_notice_is_shown_whole() {
+        let ui = window();
+        let height = |notice: &str| {
+            ui.set_notice(notice.into());
+            ElementHandle::find_by_accessible_label(&ui, notice)
+                .next()
+                .expect("the notice is shown")
+                .size()
+                .height
+        };
+        let one_line = height("Copied.");
+        let long = "The folder could not be read, so nothing was sent. ".repeat(6);
+        assert!(height(long.trim()) > one_line);
     }
 
     /// The service gives the transfer key when a contact cannot be reached, a connection dropped or a code was

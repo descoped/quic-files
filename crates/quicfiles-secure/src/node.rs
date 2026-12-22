@@ -57,6 +57,10 @@ pub struct Listen {
     pub loopback: bool,
 }
 
+/// Why a recipient that declined closes the connection. Up to version 0.3.8 this alone told a sender whose
+/// transfer key it came with; now [`Request::Decline`] does, as it always did for a push.
+pub(crate) const DECLINED: &[u8] = b"declined";
+
 /// One side of a connection, past its first message.
 pub(crate) struct Stream {
     pub conn: Connection,

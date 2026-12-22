@@ -97,32 +97,74 @@ pub fn new_port() -> u16 {
 /// The machine's key: from the keystore (when `keystore` is true and there is one), else from `file`; made
 /// and stored the first time.
 pub fn identity(file: &Path, keystore: bool) -> Result<SecretKey> {
-    if keystore && let Ok(entry) = keyring::Entry::new(KEYSTORE_SERVICE, KEYSTORE_ACCOUNT) {
-        match entry.get_secret() {
+    let entry = |service| {
+        keystore
+            .then(|| keyring::Entry::new(service, KEYSTORE_ACCOUNT).ok())
+            .flatten()
+    };
+    identity_from(file, entry(KEYSTORE_SERVICE), entry(OLD_KEYSTORE_SERVICE))
+}
+
+/// One secret in the system's keystore. The tests have their own, and never touch the real one.
+trait Entry {
+    fn get(&self) -> keyring::Result<Vec<u8>>;
+    fn set(&self, secret: &[u8]) -> keyring::Result<()>;
+    fn delete(&self) -> keyring::Result<()>;
+}
+
+impl Entry for keyring::Entry {
+    fn get(&self) -> keyring::Result<Vec<u8>> {
+        self.get_secret()
+    }
+
+    fn set(&self, secret: &[u8]) -> keyring::Result<()> {
+        self.set_secret(secret)
+    }
+
+    fn delete(&self) -> keyring::Result<()> {
+        self.delete_credential()
+    }
+}
+
+/// [`identity`], with the keystore's entry and the one under the app's old name. Contacts know this machine by
+/// its key, so a key is taken out of one place only once it is kept in another.
+fn identity_from<E: Entry>(file: &Path, entry: Option<E>, old: Option<E>) -> Result<SecretKey> {
+    let mut moving = None;
+    if let Some(entry) = entry {
+        match entry.get() {
             Ok(bytes) => {
-                if let Ok(bytes) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                    return Ok(SecretKey::from_bytes(&bytes));
-                }
-            }
-            Err(keyring::Error::NoEntry) => {
-                // A key kept under the app's old name, or in the file before the keystore was there, moves
-                // into it: contacts know this machine by that key.
-                let key = match old_keystore_key() {
-                    Some(key) => key,
-                    None => read_key_file(file)?.unwrap_or_else(SecretKey::generate),
-                };
-                if entry.set_secret(&key.to_bytes()).is_ok() {
-                    let _ = fs::remove_file(file);
+                if let Some(key) = as_key(&bytes) {
                     return Ok(key);
                 }
             }
+            // A key kept under the app's old name, or in the file before the keystore was there, moves into it.
+            Err(keyring::Error::NoEntry) => match old.as_ref().map(Entry::get) {
+                // The old entry is there but cannot be read now (a locked keystore, say): another key stored
+                // under the new name would take its place for good, so nothing is stored there yet.
+                Some(Err(e)) if !matches!(e, keyring::Error::NoEntry) => {}
+                found => {
+                    let from_old = found.and_then(Result::ok).and_then(|bytes| as_key(&bytes));
+                    let key = match &from_old {
+                        Some(key) => key.clone(),
+                        None => read_key_file(file)?.unwrap_or_else(SecretKey::generate),
+                    };
+                    if entry.set(&key.to_bytes()).is_ok() {
+                        if let (Some(_), Some(old)) = (from_old, old) {
+                            let _ = old.delete();
+                        }
+                        let _ = fs::remove_file(file);
+                        return Ok(key);
+                    }
+                    moving = Some(key);
+                }
+            },
             Err(_) => {}
         }
     }
     if let Some(key) = read_key_file(file)? {
         return Ok(key);
     }
-    let key = SecretKey::generate();
+    let key = moving.unwrap_or_else(SecretKey::generate);
     write_private(
         file,
         data_encoding::HEXLOWER.encode(&key.to_bytes()).as_bytes(),
@@ -130,12 +172,10 @@ pub fn identity(file: &Path, keystore: bool) -> Result<SecretKey> {
     Ok(key)
 }
 
-/// The key kept under the app's old name, taken out of it.
-fn old_keystore_key() -> Option<SecretKey> {
-    let old = keyring::Entry::new(OLD_KEYSTORE_SERVICE, KEYSTORE_ACCOUNT).ok()?;
-    let bytes = <[u8; 32]>::try_from(old.get_secret().ok()?.as_slice()).ok()?;
-    let _ = old.delete_credential();
-    Some(SecretKey::from_bytes(&bytes))
+fn as_key(bytes: &[u8]) -> Option<SecretKey> {
+    <[u8; 32]>::try_from(bytes)
+        .ok()
+        .map(|bytes| SecretKey::from_bytes(&bytes))
 }
 
 fn read_key_file(file: &Path) -> Result<Option<SecretKey>> {
@@ -175,6 +215,101 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// A keystore entry in memory, which can be made to refuse.
+    #[derive(Default)]
+    struct Kept {
+        secret: RefCell<Option<Vec<u8>>>,
+        unreadable: Cell<bool>,
+        unwritable: Cell<bool>,
+    }
+
+    impl Kept {
+        fn holding(key: &SecretKey) -> Kept {
+            Kept {
+                secret: RefCell::new(Some(key.to_bytes().to_vec())),
+                ..Kept::default()
+            }
+        }
+
+        fn key(&self) -> Option<iroh::PublicKey> {
+            let secret = self.secret.borrow();
+            Some(as_key(secret.as_deref()?).unwrap().public())
+        }
+    }
+
+    impl Entry for &Kept {
+        fn get(&self) -> keyring::Result<Vec<u8>> {
+            if self.unreadable.get() {
+                return Err(keyring::Error::NoStorageAccess("locked".into()));
+            }
+            self.secret.borrow().clone().ok_or(keyring::Error::NoEntry)
+        }
+
+        fn set(&self, secret: &[u8]) -> keyring::Result<()> {
+            if self.unwritable.get() {
+                return Err(keyring::Error::NoStorageAccess("locked".into()));
+            }
+            *self.secret.borrow_mut() = Some(secret.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self) -> keyring::Result<()> {
+            self.secret.take().map(drop).ok_or(keyring::Error::NoEntry)
+        }
+    }
+
+    /// The key kept under the app's old name moves to the new one, and stays this machine's key when the new
+    /// entry cannot be written: contacts know the machine by it.
+    #[test]
+    fn the_key_under_the_old_name_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("identity.key");
+        let key = SecretKey::generate();
+        let (new, old) = (Kept::default(), Kept::holding(&key));
+        let identity = || {
+            identity_from(&file, Some(&new), Some(&old))
+                .unwrap()
+                .public()
+        };
+
+        // The new entry refuses: the key is still this machine's, now and the next time.
+        new.unwritable.set(true);
+        assert_eq!(identity(), key.public());
+        assert_eq!(identity(), key.public());
+        assert_eq!(old.key(), Some(key.public()), "taken out too early");
+
+        // Also when the old one cannot be read any more.
+        old.unreadable.set(true);
+        assert_eq!(identity(), key.public());
+
+        // Once the new entry takes it, it is there and nowhere else.
+        old.unreadable.set(false);
+        new.unwritable.set(false);
+        assert_eq!(identity(), key.public());
+        assert_eq!(new.key(), Some(key.public()));
+        assert_eq!(old.key(), None);
+        assert!(!file.exists());
+        assert_eq!(identity(), key.public());
+    }
+
+    /// An old entry that cannot be read this time is not taken for none: no other key takes its place in the
+    /// keystore, and the machine has its own key again once the entry can be read.
+    #[test]
+    fn an_old_key_that_cannot_be_read_now_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("identity.key");
+        let key = SecretKey::generate();
+        let (new, old) = (Kept::default(), Kept::holding(&key));
+        old.unreadable.set(true);
+        identity_from(&file, Some(&new), Some(&old)).unwrap();
+        assert_eq!(new.key(), None, "another key took its place");
+        old.unreadable.set(false);
+        let again = identity_from(&file, Some(&new), Some(&old)).unwrap();
+        assert_eq!(again.public(), key.public());
+        assert_eq!(new.key(), Some(key.public()));
+    }
 
     #[test]
     fn keeps_the_key_and_the_book() {

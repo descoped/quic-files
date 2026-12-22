@@ -14,7 +14,8 @@ quicfiles-core.workspace = true
 quicfiles-client.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
-slint = "1.19.1"
+# The window's handle, so that a file dialog opens in front of it.
+slint = { version = "1.19.1", features = ["raw-window-handle-06"] }
 rfd = "0.18.0"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 
