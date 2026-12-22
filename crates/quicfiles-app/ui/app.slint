@@ -515,6 +515,31 @@ component PairingCard inherits Card {
     }
 }
 
+// A link as a QR code. Each of its dots is a whole number of pixels wide, so that they are all alike.
+component QrBox inherits HorizontalLayout {
+    in property <image> code;
+    alignment: start;
+    if root.code.width > 0: VerticalLayout {
+        spacing: 4px;
+        Image {
+            source: root.code;
+            width: max(2, floor(160 / root.code.width)) * root.code.width * 1px;
+            height: self.width;
+            image-rendering: pixelated;
+            accessible-role: image;
+            accessible-label: "QR code of the link";
+        }
+        Secondary {
+            text: "Scan on a phone";
+            font-size: 11px;
+            horizontal-alignment: center;
+        }
+    }
+    if root.code.width == 0: Secondary {
+        text: "Could not draw a QR code for this link.";
+    }
+}
+
 // Another name for a contact.
 component RenameBox inherits VerticalLayout {
     in property <string> name;
@@ -666,6 +691,8 @@ export component AppWindow inherits Window {
     callback remove-contact(string);
     callback rename-contact(string, string);
     callback stop-link(string);
+    // The text as a QR code; an empty picture when it cannot be one.
+    pure callback qr(string) -> image;
     callback more-downloads(string);
     callback more-time(string);
     callback choose-me-dir();
@@ -1201,6 +1228,9 @@ export component AppWindow inherits Window {
                     Secondary {
                         text: "SHA-256 " + l.sha256;
                         overflow: elide;
+                    }
+                    if l.curl == "": QrBox {
+                        code: root.qr(l.link);
                     }
                     HorizontalLayout {
                         spacing: 8px;

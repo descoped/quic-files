@@ -5628,6 +5628,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "i-slint-backend-testing",
+ "qrcode",
  "quicfiles-client",
  "quicfiles-core",
  "quicfiles-update",

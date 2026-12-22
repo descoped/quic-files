@@ -11,6 +11,7 @@ mod access;
 mod contacts;
 mod folder;
 mod format;
+mod qr;
 #[cfg(any(windows, test))]
 mod signed;
 #[cfg(test)]
@@ -980,6 +981,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         this.act(move |c| async move { c.remove_contact(&id).await });
     });
     contacts::wire(ui, app);
+    ui.on_qr(|link| qr::image(&link));
     let this = app.clone();
     ui.on_stop_link(move |id| {
         let id = id.to_string();
