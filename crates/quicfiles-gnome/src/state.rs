@@ -231,9 +231,19 @@ impl Data {
             }
             // The rest is about links.
             event => {
+                // A download going on after a pause was told when it started.
+                let resumed = matches!(
+                    event,
+                    Event::DownloadStarted {
+                        resumed_at_percent: Some(_),
+                        ..
+                    }
+                );
                 if let Some(news) = self.links.apply(event) {
                     effects.extend(news.notice().map(Effect::Notice));
-                    effects.extend(link_notification(&news));
+                    if !resumed {
+                        effects.extend(link_notification(&news));
+                    }
                 }
             }
         }
@@ -1142,6 +1152,19 @@ pub(crate) mod tests {
             })
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_resumed_download_is_not_told_again() {
+        let mut d = Data::default();
+        d.apply(Event::ShareStarted { share: share("a1") });
+        let resumed = d.apply(Event::DownloadStarted {
+            id: "a1".into(),
+            from: "203.0.113.7".into(),
+            resumed_at_percent: Some(40),
+        });
+        assert_eq!(resumed, []);
+        assert_eq!(d.links.shares["a1"].active_downloads, 1);
     }
 
     #[test]
