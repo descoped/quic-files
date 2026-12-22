@@ -48,9 +48,17 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
         if curl != nil {
             return "curl command copied. Paste it into the other device's terminal."
         }
-        return isLocal ? nil : pending ? Self.pendingText : "Link copied."
+        if pending {
+            return Self.pendingText
+        }
+        return isLocal ? nil : "Link copied."
     }
-    var copyTitle: String { pending ? "Copy Link Anyway" : curl == nil ? "Copy Link" : "Copy curl Command" }
+    var copyTitle: String {
+        if pending {
+            return "Copy Link Anyway"
+        }
+        return curl == nil ? "Copy Link" : "Copy curl Command"
+    }
 
     var expiresDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
