@@ -5,11 +5,11 @@ import UserNotifications
 /// Posts macOS notifications. Permission is asked for the first time there is something to say.
 final class Notifier {
     private static let log = Logger(subsystem: "io.descoped.quicfiles.app", category: "notifications")
-    private var authorized: Bool?
 
     func post(title: String, body: String) {
         Task {
-            guard await isAuthorized() else {
+            // Asks the first time only, and answers with what System Settings says now.
+            guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else {
                 return
             }
             let content = UNMutableNotificationContent()
@@ -22,14 +22,5 @@ final class Notifier {
                 Self.log.error("could not post a notification: \(error.localizedDescription)")
             }
         }
-    }
-
-    private func isAuthorized() async -> Bool {
-        if let authorized {
-            return authorized
-        }
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
-        authorized = granted
-        return granted
     }
 }

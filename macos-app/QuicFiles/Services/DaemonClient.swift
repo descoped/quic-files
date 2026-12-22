@@ -66,7 +66,7 @@ nonisolated struct DaemonClient: Sendable {
             // app of another version than the service running (one kept while it was busy).
             if http.statusCode == 422 {
                 throw DaemonError.message("The sharing service running is of another version and did not "
-                    + "understand this. Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+                    + "understand this. Quit QuicFiles once nothing is shared, then open it again.")
             }
             throw DaemonError.message("The daemon answered \(http.statusCode).")
         }
@@ -97,9 +97,16 @@ nonisolated struct DaemonClient: Sendable {
         let info = try APICoding.decoder().decode(ShareInfo.self, from: try await send(req))
         // A service from before network links ignores `network` and makes a Cloudflare link instead.
         if share.network && info.curl == nil {
-            try? await stop(info.id)
+            do {
+                try await stop(info.id)
+            } catch DaemonError.notFound { // it ended by itself
+            } catch {
+                throw DaemonError.message("The sharing service running is older: it made a link through Cloudflare "
+                    + "instead, and that link could not be stopped. Stop “\(info.name)” in the list of shares. "
+                    + "(\(error.localizedDescription))")
+            }
             throw DaemonError.message("The sharing service running is older and cannot make a network link. "
-                + "Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+                + "Quit QuicFiles once nothing is shared, then open it again.")
         }
         return info
     }

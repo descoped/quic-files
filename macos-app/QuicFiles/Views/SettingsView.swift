@@ -39,8 +39,7 @@ private struct GeneralSettings: View {
         @Bindable var store = store
         Form {
             Section {
-                Toggle("Open at login", isOn: $openAtLogin)
-                    .onChange(of: openAtLogin) { _, on in setOpenAtLogin(on) }
+                Toggle("Open at login", isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin))
                 if let loginError {
                     Text(loginError)
                         .font(.caption)
@@ -59,6 +58,7 @@ private struct GeneralSettings: View {
         }
         .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { openAtLogin = SMAppService.mainApp.status == .enabled }
     }
 
     private func setOpenAtLogin(_ on: Bool) {
@@ -68,6 +68,7 @@ private struct GeneralSettings: View {
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            openAtLogin = on
             loginError = nil
         } catch {
             loginError = "Could not change: \(error.localizedDescription)"
@@ -114,6 +115,8 @@ private struct DirectSettings: View {
     @State private var contactsFolder = ""
     @State private var error: String?
     @State private var saved = false
+    /// The fields hold what the service said; what is typed after that is not overwritten.
+    @State private var loaded = false
 
     private var publicTyped: Bool { !publicAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var publicOK: Bool { !publicTyped || MeInfo.publicAddress(publicAddress) != nil }
@@ -186,10 +189,13 @@ private struct DirectSettings: View {
         }
         .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
-        .task {
+        .task(id: store.connection) {
             await store.direct.refreshMe()
-            load()
+            if !loaded, !Task.isCancelled {
+                load()
+            }
         }
+        .onChange(of: [name, "\(port)", publicAddress, contactsFolder]) { saved = false }
     }
 
     private func load() {
@@ -202,6 +208,7 @@ private struct DirectSettings: View {
         publicAddress = me.public ?? ""
         contactsFolder = me.receiveDir
         error = nil
+        loaded = true
     }
 
     private func save() {

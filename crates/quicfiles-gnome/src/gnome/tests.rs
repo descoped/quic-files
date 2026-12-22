@@ -470,6 +470,47 @@ fn contacts_are_listed_and_the_one_chosen_stays_chosen() {
 }
 
 #[gtk::test]
+fn a_renamed_contact_has_its_new_name_on_the_send_page() {
+    let app = app();
+    let contacts = |bo: &str| vec![contact("a", "Anna"), contact("b", bo)];
+    load(&app, Vec::new(), Vec::new(), contacts("Bo"));
+    let send = &app.ui.send;
+    send.to.set_selected(2);
+    load(&app, Vec::new(), Vec::new(), contacts("Bo's laptop"));
+    assert_eq!(send.recipients.string(2).as_deref(), Some("Bo's laptop"));
+    assert_eq!(send.to.selected(), 2, "still the one chosen");
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
+async fn the_times_go_on_while_the_service_says_nothing() {
+    let app = app();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ends_soon = ShareInfo {
+        expires_at: now + 3601,
+        ..share("l1")
+    };
+    let just_seen = ContactInfo {
+        last_seen: now - 58,
+        ..contact("a", "Anna")
+    };
+    load(&app, vec![ends_soon], Vec::new(), vec![just_seen]);
+    let links = app.ui.links.stack.child_by_name("list").unwrap();
+    let ends = |time: &str| texts(&links).iter().any(|t| t.contains(time));
+    let contacts = &app.ui.contacts.contacts;
+    assert!(ends("ends in 1 hour"));
+    assert!(shows(contacts, "Last seen less than a minute ago"));
+    let row = contacts.row_at_index(0);
+    until("less than an hour", || ends("ends in 59 minutes")).await;
+    until("a minute", || shows(contacts, "Last seen 1 minute ago")).await;
+    assert_eq!(contacts.row_at_index(0), row, "the same row, not a new one");
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
 fn a_question_from_the_service_opens_its_page() {
     let app = app();
     load(
@@ -725,6 +766,30 @@ async fn joining_and_inviting_without_the_service_say_so() {
     app.ui.window.destroy();
 }
 
+/// An invite works once: Enter twice sends it once.
+#[gtk::test]
+async fn an_invite_is_sent_once_until_its_answer() {
+    let app = app();
+    let join = &app.ui.contacts.join;
+    join.set_text("qf1p-example");
+    join.emit_by_name::<()>("apply", &[]);
+    join.emit_by_name::<()>("entry-activated", &[]);
+    toasted(&app, NOT_RUNNING).await;
+    assert!(!app.joining.get(), "it can be tried again");
+    // A second one would have failed too, its toast waiting behind the first.
+    let toast = descendants(&app.ui.toasts)
+        .into_iter()
+        .find(|w| w.type_().name() == "AdwToastWidget")
+        .expect("the first toast");
+    shown_of::<gtk::Button>(&toast)
+        .last()
+        .expect("its close button")
+        .emit_clicked();
+    glib::timeout_future(std::time::Duration::from_secs(1)).await;
+    assert_eq!(toasts(&app), Vec::<String>::new());
+    app.ui.window.destroy();
+}
+
 /// The dialog shown over the window, once it is.
 async fn dialog<T: IsA<adw::Dialog>>(app: &App) -> T {
     until("a dialog", || {
@@ -806,6 +871,35 @@ async fn preferences_open_over_the_window_and_are_let_go_when_closed() {
     // virtual display differs between its versions.)
     prefs.emit_by_name::<()>("closed", &[]);
     assert!(app.prefs.borrow().is_none());
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
+async fn preferences_open_once() {
+    let app = app();
+    app.gapp.activate_action("preferences", None);
+    let first = dialog::<adw::PreferencesDialog>(&app).await;
+    app.gapp.activate_action("preferences", None);
+    assert_eq!(app.ui.window.dialogs().n_items(), 1);
+    assert_eq!(app.prefs.borrow().as_ref().unwrap().dialog, first);
+    app.ui.window.destroy();
+}
+
+/// Opened while the service starts, they are blank until it says what this computer is.
+#[gtk::test]
+async fn preferences_opened_early_are_filled_once_connected() {
+    let app = app();
+    app.gapp.activate_action("preferences", None);
+    let prefs = dialog::<adw::PreferencesDialog>(&app).await;
+    let rows = || {
+        shown_of::<adw::EntryRow>(&prefs)
+            .iter()
+            .map(|r| r.text().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(), ["", "", ""]);
+    load(&app, Vec::new(), Vec::new(), Vec::new());
+    assert_eq!(rows(), ["Desktop", "41641", ""]);
     app.ui.window.destroy();
 }
 

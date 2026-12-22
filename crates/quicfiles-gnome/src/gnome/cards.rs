@@ -11,7 +11,7 @@ use gtk::glib;
 use quicfiles_core::api::{PairingState, TransferState};
 
 use super::widgets::{self, action_button, icon_button};
-use crate::state::{self, LinkRow, PairingRow, TransferRow};
+use crate::state::{self, LinkKind, LinkRow, PairingRow, TransferRow};
 
 /// A card for one row of a list, found again by its id.
 pub trait Card {
@@ -400,7 +400,7 @@ pub struct LinkCard {
     progress: gtk::Label,
     checksum: adw::ActionRow,
     copy_checksum: gtk::Button,
-    drawn: RefCell<Option<(state::LinkKind, String, String)>>,
+    drawn: RefCell<Option<(LinkKind, String, String)>>,
 }
 
 impl Card for LinkCard {
@@ -466,7 +466,12 @@ impl Card for LinkCard {
         self.header.set_title(&glib::markup_escape_text(&l.name));
         self.header
             .set_subtitle(&glib::markup_escape_text(&l.detail));
-        let (icon, class) = widgets::privacy_icon(l.kind.private());
+        // Cloudflare can read what a plain link carries: that is a warning, not information.
+        let (icon, class) = if l.kind == LinkKind::Plain {
+            ("dialog-warning-symbolic", "warning")
+        } else {
+            widgets::privacy_icon(l.kind.private())
+        };
         self.icon.set_icon_name(Some(icon));
         self.icon.set_css_classes(&[class]);
         self.checksum.set_subtitle(&l.sha256);
@@ -922,6 +927,22 @@ mod tests {
         );
         // No download under way: no progress row.
         assert!(!card.downloading.is_visible());
+    }
+
+    #[gtk::test]
+    fn a_plain_link_card_warns() {
+        init();
+        let mut s = share("l1");
+        s.sealed = false;
+        let card = link_card(&LinkRow::new(&s));
+        assert!(shows(&card.widget(), state::PLAIN_LINK));
+        // In the card's first line, and beside what the kind of link means.
+        let warnings = shown_of::<gtk::Image>(&card.widget())
+            .into_iter()
+            .filter(|i| i.icon_name().as_deref() == Some("dialog-warning-symbolic"))
+            .filter(|i| i.has_css_class("warning"))
+            .count();
+        assert_eq!(warnings, 2);
     }
 
     #[gtk::test]

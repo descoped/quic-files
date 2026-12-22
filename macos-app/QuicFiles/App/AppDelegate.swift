@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !AppDelegate.isTesting {
             OldSettings.adopt()
         }
-        return ShareStore()
+        return ShareStore(persistHistory: !AppDelegate.isTesting)
     }()
     /// New releases, from the latest GitHub release's feed.
     let updates = UpdateStore.forThisApp(isTesting: AppDelegate.isTesting)
