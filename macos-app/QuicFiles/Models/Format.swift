@@ -51,6 +51,12 @@ nonisolated enum Format {
         return parts.count == 2 && !parts[0].isEmpty && parts[1].contains(".") && !parts[1].hasPrefix(".")
             && !parts[1].hasSuffix(".")
     }
+
+    /// At least 6 characters, counted as the service counts them (Rust's `chars`): by Unicode scalar, so an
+    /// emoji of several parts is more than one.
+    static func isPassphraseLongEnough(_ text: String) -> Bool {
+        text.unicodeScalars.count >= 6
+    }
 }
 
 /// How long a new link lives.

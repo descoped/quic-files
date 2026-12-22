@@ -17,7 +17,9 @@ nonisolated struct FileNode: Identifiable, Sendable {
     /// Reads `folder` as the daemon would zip it: only regular files, so symbolic links, named pipes, sockets
     /// and devices are left out, and so is `.DS_Store`.
     /// A folder that cannot be read, here or further down, is an error: it would be left out unseen.
-    static func read(_ folder: URL) throws -> FileNode {
+    /// Runs off the main thread, and stops when the task that asked is cancelled.
+    @concurrent
+    static func read(_ folder: URL) async throws -> FileNode {
         try read(folder, rel: "")
     }
 
@@ -29,6 +31,7 @@ nonisolated struct FileNode: Identifiable, Sendable {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
         for entry in sorted {
+            try Task.checkCancellation()
             let name = entry.lastPathComponent
             let values = try? entry.resourceValues(forKeys: Set(keys))
             if values?.isSymbolicLink == true || name == ".DS_Store" {
@@ -67,11 +70,10 @@ final class FolderSelection {
         self.folder = folder
     }
 
-    /// Reads the folder off the main thread.
     func load() async {
-        let folder = folder
         do {
-            root = try await Task.detached(priority: .userInitiated) { try FileNode.read(folder) }.value
+            root = try await FileNode.read(folder)
+        } catch is CancellationError { // the form was closed, or has another folder
         } catch {
             loadError = error.localizedDescription
         }

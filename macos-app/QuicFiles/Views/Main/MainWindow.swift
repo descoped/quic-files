@@ -268,9 +268,10 @@ private struct ServiceStatus: View {
             case .connecting:
                 ProgressView().controlSize(.mini)
                 Text("Starting the sharing service…")
-            case .failed:
+            case .failed(let why):
                 Circle().fill(.red).frame(width: 7, height: 7)
                 Text("The sharing service stopped")
+                    .help(why)
                 Spacer()
                 Button("Try Again") { store.retry() }
                     .controlSize(.small)

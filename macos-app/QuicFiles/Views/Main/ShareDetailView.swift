@@ -210,14 +210,7 @@ struct ShareDetailView: View {
                                 .textSelection(.enabled)
                                 .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(share.sha256, forType: .string)
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Copy the checksum, so the recipient can check the file arrived whole")
+                            CopyChecksumButton(checksum: share.sha256)
                         }
                     }
                 }
@@ -265,6 +258,34 @@ struct ShareDetailView: View {
             parts.append(parts.isEmpty ? "Anyone with the link and the passphrase" : "and the passphrase")
         }
         return parts.isEmpty ? "Anyone with the link" : parts.joined(separator: ", ")
+    }
+}
+
+private struct CopyChecksumButton: View {
+    let checksum: String
+    /// The checksum just copied, for two seconds.
+    @State private var copied: String?
+    @State private var clearing: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(checksum, forType: .string)
+            copied = checksum
+            clearing?.cancel()
+            clearing = Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled {
+                    copied = nil
+                }
+            }
+        } label: {
+            Label(copied == checksum ? "Copied" : "Copy SHA-256",
+                  systemImage: copied == checksum ? "checkmark" : "doc.on.doc")
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.borderless)
+        .help("Copy the checksum, so the recipient can check the file arrived whole")
     }
 }
 

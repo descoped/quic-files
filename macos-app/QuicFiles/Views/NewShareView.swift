@@ -113,7 +113,7 @@ private struct ShareOptionsForm: View {
         if onlyPeople, let badEmail {
             return "“\(badEmail)” is not an email address."
         }
-        if usePassphrase, passphrase.count < 6 {
+        if usePassphrase, !Format.isPassphraseLongEnough(passphrase) {
             return "The passphrase needs at least 6 characters."
         }
         return nil
