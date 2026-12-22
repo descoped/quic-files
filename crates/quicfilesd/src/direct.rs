@@ -192,7 +192,8 @@ impl Direct {
         let listen = Listen {
             port: Some(me.port),
             public: me.public.map(|ip| SocketAddr::new(ip, me.port)),
-            loopback: false,
+            // The tests never listen on the network.
+            loopback: cfg!(test),
         };
         let (node, inbox) = match Node::bind(key.clone(), &listen).await {
             Ok(bound) => bound,
@@ -302,12 +303,35 @@ impl Direct {
         // A new port or public address takes effect when the node opens again, at once. (Should a transfer
         // have started since the check above, it is not cut off: the change then waits for a restart.)
         if reopen && self.is_idle() {
-            if let Some(node) = self.node.lock().await.take() {
-                node.close().await;
-            }
-            self.start();
+            // In a task of its own: it goes through even when nobody waits for the answer any more.
+            let this = self.clone();
+            self.tasks
+                .spawn(async move { this.reopen(old).await })
+                .await??;
         }
         Ok(self.me_info())
+    }
+
+    /// Opens the node again with the settings as they are now, if it was open or there are contacts. If it
+    /// cannot be, `old` stays, as contacts reach this machine there, and the error says why.
+    async fn reopen(self: &Arc<Self>, old: Me) -> Result<()> {
+        let open = self.node.lock().await.take();
+        if open.is_none() && self.book().contacts.is_empty() {
+            return Ok(());
+        }
+        if let Some(node) = open {
+            node.close().await;
+        }
+        let Err(e) = self.node().await else {
+            return Ok(());
+        };
+        {
+            let mut book = self.book();
+            book.me = Some(old);
+            self.save_or_log(&book);
+        }
+        self.start();
+        Err(e.context("the settings were not changed"))
     }
 
     fn is_idle(&self) -> bool {
@@ -1445,6 +1469,66 @@ mod tests {
             ..me
         };
         assert_eq!(direct.set_me(renamed).await.unwrap().name, "Studio");
+    }
+
+    /// A new port or public address is in use when the answer comes, which says whether the internet reaches
+    /// this machine now; a port that something else holds is an error, and changes nothing.
+    #[tokio::test]
+    async fn a_new_port_is_in_use_or_refused_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let direct = new_direct(home.path());
+        direct.book().add(Contact {
+            id: quicfiles_secure::SecretKey::generate().public(),
+            name: "Kari's PC".into(),
+            addrs: Vec::new(),
+            paired_at: 0,
+            last_seen: 0,
+        });
+        let free_port = || {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            (socket.local_addr().unwrap().port(), socket)
+        };
+        let me = |port, public: Option<&str>| MeInfo {
+            port,
+            public: public.map(|ip| ip.parse().unwrap()),
+            receive_dir: home.path().to_owned(),
+            ..direct.me_info()
+        };
+
+        let port = free_port().0;
+        let saved = direct.set_me(me(port, None)).await.unwrap();
+        assert_eq!(
+            (saved.port, saved.reachable_from_internet),
+            (port, Some(false))
+        );
+        // The same port, now forwarded in the router.
+        let forwarded = direct.set_me(me(port, Some("203.0.113.7"))).await.unwrap();
+        assert_eq!(
+            (forwarded.port, forwarded.reachable_from_internet),
+            (port, Some(true))
+        );
+
+        let (taken, _held) = free_port();
+        let err = direct
+            .set_me(me(taken, Some("203.0.113.7")))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("in use"), "{err:#}");
+        until(|| direct.me_info().reachable_from_internet).await;
+        assert_eq!(direct.me_info(), forwarded, "nothing changed");
+        assert_eq!(
+            Book::load(&home.path().join("contacts.json"))
+                .unwrap()
+                .me
+                .unwrap()
+                .port,
+            port
+        );
+
+        // Without a forwarded port, another one serves as well, and the answer names it.
+        let other = direct.set_me(me(taken, None)).await.unwrap();
+        assert_ne!(other.port, taken);
+        assert_eq!(other.reachable_from_internet, Some(false));
     }
 
     #[tokio::test]
