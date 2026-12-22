@@ -1,5 +1,6 @@
-Safer downloads in the browser, clearer direct transfers, and many small fixes.
+Links held back until they open, safer downloads in the browser, clearer direct transfers, and many small fixes.
 
+- **Links that do not open yet:** Cloudflare can take minutes to publish a new link's address. QuicFiles now holds the link back until then, and tells you when it opens.
 - **Downloads in the browser:** when the browser's storage is nearly full, a sealed download stops and says so. Before, it could say it was done with a damaged file.
 - **Declined is told:** when the recipient declines what you send with a transfer key, your transfer ends and says so, instead of waiting for them.
 - **Received files:** a folder or a link that has the file's name stays as it is, and the file is saved beside it as "name (2)", also when the name is very long.
