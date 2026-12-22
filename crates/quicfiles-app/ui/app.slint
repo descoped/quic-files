@@ -7,7 +7,7 @@
 export enum SendKind { direct, link, network }
 
 import {
-    Button, LineEdit, ComboBox, ScrollView, ProgressIndicator, Palette, Spinner,
+    Button, CheckBox, LineEdit, ComboBox, ScrollView, ProgressIndicator, Palette, Spinner,
 } from "std-widgets.slint";
 
 export struct TransferRow {
@@ -61,6 +61,8 @@ export struct LinkRow {
     // The file's SHA-256, for the recipient to check what arrived.
     sha256: string,
     detail: string,
+    // Who can open it.
+    access: string,
     // How far the download has come, while one runs; empty when none does.
     fraction: float,
     progress: string,
@@ -549,6 +551,14 @@ export component AppWindow inherits Window {
     in-out property <int> link-expiry-index: 1;
     in-out property <string> link-downloads: "1";
     in-out property <string> link-passphrase;
+    // Email access: only the people named can open the link, after a PIN Cloudflare emails them.
+    in-out property <bool> only-people;
+    in-out property <string> link-emails;
+    // What is wrong with the addresses; empty when nothing is.
+    pure callback email-problem(string) -> string;
+    // Why it cannot be sent as it stands; shown once something is typed to be wrong.
+    out property <string> send-problem: root.send-kind == SendKind.link && root.only-people ? root.email-problem(root.link-emails) : "";
+    property <bool> show-problem: root.link-emails != "";
 
     in-out property <string> receive-transfer-key;
     in-out property <string> receive-dir;
@@ -837,6 +847,21 @@ export component AppWindow inherits Window {
                         input-type: password;
                         placeholder-text: "Passphrase (optional, give it another way than the link)";
                     }
+                    if root.send-kind == SendKind.link: CheckBox {
+                        text: "Only people I name";
+                        checked <=> root.only-people;
+                    }
+                    if root.send-kind == SendKind.link && root.only-people: LineEdit {
+                        text <=> root.link-emails;
+                        placeholder-text: "name@example.com";
+                    }
+                    if root.send-kind == SendKind.link && root.only-people: Secondary {
+                        text: "Cloudflare emails them a one-time PIN before the link opens. Separate addresses with commas; *@example.com allows a whole domain.";
+                    }
+                }
+                if root.send-problem != "" && root.show-problem: Badge {
+                    tint: Look.orange;
+                    text: root.send-problem;
                 }
                 HorizontalLayout {
                     alignment: start;
@@ -844,7 +869,7 @@ export component AppWindow inherits Window {
                     Button {
                         text: root.send-kind == SendKind.direct ? "Send Directly" : root.send-kind == SendKind.network ? "Make curl Command" : "Make Link";
                         primary: true;
-                        enabled: root.send-path != "" && !root.busy;
+                        enabled: root.send-path != "" && !root.busy && root.send-problem == "";
                         clicked => {
                             root.send();
                         }
@@ -1043,6 +1068,9 @@ export component AppWindow inherits Window {
                             }
                             Secondary {
                                 text: l.detail;
+                            }
+                            Secondary {
+                                text: "Who can open it: " + l.access;
                             }
                         }
                         Button {

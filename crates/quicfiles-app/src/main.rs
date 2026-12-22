@@ -7,9 +7,12 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod access;
 mod format;
 #[cfg(any(windows, test))]
 mod signed;
+#[cfg(test)]
+mod testing;
 mod updates;
 
 use std::{
@@ -643,9 +646,6 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
     if s.active_downloads > 0 {
         detail.push_str(&format!(" · {} downloading now", s.active_downloads));
     }
-    if s.passphrase {
-        detail.push_str(" · passphrase");
-    }
     let (fraction, progress) = match download {
         Some(d) => {
             let fraction = d.fraction();
@@ -670,6 +670,7 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
         sealed: s.sealed,
         sha256: s.sha256.clone().into(),
         detail: detail.into(),
+        access: access::line(&s.allow, s.passphrase).into(),
         fraction,
         progress: progress.into(),
     }
@@ -799,9 +800,14 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     let weak = ui.as_weak();
     ui.on_choose_me_dir(move || choose(&weak, AsyncFileDialog::pick_folder, AppWindow::set_me_dir));
 
+    ui.on_email_problem(|typed| access::problem(&typed).into());
     let (weak, this) = (ui.as_weak(), app.clone());
     ui.on_send(move || {
         let Some(ui) = weak.upgrade() else { return };
+        // The button is off then too. A link for people named wrongly, or for nobody, is never made for anyone.
+        if !ui.get_send_problem().is_empty() {
+            return;
+        }
         let path = PathBuf::from(ui.get_send_path().as_str());
         let busy = Busy::new(&ui, AppWindow::set_busy);
         let weak = weak.clone();
@@ -835,6 +841,11 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                 .unwrap_or(86_400);
             let max_downloads = download_count(&ui.get_link_downloads());
             let network = ui.get_send_kind() == SendKind::Network;
+            let allow = if ui.get_only_people() && !network {
+                access::emails(&ui.get_link_emails())
+            } else {
+                Vec::new()
+            };
             let passphrase =
                 Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty() && !network);
             this.act(move |client| async move {
@@ -843,7 +854,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                         path,
                         expires_secs,
                         max_downloads,
-                        allow: Vec::new(),
+                        allow,
                         passphrase,
                         local: false,
                         include: Vec::new(),
@@ -1296,7 +1307,7 @@ mod window_tests {
 
     use super::*;
 
-    fn window() -> AppWindow {
+    pub(crate) fn window() -> AppWindow {
         i_slint_backend_testing::init_no_event_loop();
         let ui = AppWindow::new().unwrap();
         ui.show().unwrap();
@@ -1451,7 +1462,10 @@ mod window_tests {
     /// The window's own buttons, before the service runs: each says so, and can be used again.
     #[test]
     fn a_button_is_free_again_when_the_service_is_not_running() {
-        i_slint_backend_testing::init_integration_test_with_system_time();
+        testing::on_event_loop(buttons_without_a_service);
+    }
+
+    fn buttons_without_a_service() {
         let ui = AppWindow::new().unwrap();
         ui.show().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1471,21 +1485,11 @@ mod window_tests {
             ui.set_notice(SharedString::new());
             click(&ui);
             assert!(under_way(&ui), "{name}");
-            let (weak, started) = (ui.as_weak(), std::time::Instant::now());
-            let timer = slint::Timer::default();
-            timer.start(
-                slint::TimerMode::Repeated,
-                Duration::from_millis(5),
-                move || {
-                    let ui = weak.unwrap();
-                    let answered = !under_way(&ui) && ui.get_notice() != "";
-                    if answered || started.elapsed() > Duration::from_secs(10) {
-                        slint::quit_event_loop().unwrap();
-                    }
-                },
-            );
-            slint::run_event_loop().unwrap();
-            assert!(!under_way(&ui), "{name}");
+            let weak = ui.as_weak();
+            testing::run_until(move || {
+                let ui = weak.unwrap();
+                !under_way(&ui) && ui.get_notice() != ""
+            });
             assert!(ui.get_notice().contains("not running yet"), "{name}");
         }
 
