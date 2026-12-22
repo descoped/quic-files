@@ -37,6 +37,9 @@ pub const APP_ID: &str = "io.descoped.QuicFiles";
 const CSS: &str = ".badge { background-color: @accent_bg_color; color: @accent_fg_color; \
      border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; }";
 
+/// How often the times on screen ("ends in 3 hours") are drawn again, in seconds.
+const TIMES_EVERY: u32 = if cfg!(test) { 1 } else { 60 };
+
 /// What the service's side says to the window.
 enum Msg {
     /// A line about the service, and whether it is connected.
@@ -204,7 +207,20 @@ impl App {
         app.set_send_kind(SendKind::Link);
         app.set_send_path(None);
         app.show_page(Page::Send, false);
+        app.keep_times();
         app
+    }
+
+    /// Draws the times again as they pass, also when the service says nothing.
+    fn keep_times(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(TIMES_EVERY, move || match weak.upgrade() {
+            Some(app) => {
+                app.render();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
     }
 
     /// Connects to the service (starting it) on the Tokio runtime, and draws what it says here.
@@ -469,9 +485,9 @@ impl App {
         ui.contacts.pairings.set(&d.pairing_rows());
         self.set_badge(Page::Contacts, d.pairings_asking());
         let contacts = d.contact_rows();
-        if self.contacts_drawn.borrow().as_ref() != Some(&contacts) {
-            self.draw_contacts(&contacts);
-            *self.contacts_drawn.borrow_mut() = Some(contacts);
+        let drawn = self.contacts_drawn.replace(Some(contacts.clone()));
+        if drawn.as_ref() != Some(&contacts) {
+            self.draw_contacts(&contacts, drawn.as_deref());
         }
 
         let recipients = d.recipients();
@@ -509,8 +525,19 @@ impl App {
         }
     }
 
-    fn draw_contacts(&self, contacts: &[state::ContactRow]) {
+    /// Lists the contacts. When only the times they were seen differ from those `drawn`, the rows stay, with
+    /// what has the focus or is being pressed in them.
+    fn draw_contacts(&self, contacts: &[state::ContactRow], drawn: Option<&[state::ContactRow]>) {
         let list = &self.ui.contacts.contacts;
+        let who = |c: &state::ContactRow| (c.id.clone(), c.name.clone());
+        if drawn.is_some_and(|drawn| drawn.iter().map(who).eq(contacts.iter().map(who))) {
+            for (i, c) in (0..).zip(contacts) {
+                if let Some(row) = list.row_at_index(i).and_downcast::<adw::ActionRow>() {
+                    row.set_subtitle(&c.seen);
+                }
+            }
+            return;
+        }
         list.remove_all();
         if contacts.is_empty() {
             let none = adw::ActionRow::builder().title("No contacts yet.").build();

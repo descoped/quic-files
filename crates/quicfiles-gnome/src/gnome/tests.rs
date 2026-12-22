@@ -470,6 +470,34 @@ fn contacts_are_listed_and_the_one_chosen_stays_chosen() {
 }
 
 #[gtk::test]
+async fn the_times_go_on_while_the_service_says_nothing() {
+    let app = app();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ends_soon = ShareInfo {
+        expires_at: now + 3601,
+        ..share("l1")
+    };
+    let just_seen = ContactInfo {
+        last_seen: now - 58,
+        ..contact("a", "Anna")
+    };
+    load(&app, vec![ends_soon], Vec::new(), vec![just_seen]);
+    let links = app.ui.links.stack.child_by_name("list").unwrap();
+    let ends = |time: &str| texts(&links).iter().any(|t| t.contains(time));
+    let contacts = &app.ui.contacts.contacts;
+    assert!(ends("ends in 1 hour"));
+    assert!(shows(contacts, "Last seen less than a minute ago"));
+    let row = contacts.row_at_index(0);
+    until("less than an hour", || ends("ends in 59 minutes")).await;
+    until("a minute", || shows(contacts, "Last seen 1 minute ago")).await;
+    assert_eq!(contacts.row_at_index(0), row, "the same row, not a new one");
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
 fn a_question_from_the_service_opens_its_page() {
     let app = app();
     load(
