@@ -655,12 +655,25 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
     }
 }
 
-/// The Send page's busy state, cleared when this is dropped.
-struct Busy(slint::Weak<AppWindow>);
+/// Work under way that the window shows in one of its properties, and does not start again meanwhile. The
+/// property is cleared when this is dropped: however the work ends, and when it never runs (no service yet).
+struct Busy {
+    ui: slint::Weak<AppWindow>,
+    set: fn(&AppWindow, bool),
+}
+
+impl Busy {
+    fn new(ui: &AppWindow, set: fn(&AppWindow, bool)) -> Self {
+        set(ui, true);
+        let ui = ui.as_weak();
+        Busy { ui, set }
+    }
+}
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        let _ = self.0.upgrade_in_event_loop(|ui| ui.set_busy(false));
+        let set = self.set;
+        let _ = self.ui.upgrade_in_event_loop(move |ui| set(&ui, false));
     }
 }
 
@@ -748,9 +761,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_send(move || {
         let Some(ui) = weak.upgrade() else { return };
         let path = PathBuf::from(ui.get_send_path().as_str());
-        ui.set_busy(true);
-        // Clears busy however the work ends, and when it never runs (no service yet).
-        let busy = Busy(weak.clone());
+        let busy = Busy::new(&ui, AppWindow::set_busy);
         let weak = weak.clone();
         let done = move |page: Option<i32>| {
             drop(busy);
@@ -809,8 +820,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         let Some(ui) = weak.upgrade() else { return };
         let transfer_key: String = ui.get_receive_transfer_key().split_whitespace().collect();
         let dest = PathBuf::from(ui.get_receive_dir().as_str());
+        let receiving = Busy::new(&ui, AppWindow::set_receiving);
         let weak = weak.clone();
         this.act(move |client| async move {
+            let _receiving = receiving;
             client
                 .receive_direct(&ReceiveDirect { transfer_key, dest })
                 .await?;
@@ -879,8 +892,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_join(move || {
         let Some(ui) = weak.upgrade() else { return };
         let invite: String = ui.get_join_invite().split_whitespace().collect();
+        let joining = Busy::new(&ui, AppWindow::set_joining);
         let weak = weak.clone();
         this.act(move |c| async move {
+            let _joining = joining;
             c.join(&invite).await?;
             let _ = weak.upgrade_in_event_loop(|ui| ui.set_join_invite(SharedString::new()));
             Ok(())
@@ -1176,7 +1191,7 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
-    use slint::platform::{Key, WindowEvent};
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
 
@@ -1279,6 +1294,57 @@ mod window_tests {
             .match_accessible_role(AccessibleRole::ProgressIndicator)
             .find_all();
         assert!(bars.is_empty());
+    }
+
+    /// A transfer key and an invite work once: a second Return, or a click after it, does not use them again.
+    #[test]
+    fn a_transfer_key_and_an_invite_are_used_once_at_a_time() {
+        let ui = window();
+        let used = Rc::new(RefCell::new(Vec::new()));
+        // The service has not answered yet when the second Return comes.
+        let (weak, log) = (ui.as_weak(), used.clone());
+        ui.on_receive(move || {
+            log.borrow_mut().push("receive");
+            weak.unwrap().set_receiving(true);
+        });
+        let (weak, log) = (ui.as_weak(), used.clone());
+        ui.on_join(move || {
+            log.borrow_mut().push("join");
+            weak.unwrap().set_joining(true);
+        });
+        ui.set_receive_dir("/home/example/Downloads".into());
+
+        for (page, placeholder, button, used_once) in [
+            (1, "qf1-…", "Connect", vec!["receive"]),
+            (
+                PAGE_CONTACTS,
+                "Or paste an invite you were given (qf1p-…)",
+                "Join",
+                vec!["receive", "join"],
+            ),
+        ] {
+            let before = used.borrow().clone();
+            ui.set_page(page);
+            ElementQuery::from_root(&ui)
+                .match_descendants()
+                .match_accessible_role(AccessibleRole::TextInput)
+                .match_predicate(move |e| {
+                    e.accessible_placeholder_text().as_deref() == Some(placeholder)
+                })
+                .find_first()
+                .expect("the field")
+                .mock_single_click(PointerEventButton::Left);
+            press(&ui, Key::Return);
+            assert_eq!(*used.borrow(), before, "Return with nothing typed");
+            press(&ui, "x");
+            press(&ui, Key::Return);
+            press(&ui, Key::Return);
+            assert_eq!(*used.borrow(), used_once);
+            let button = ElementHandle::find_by_accessible_label(&ui, button)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                .expect("the button");
+            assert_eq!(button.accessible_enabled(), Some(false));
+        }
     }
 
     /// An error from the service can be longer than the window is wide.
