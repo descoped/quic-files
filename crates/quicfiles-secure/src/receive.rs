@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::{
     ALPN,
-    manifest::{Manifest, hash_file},
+    manifest::{FileEntry, Manifest, hash_file},
     node::{IncomingPush, Stream, deliver},
     transfer_key::TransferKey,
     verification_code,
@@ -124,7 +124,20 @@ impl IncomingPush {
     }
 }
 
-/// Fetches every file of `manifest` that is not already here and whole, checks each, and puts it in place.
+/// Whether `path` is a file of `size` bytes itself: not a folder, nor a link to a file elsewhere.
+fn is_file_of(path: &Path, size: u64) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
+}
+
+/// Whether `entry` is at `target` already, whole. One that cannot be read counts as another file, and stays.
+async fn is_here(target: &Path, entry: &FileEntry) -> Result<bool> {
+    let (target, entry) = (target.to_owned(), entry.clone());
+    Ok(tokio::task::spawn_blocking(move || {
+        is_file_of(&target, entry.size) && hash_file(&target).is_ok_and(|hash| hash == entry.hash)
+    })
+    .await?)
+}
+
 /// Refuses at once when the disk cannot hold what is still to come (less what an earlier try left), rather
 /// than fill it and fail half way. Space is kept free beyond it too.
 fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
@@ -137,16 +150,11 @@ fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
                 .path
                 .split('/')
                 .fold(root.to_owned(), |p, part| p.join(part));
-            let have = std::fs::metadata(&target)
-                .ok()
-                .filter(|m| m.len() == entry.size)
-                .map(|m| m.len())
-                .or_else(|| {
-                    std::fs::metadata(part_name(&target, &entry.hash))
-                        .ok()
-                        .map(|m| m.len())
-                })
-                .unwrap_or(0);
+            let have = if is_file_of(&target, entry.size) {
+                entry.size
+            } else {
+                std::fs::metadata(part_name(&target, &entry.hash)).map_or(0, |m| m.len())
+            };
             entry.size.saturating_sub(have)
         })
         .sum();
@@ -163,6 +171,7 @@ fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Fetches every file of `manifest` that is not already here and whole, checks each, and puts it in place.
 async fn fetch(
     manifest: &Manifest,
     dest: &Path,
@@ -188,7 +197,7 @@ async fn fetch(
             tokio::fs::create_dir_all(dir).await?;
         }
         // Already here and whole, from an earlier try: nothing to fetch.
-        if target.exists() && hash_of(&target).await? == entry.hash {
+        if is_here(&target, entry).await? {
             first.get_or_insert(target);
             let _ = events.send(ReceiveEvent::Verified { index });
             continue;
@@ -298,7 +307,9 @@ async fn refuse_links(dest: &Path, path: &Path) -> Result<()> {
 
 /// `path`, or "name (2).ext" and so on when something different is there already: nothing is overwritten.
 fn free_name(path: &Path) -> PathBuf {
-    if !path.exists() {
+    // A link is something too, also one that leads nowhere.
+    let is_free = |p: &Path| std::fs::symlink_metadata(p).is_err();
+    if is_free(path) {
         return path.to_owned();
     }
     let stem = path
@@ -312,17 +323,14 @@ fn free_name(path: &Path) -> PathBuf {
         .unwrap_or_default();
     (2..)
         .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| is_free(p))
         .expect("some name is free")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        manifest::FileEntry,
-        node::{Listen, Node},
-    };
+    use crate::node::{Listen, Node};
     use iroh::SecretKey;
 
     /// How a sender breaks the protocol, or not.
@@ -505,6 +513,44 @@ mod tests {
         assert_eq!(asked, [0]);
         assert_eq!(std::fs::read(got.unwrap().unwrap()).unwrap(), content);
         assert_eq!(names_in(dest.path()), ["report.pdf"]);
+    }
+
+    /// A folder with the file's name is left alone and the file is saved beside it, also when it comes in two
+    /// tries: the second still finds the part the first one left.
+    #[tokio::test]
+    async fn a_folder_of_the_same_name_is_left_alone() {
+        let dest = tempfile::tempdir().unwrap();
+        let content = content();
+        std::fs::create_dir(dest.path().join("report.pdf")).unwrap();
+        let (got, _) = fetch_from(Sends::CutOffAfter(300_000), &content, dest.path()).await;
+        assert!(got.unwrap_err().to_string().contains("in the middle"));
+
+        let (got, asked) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+        let saved = got.unwrap().unwrap();
+        assert_eq!(asked, [300_000]);
+        assert_eq!(saved, dest.path().join("report (2).pdf"));
+        assert_eq!(std::fs::read(saved).unwrap(), content);
+        assert!(dest.path().join("report.pdf").is_dir());
+        assert_eq!(names_in(dest.path()), ["report (2).pdf", "report.pdf"]);
+    }
+
+    /// A link with the file's name is not the file, whether it leads to the same content elsewhere or nowhere:
+    /// it stays as it is, and the file is saved beside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_of_the_same_name_is_left_alone() {
+        let outside = tempfile::tempdir().unwrap();
+        let content = content();
+        let same = outside.path().join("same.pdf");
+        std::fs::write(&same, &content).unwrap();
+        for aim in [same, outside.path().join("nothing")] {
+            let dest = tempfile::tempdir().unwrap();
+            let link = dest.path().join("report.pdf");
+            std::os::unix::fs::symlink(&aim, &link).unwrap();
+            let (got, _) = fetch_from(Sends::Honestly, &content, dest.path()).await;
+            assert_eq!(got.unwrap().unwrap(), dest.path().join("report (2).pdf"));
+            assert_eq!(std::fs::read_link(&link).unwrap(), aim);
+        }
     }
 
     /// The same file, already here and whole, is not fetched again, nor saved a second time beside itself.
