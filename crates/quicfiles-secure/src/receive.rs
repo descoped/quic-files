@@ -275,15 +275,20 @@ async fn hash_of(path: &Path) -> Result<String> {
 
 /// Where `target` is fetched to until it is whole: "name.<hash>.quicfiles-part". The start of the file's
 /// hash means only a part of this same file is resumed, never one left by another file of the same name.
-/// The name is cut short, on a character, so the whole stays within the 255 bytes a file name may have.
 fn part_name(target: &Path, hash: &str) -> PathBuf {
     let suffix = format!(".{}{PART}", &hash[..hash.len().min(8)]);
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let mut cut = name.len().min(255 - suffix.len());
+    target.with_file_name(fitted(&name, &suffix))
+}
+
+/// `name` and then `suffix`, the name cut short, on a character, so that the whole stays within the 255 bytes
+/// a file name may have.
+fn fitted(name: &str, suffix: &str) -> String {
+    let mut cut = name.len().min(255usize.saturating_sub(suffix.len()));
     while !name.is_char_boundary(cut) {
         cut -= 1;
     }
-    target.with_file_name(format!("{}{suffix}", &name[..cut]))
+    format!("{}{suffix}", &name[..cut])
 }
 
 /// Fails when anything between `dest` and `path` is a symbolic link: writing through one would put a
@@ -312,17 +317,12 @@ fn free_name(path: &Path) -> PathBuf {
     if is_free(path) {
         return path.to_owned();
     }
-    let stem = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let ext = path
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // The extension stays whole, unless it is so long that it is none.
+    let dot = name.rfind('.').filter(|at| *at > 0 && name.len() - at < 64);
+    let (stem, ext) = name.split_at(dot.unwrap_or(name.len()));
     (2..)
-        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .map(|n| path.with_file_name(fitted(stem, &format!(" ({n}){ext}"))))
         .find(|p| is_free(p))
         .expect("some name is free")
 }
@@ -563,6 +563,35 @@ mod tests {
         assert!(asked.is_empty(), "{asked:?}");
         assert_eq!(got.unwrap().unwrap(), dest.path().join("report.pdf"));
         assert_eq!(names_in(dest.path()), ["report.pdf"]);
+    }
+
+    /// A name as long as a file name may be, taken already: the name beside it is cut to fit, on a character,
+    /// and keeps its extension.
+    #[test]
+    fn a_long_name_that_is_taken_still_gets_one_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, beside) in [
+            (
+                format!("{}ø.bin", "x".repeat(249)),
+                format!("{} (2).bin", "x".repeat(247)),
+            ),
+            (
+                format!("{}øøø.bin", "x".repeat(245)),
+                format!("{}ø (2).bin", "x".repeat(245)),
+            ),
+            (
+                format!("a.{}", "x".repeat(253)),
+                format!("a.{} (2)", "x".repeat(249)),
+            ),
+        ] {
+            assert_eq!(name.len(), 255);
+            let taken = dir.path().join(&name);
+            std::fs::write(&taken, "old").unwrap();
+            let free = free_name(&taken);
+            assert_eq!(free, dir.path().join(beside));
+            std::fs::write(&free, "new").unwrap();
+            assert_eq!(std::fs::read_to_string(&taken).unwrap(), "old");
+        }
     }
 
     #[test]
