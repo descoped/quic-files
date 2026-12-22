@@ -169,16 +169,7 @@ fn main() -> Result<()> {
     updates::startup();
     let rt = tokio::runtime::Runtime::new()?;
     let ui = AppWindow::new()?;
-    let app = Arc::new(App {
-        rt: rt.handle().clone(),
-        ui: ui.as_weak(),
-        client: RwLock::default(),
-        data: Mutex::default(),
-        notice_seq: Mutex::default(),
-        #[cfg(windows)]
-        updates: updates::Updates::new(),
-        updating: AtomicBool::new(false),
-    });
+    let app = App::new(&ui, rt.handle());
     wire(&ui, &app);
     rt.spawn(follow(app.clone()));
     app.start_updates();
@@ -274,6 +265,19 @@ async fn follow(app: Arc<App>) {
 }
 
 impl App {
+    fn new(ui: &AppWindow, rt: &tokio::runtime::Handle) -> Arc<Self> {
+        Arc::new(App {
+            rt: rt.clone(),
+            ui: ui.as_weak(),
+            client: RwLock::default(),
+            data: Mutex::default(),
+            notice_seq: Mutex::default(),
+            #[cfg(windows)]
+            updates: updates::Updates::new(),
+            updating: AtomicBool::new(false),
+        })
+    }
+
     fn client(&self) -> Option<Client> {
         self.client.read().expect("client lock").clone()
     }
@@ -754,18 +758,19 @@ fn folder_of(path: &Path) -> PathBuf {
     }
 }
 
-/// Does `work` with the clipboard, opened the first time and kept; one that could not be opened is tried again
-/// the next time.
-fn with_clipboard<T>(
-    board: &RefCell<Option<arboard::Clipboard>>,
-    work: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
-) -> Result<T, arboard::Error> {
+/// Does `work` with the clipboard, opened with `open` the first time and kept; one that could not be opened is
+/// tried again the next time.
+fn with_clipboard<C, T, E>(
+    board: &RefCell<Option<C>>,
+    open: fn() -> Result<C, E>,
+    work: impl FnOnce(&mut C) -> Result<T, E>,
+) -> Result<T, E> {
     let mut board = board.borrow_mut();
-    let open = match board.take() {
-        Some(open) => open,
-        None => arboard::Clipboard::new()?,
+    let opened = match board.take() {
+        Some(opened) => opened,
+        None => open()?,
     };
-    work(board.insert(open))
+    work(board.insert(opened))
 }
 
 /// Connects the window's buttons to the service.
@@ -878,7 +883,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     let (weak, this, board) = (ui.as_weak(), app.clone(), clipboard.clone());
     ui.on_paste_transfer_key(move || {
         let Some(ui) = weak.upgrade() else { return };
-        match with_clipboard(&board, |b| b.get_text()) {
+        match with_clipboard(&board, arboard::Clipboard::new, |b| b.get_text()) {
             Ok(text) if !text.trim().is_empty() => ui.set_receive_transfer_key(text.trim().into()),
             // An empty clipboard, or one holding a picture or files, has no text to give.
             Ok(_) | Err(arboard::Error::ContentNotAvailable) => {
@@ -890,7 +895,9 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
 
     let this = app.clone();
     ui.on_copy(move |text| {
-        let copied = with_clipboard(&clipboard, |b| b.set_text(text.to_string()));
+        let copied = with_clipboard(&clipboard, arboard::Clipboard::new, |b| {
+            b.set_text(text.to_string())
+        });
         this.notice(if copied.is_ok() {
             "Copied.".into()
         } else {
@@ -1060,6 +1067,31 @@ mod tests {
             "https://word-word.trycloudflare.com/abc#key"
         ));
         assert!(!is_loopback_link("https://192.168.1.20:5000/abc"));
+    }
+
+    /// A clipboard that could not be opened (another program held it) is opened the next time, and then kept.
+    #[test]
+    fn a_clipboard_that_failed_is_opened_again() {
+        thread_local!(static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        let open = || {
+            OPENED.set(OPENED.get() + 1);
+            if OPENED.get() == 1 {
+                Err("held by another program")
+            } else {
+                Ok(String::new())
+            }
+        };
+        let board = RefCell::new(None);
+        let copy = |text: &str| {
+            with_clipboard(&board, open, |b| {
+                b.push_str(text);
+                Ok(b.clone())
+            })
+        };
+        assert!(copy("a").is_err());
+        assert_eq!(copy("b").unwrap(), "b");
+        assert_eq!(copy("c").unwrap(), "bc", "the open one is kept");
+        assert_eq!(OPENED.get(), 2);
     }
 
     /// A link is never made with another number of downloads than the owner typed.
@@ -1414,6 +1446,55 @@ mod window_tests {
                 .expect("the button");
             assert_eq!(button.accessible_enabled(), Some(false));
         }
+    }
+
+    /// The window's own buttons, before the service runs: each says so, and can be used again.
+    #[test]
+    fn a_button_is_free_again_when_the_service_is_not_running() {
+        i_slint_backend_testing::init_integration_test_with_system_time();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        wire(&ui, &App::new(&ui, rt.handle()));
+        ui.set_receive_transfer_key("qf1-example".into());
+        ui.set_receive_dir("/home/example/Downloads".into());
+        ui.set_join_invite("qf1p-example".into());
+        ui.set_send_path("/home/example/report.pdf".into());
+
+        type Use = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
+        let buttons: [Use; 3] = [
+            ("Connect", |ui| ui.invoke_receive(), |ui| ui.get_receiving()),
+            ("Join", |ui| ui.invoke_join(), |ui| ui.get_joining()),
+            ("Send", |ui| ui.invoke_send(), |ui| ui.get_busy()),
+        ];
+        for (name, click, under_way) in buttons {
+            ui.set_notice(SharedString::new());
+            click(&ui);
+            assert!(under_way(&ui), "{name}");
+            let (weak, started) = (ui.as_weak(), std::time::Instant::now());
+            let timer = slint::Timer::default();
+            timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(5),
+                move || {
+                    let ui = weak.unwrap();
+                    let answered = !under_way(&ui) && ui.get_notice() != "";
+                    if answered || started.elapsed() > Duration::from_secs(10) {
+                        slint::quit_event_loop().unwrap();
+                    }
+                },
+            );
+            slint::run_event_loop().unwrap();
+            assert!(!under_way(&ui), "{name}");
+            assert!(ui.get_notice().contains("not running yet"), "{name}");
+        }
+
+        // Nothing but spaces is no transfer key and no invite: nothing is asked.
+        ui.set_receive_transfer_key("  ".into());
+        ui.set_join_invite("  ".into());
+        ui.invoke_receive();
+        ui.invoke_join();
+        assert!(!ui.get_receiving() && !ui.get_joining());
     }
 
     /// An error from the service can be longer than the window is wide.
