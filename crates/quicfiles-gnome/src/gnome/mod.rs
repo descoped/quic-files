@@ -832,12 +832,26 @@ impl App {
         });
     }
 
-    /// Asks for a file or folder with the system's chooser (through the portal, in a sandbox too).
+    /// Asks for a file or folder with the system's chooser (through the portal, in a sandbox too); an error
+    /// is shown as a toast.
     fn choose(
         self: &Rc<Self>,
         folder: bool,
         title: &str,
         then: impl FnOnce(&Rc<App>, PathBuf) + 'static,
+    ) {
+        self.choose_then(folder, title, move |app, chosen| match chosen {
+            Ok(path) => then(app, path),
+            Err(text) => app.toast(&text),
+        });
+    }
+
+    /// Like `choose`, with the error's text for `then` to show where it belongs.
+    fn choose_then(
+        self: &Rc<Self>,
+        folder: bool,
+        title: &str,
+        then: impl FnOnce(&Rc<App>, Result<PathBuf, String>) + 'static,
     ) {
         let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
         let window = self.ui.window.clone();
@@ -849,14 +863,14 @@ impl App {
                 dialog.open_future(Some(&window)).await
             };
             let Some(app) = weak.upgrade() else { return };
-            match chosen {
-                Ok(file) => match file.path() {
-                    Some(path) => then(&app, path),
-                    None => app.toast("QuicFiles can only use a file on this computer."),
-                },
-                Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
-                Err(e) => app.toast(&format!("Could not choose: {e}.")),
-            }
+            let chosen = match chosen {
+                Ok(file) => file
+                    .path()
+                    .ok_or_else(|| "QuicFiles can only use a file on this computer.".into()),
+                Err(e) if e.matches(gtk::DialogError::Dismissed) => return,
+                Err(e) => Err(format!("Could not choose: {e}.")),
+            };
+            then(&app, chosen);
         });
     }
 

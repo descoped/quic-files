@@ -129,12 +129,14 @@ impl Prefs {
                     return;
                 };
                 let weak = Rc::downgrade(&prefs);
-                app.choose(
+                app.choose_then(
                     true,
                     "Choose Where Files from Contacts Go",
-                    move |_, path| {
-                        if let Some(prefs) = weak.upgrade() {
-                            prefs.set_dir(path);
+                    move |_, chosen| {
+                        let Some(prefs) = weak.upgrade() else { return };
+                        match chosen {
+                            Ok(path) => prefs.set_dir(path),
+                            Err(text) => prefs.toast(&text),
                         }
                     },
                 );
@@ -264,7 +266,7 @@ mod tests {
     use std::net::IpAddr;
 
     use super::*;
-    use crate::gnome::tests::{app, descendants, texts, until};
+    use crate::gnome::tests::{app, descendants, shown_of, texts, until};
 
     fn me() -> MeInfo {
         MeInfo {
@@ -360,6 +362,34 @@ mod tests {
         });
         assert_eq!(prefs.name.text(), "Typing");
         assert_eq!(prefs.reach.title(), format::reach(Some(false)));
+        app.ui.window.destroy();
+    }
+
+    #[gtk::test]
+    async fn an_error_of_the_folder_chooser_shows_in_the_dialog() {
+        let app = app();
+        app.gapp.activate_action("preferences", None);
+        let prefs = app.prefs.borrow().clone().expect("open");
+        shown_of::<gtk::Button>(&prefs.dir)
+            .first()
+            .expect("Change…")
+            .emit_clicked();
+        // No portal here: GTK shows its own chooser. An answer it does not know is an error.
+        let chooser = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.type_().name() == "GtkFileChooserDialog")
+        };
+        until("the chooser", || chooser().is_some()).await;
+        chooser()
+            .expect("the chooser")
+            .emit_by_name::<()>("response", &[&1]);
+        until("the error in the dialog", || {
+            toasts(&prefs)
+                .iter()
+                .any(|t| t.starts_with("Could not choose: "))
+        })
+        .await;
         app.ui.window.destroy();
     }
 
