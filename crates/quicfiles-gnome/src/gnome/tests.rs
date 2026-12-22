@@ -766,6 +766,30 @@ async fn joining_and_inviting_without_the_service_say_so() {
     app.ui.window.destroy();
 }
 
+/// An invite works once: Enter twice sends it once.
+#[gtk::test]
+async fn an_invite_is_sent_once_until_its_answer() {
+    let app = app();
+    let join = &app.ui.contacts.join;
+    join.set_text("qf1p-example");
+    join.emit_by_name::<()>("apply", &[]);
+    join.emit_by_name::<()>("entry-activated", &[]);
+    toasted(&app, NOT_RUNNING).await;
+    assert!(!app.joining.get(), "it can be tried again");
+    // A second one would have failed too, its toast waiting behind the first.
+    let toast = descendants(&app.ui.toasts)
+        .into_iter()
+        .find(|w| w.type_().name() == "AdwToastWidget")
+        .expect("the first toast");
+    shown_of::<gtk::Button>(&toast)
+        .last()
+        .expect("its close button")
+        .emit_clicked();
+    glib::timeout_future(std::time::Duration::from_secs(1)).await;
+    assert_eq!(toasts(&app), Vec::<String>::new());
+    app.ui.window.destroy();
+}
+
 /// The dialog shown over the window, once it is.
 async fn dialog<T: IsA<adw::Dialog>>(app: &App) -> T {
     until("a dialog", || {

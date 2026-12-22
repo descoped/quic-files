@@ -167,6 +167,8 @@ pub struct App {
     receive_dir: RefCell<Option<PathBuf>>,
     /// A transfer key is on its way to the service: it works once, so Connect waits for the answer.
     receiving: Cell<bool>,
+    /// An invite is on its way to the service: it works once too.
+    joining: Cell<bool>,
     /// Who "To" on the Send page lists: each name, and the id of a contact.
     recipients: RefCell<Vec<(String, Option<String>)>>,
     contacts_drawn: RefCell<Option<Vec<state::ContactRow>>>,
@@ -199,6 +201,7 @@ impl App {
             send_kind: Cell::new(SendKind::Link),
             receive_dir: RefCell::default(),
             receiving: Cell::new(false),
+            joining: Cell::new(false),
             recipients: RefCell::new(vec![(state::ONE_OFF.into(), None)]),
             contacts_drawn: RefCell::default(),
             prefs: RefCell::default(),
@@ -765,12 +768,18 @@ impl App {
 
     fn join(self: &Rc<Self>) {
         let invite = state::compact(&self.ui.contacts.join.text());
-        if invite.is_empty() {
+        if invite.is_empty() || self.joining.replace(true) {
             return;
         }
-        self.act(
+        self.act_then(
             move |c| async move { c.join(&invite).await },
-            |app, _| app.ui.contacts.join.set_text(""),
+            |app, result| {
+                app.joining.set(false);
+                match result {
+                    Ok(_) => app.ui.contacts.join.set_text(""),
+                    Err(e) => app.toast(&format::sentence(&format!("{e:#}"))),
+                }
+            },
         );
     }
 
