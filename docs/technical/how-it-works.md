@@ -49,6 +49,6 @@ a test holds the server to that.
 Through the tunnel the same holds: measured with a recipient at 1 MB/s, `cloudflared` and Cloudflare keep a fixed
 window of 16 MB in flight and no more. Because of that window the last bytes are still on their way when this side
 counts the download as done, so the tunnel stays up until twice the window would have drained at the recipient's
-measured speed (at least 30 seconds, at most an hour), and the link meanwhile answers with a page saying it has
-ended. A dropped download resumes where it stopped (HTTP Range, with an ETag so a resumed download is of the same
-file).
+measured speed (at least 30 seconds, at most an hour, counted from the last download that completed; 30 seconds when
+none did), and the link meanwhile answers with a page saying it has ended. A dropped download resumes where it stopped
+(HTTP Range, with an ETag so a resumed download is of the same file).

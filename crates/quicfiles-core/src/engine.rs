@@ -45,11 +45,11 @@ const MAX_LINGER: Duration = Duration::from_secs(3600);
 /// recipient of the download that completed last, at the speed it went, and never less than
 /// `TUNNEL_LINGER`. A download that was cut off has nothing in flight worth the wait.
 fn linger(progress: &Progress) -> Duration {
-    let Some(since) = progress.since_completed() else {
+    let Some((since, speed)) = progress.last_completed() else {
         return TUNNEL_LINGER;
     };
     let drain = IN_FLIGHT
-        .checked_div(progress.speed())
+        .checked_div(speed)
         .map_or(Duration::ZERO, Duration::from_secs);
     drain
         .min(MAX_LINGER)
@@ -846,17 +846,22 @@ mod tests {
         let progress = Progress::new(1000);
         let at = |bytes_per_sec| {
             progress.set_speed(bytes_per_sec);
+            progress.download_completed();
             linger(&progress)
         };
         // None completed: one cut off by a stop, however slow, holds nothing up.
-        assert_eq!(at(1), TUNNEL_LINGER);
+        progress.set_speed(1);
+        assert_eq!(linger(&progress), TUNNEL_LINGER);
 
-        progress.download_completed();
         assert_eq!(at(0), TUNNEL_LINGER);
         assert_eq!(at(10 << 20), TUNNEL_LINGER);
         // 100 KB/s takes over five minutes to receive the window in flight.
         assert!(at(100 << 10) > Duration::from_secs(300));
         let longest = at(1);
         assert!(longest <= MAX_LINGER && longest > MAX_LINGER - Duration::from_secs(60));
+        // Nor does a slow one cut off after a fast one that completed.
+        assert_eq!(at(10 << 20), TUNNEL_LINGER);
+        progress.set_speed(1);
+        assert_eq!(linger(&progress), TUNNEL_LINGER);
     }
 }

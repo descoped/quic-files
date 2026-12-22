@@ -17,8 +17,8 @@ pub struct Progress {
     active: AtomicU32,
     /// The speed of the latest download, in bytes a second, as last measured while it ran.
     speed: AtomicU64,
-    /// When a download last completed.
-    completed: Mutex<Option<Instant>>,
+    /// When a download last completed, and the speed it went, in bytes a second.
+    completed: Mutex<Option<(Instant, u64)>>,
 }
 
 impl Progress {
@@ -69,13 +69,13 @@ impl Progress {
     }
 
     pub fn download_completed(&self) {
-        *self.completed.lock().expect("completed lock") = Some(Instant::now());
+        *self.completed.lock().expect("completed lock") = Some((Instant::now(), self.speed()));
     }
 
-    /// How long ago a download last completed; None when none has.
-    pub fn since_completed(&self) -> Option<Duration> {
+    /// How long ago a download last completed, and the speed it went; None when none has.
+    pub fn last_completed(&self) -> Option<(Duration, u64)> {
         let completed = *self.completed.lock().expect("completed lock");
-        completed.map(|at| at.elapsed())
+        completed.map(|(at, speed)| (at.elapsed(), speed))
     }
 
     pub fn total_sent(&self) -> u64 {
