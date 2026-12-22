@@ -1,5 +1,6 @@
 //! The GNOME app: the window, its actions, and the service behind it.
 
+mod activity;
 mod cards;
 mod chooser;
 mod prefs;
@@ -822,6 +823,45 @@ impl App {
         );
     }
 
+    /// Allows a link more downloads or more time, and says so with `done`. Why it could not is in the link's
+    /// activity too.
+    fn change_link(self: &Rc<Self>, id: String, more: ChangeShare, done: &'static str) {
+        let of = id.clone();
+        self.act_then(
+            move |c| async move { c.change(&id, &more).await },
+            move |app, changed| match changed {
+                Ok(_) => app.toast(done),
+                Err(e) => app.link_failed(&of, "Could not change it", &e),
+            },
+        );
+    }
+
+    fn stop_link(self: &Rc<Self>, id: String) {
+        let of = id.clone();
+        self.act_then(
+            move |c| async move { c.stop(&id).await },
+            move |app, stopped| {
+                if let Err(e) = stopped {
+                    app.link_failed(&of, "Could not stop it", &e);
+                }
+            },
+        );
+    }
+
+    fn link_failed(&self, id: &str, what: &str, e: &anyhow::Error) {
+        let why = format::sentence(&format!("{e:#}"));
+        self.toast(&why);
+        {
+            let mut data = self.data.borrow_mut();
+            // It may have ended meanwhile.
+            if data.links.shares.contains_key(id) {
+                data.activity
+                    .note(id, "dialog-warning-symbolic", format!("{what}: {why}"));
+            }
+        }
+        self.render();
+    }
+
     /// Puts the clipboard's text in `entry`: only when the owner presses Paste, never on its own.
     fn paste_into(self: &Rc<Self>, entry: adw::EntryRow) {
         let clipboard = self.ui.window.clipboard();
@@ -1194,9 +1234,7 @@ impl App {
                     &format!("Stop the link for {name}?"),
                     "Nobody can download it after this, also not a download that has started.",
                     "_Stop Link",
-                    move |app| {
-                        app.act(move |c| async move { c.stop(&id).await }, |_, ()| {});
-                    },
+                    move |app| app.stop_link(id),
                 );
             }
         });
@@ -1206,10 +1244,7 @@ impl App {
                     add_downloads: 1,
                     extend_secs: 0,
                 };
-                app.act(
-                    move |c| async move { c.change(&id, &more).await },
-                    |app, _| app.toast("One more download allowed."),
-                );
+                app.change_link(id, more, "One more download allowed.");
             }
         });
         add(window, self, "link-more-time", string, |app, v| {
@@ -1218,10 +1253,7 @@ impl App {
                     add_downloads: 0,
                     extend_secs: 86_400,
                 };
-                app.act(
-                    move |c| async move { c.change(&id, &more).await },
-                    |app, _| app.toast("The link works one more day."),
-                );
+                app.change_link(id, more, "The link works one more day.");
             }
         });
         if let Some(help) = window::shortcuts() {

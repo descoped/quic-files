@@ -11,7 +11,10 @@ use quicfiles_core::api::{
 
 use quicfiles_core::follow::{LinkNews, Links, Questions};
 
-use crate::format;
+use crate::{
+    activity::{self, Log},
+    format,
+};
 
 /// The pages in the sidebar, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,6 +176,8 @@ pub struct Data {
     pub contacts: Vec<ContactInfo>,
     pub pairings: BTreeMap<String, PairingInfo>,
     pub links: Links,
+    /// What happened to each link.
+    pub activity: Log,
     questions: Questions,
 }
 
@@ -195,6 +200,14 @@ impl Data {
         }
         self.transfers
             .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
+        for gone in self.links.shares.keys() {
+            if !shares.iter().any(|s| s.id == *gone) {
+                self.activity.take(gone);
+            }
+        }
+        for share in &shares {
+            self.activity.started(share);
+        }
         self.links.load(shares);
         // Each comes again with the transfer's next progress.
         self.speeds.clear();
@@ -241,6 +254,11 @@ impl Data {
                         ..
                     }
                 );
+                let before = self.links.shares.get(event.share_id());
+                self.activity.link_event(&event, before);
+                if let Event::ShareEnded { id, .. } = &event {
+                    self.activity.take(id);
+                }
                 if let Some(news) = self.links.apply(event) {
                     effects.extend(news.notice().map(Effect::Notice));
                     if !resumed {
@@ -374,6 +392,7 @@ impl Data {
             .into_iter()
             .map(|s| {
                 let mut row = LinkRow::new(s);
+                row.activity = self.activity.of(&s.id).to_vec();
                 if let Some(d) = self.links.download(&s.id) {
                     row.fraction = d.fraction();
                     row.progress = format!(
@@ -700,6 +719,8 @@ pub struct LinkRow {
     /// How far the download has come, while one runs; empty when none does.
     pub fraction: f64,
     pub progress: String,
+    /// What happened to it, oldest first.
+    pub activity: Vec<activity::Entry>,
 }
 
 impl LinkRow {
@@ -742,6 +763,7 @@ impl LinkRow {
             access: access(s),
             fraction: 0.0,
             progress: String::new(),
+            activity: Vec::new(),
         }
     }
 
@@ -1294,6 +1316,51 @@ pub(crate) mod tests {
                 "{ended:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_links_activity_is_kept_while_it_runs() {
+        let mut d = Data::default();
+        let texts = |d: &Data| {
+            let rows = d.link_rows();
+            rows[0]
+                .activity
+                .iter()
+                .map(|e| e.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let load = |d: &mut Data, shares| d.load(shares, Vec::new(), Vec::new(), Vec::new());
+        load(&mut d, vec![share("a1")]);
+        assert_eq!(texts(&d), ["Sharing started."]);
+        d.apply(Event::WrongPassphrase {
+            id: "a1".into(),
+            count: 1,
+            max: 5,
+        });
+        d.apply(Event::ShareChanged {
+            share: ShareInfo {
+                max_downloads: 4,
+                ..share("a1")
+            },
+        });
+        // Connected again, with the link still there.
+        load(&mut d, vec![share("a1")]);
+        assert_eq!(
+            texts(&d),
+            [
+                "Sharing started.",
+                "Wrong passphrase typed (1 of 5).",
+                "Now allows 4 downloads."
+            ]
+        );
+        d.apply(Event::ShareEnded {
+            id: "a1".into(),
+            reason: EndReason::Stopped,
+        });
+        assert!(d.activity.of("a1").is_empty());
+        load(&mut d, vec![share("b2")]);
+        load(&mut d, Vec::new());
+        assert!(d.activity.of("b2").is_empty(), "ended while away");
     }
 
     #[test]

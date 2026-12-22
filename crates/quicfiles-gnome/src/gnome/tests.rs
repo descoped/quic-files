@@ -787,6 +787,34 @@ async fn without_the_service_a_change_says_so() {
     app.ui.window.destroy();
 }
 
+/// What happened to a link is on its card, with a change that failed.
+#[gtk::test]
+async fn a_links_activity_is_on_its_card() {
+    let app = app();
+    load(&app, vec![share("l1")], Vec::new(), Vec::new());
+    let latest = |app: &App| {
+        shown_of::<adw::ExpanderRow>(&app.ui.links.stack)
+            .into_iter()
+            .find(|r| r.title() == "Activity")
+            .map(|r| r.subtitle().to_string())
+    };
+    assert_eq!(latest(&app).as_deref(), Some("Sharing started."));
+    app.handle(Msg::Event(Box::new(Event::DownloadStarted {
+        id: "l1".into(),
+        from: "203.0.113.7".into(),
+        resumed_at_percent: None,
+    })));
+    assert_eq!(
+        latest(&app).as_deref(),
+        Some("Download started from 203.0.113.7.")
+    );
+    activate(&app, "win.link-more-time", Some("l1".to_variant()));
+    toasted(&app, NOT_RUNNING).await;
+    let failed = format!("Could not change it: {NOT_RUNNING}");
+    assert_eq!(latest(&app), Some(failed));
+    app.ui.window.destroy();
+}
+
 #[gtk::test]
 async fn sending_without_the_service_keeps_what_was_chosen() {
     let app = app();

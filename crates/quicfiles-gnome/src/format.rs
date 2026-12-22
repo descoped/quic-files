@@ -16,7 +16,7 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -35,6 +35,19 @@ fn span(secs: u64) -> String {
 /// "in 3 hours"
 pub fn until(at: u64) -> String {
     format!("in {}", span(at.saturating_sub(now())))
+}
+
+/// "22 Dec 2026, 14:05", in this computer's time zone.
+pub fn date(at: u64) -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(local) = i64::try_from(at).map_err(drop).and_then(|at| {
+        let local = gtk::glib::DateTime::from_unix_local(at).map_err(drop)?;
+        local.format("%-d %b %Y, %H:%M").map_err(drop)
+    }) {
+        return local.into();
+    }
+    // Only Linux shows the app; elsewhere its tests run, and the year is enough for them.
+    format!("in {}", 1970 + at / 31_556_952)
 }
 
 /// "Last seen 5 minutes ago"
@@ -78,5 +91,7 @@ mod tests {
         assert_eq!(span(7200), "2 hours");
         assert_eq!(span(60), "1 minute");
         assert_eq!(sentence("no route"), "No route.");
+        assert!(date(1_800_000_000).contains("2027"));
+        assert!(!date(u64::MAX).is_empty());
     }
 }

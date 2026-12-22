@@ -11,6 +11,7 @@ use gtk::glib;
 use quicfiles_core::api::{PairingState, TransferState};
 
 use super::{
+    activity::ActivityRow,
     qr,
     widgets::{self, action_button, icon_button},
 };
@@ -404,6 +405,7 @@ pub struct LinkCard {
     access: adw::ActionRow,
     checksum: adw::ActionRow,
     copy_checksum: gtk::Button,
+    activity: ActivityRow,
     drawn: RefCell<Option<(LinkKind, String, String)>>,
 }
 
@@ -453,6 +455,8 @@ impl Card for LinkCard {
         );
         checksum.add_suffix(&copy_checksum);
         list.append(&checksum);
+        let activity = ActivityRow::new();
+        list.append(&activity.row);
         LinkCard {
             list,
             header,
@@ -465,6 +469,7 @@ impl Card for LinkCard {
             access,
             checksum,
             copy_checksum,
+            activity,
             drawn: RefCell::default(),
         }
     }
@@ -489,6 +494,7 @@ impl Card for LinkCard {
         self.downloading.set_visible(!l.progress.is_empty());
         self.bar.set_fraction(l.fraction);
         self.progress.set_label(&l.progress);
+        self.activity.set(&l.activity);
 
         let drawn = (l.kind, l.shown().to_owned(), l.curl_windows.clone());
         if self.drawn.borrow().as_ref() == Some(&drawn) {
