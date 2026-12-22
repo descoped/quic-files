@@ -52,11 +52,10 @@ Pair once with someone you send to often, and after that files go between you wi
 - **Notifications** tell you when a download starts and finishes.
 - **Shortcuts:** New Share ⌘N, Receive with a Transfer Key ⌥⌘N, Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫.
 
-On Windows and Linux, version 0.3.9 does not have these yet; the next version does: limiting a link to certain email
-addresses, choosing some files of a folder (a folder goes whole), renaming a contact, a link's QR code and who opened
-it, and the list of shares that have ended. On Windows, dropping a file on the window comes with it too; until then,
-use **Choose File…** or **Choose Folder…**. A link's card does show how far a download has come, and QuicFiles tells
-you when someone types a wrong passphrase.
+On Linux, a few things are not there yet: limiting a link to certain email addresses, choosing some files
+of a folder (a folder goes whole), renaming a contact, a link's QR code and who opened it, and the list of shares that
+have ended. A link's card does show how far a download has come, and QuicFiles tells you when someone types a wrong
+passphrase.
 
 ## On Linux
 
@@ -68,9 +67,6 @@ accent colour.
   contacts go to, and the port for direct connections.
 - **Notifications** tell you when a download of a link starts and finishes, when a transfer is done, and when a
   code waits to be compared, while the QuicFiles window is not in front.
-- **Links** lists the links that ended under those that run, and **Transfers** keeps the finished ones, also after
-  you close QuicFiles: the last 100 of each. No link, transfer key or code is kept; a link's activity has the
-  IP address of each download.
 - **Paste** fills in a transfer key or an invite from what you copied. QuicFiles looks at what you copied only when
   you press it.
 - **Shortcuts:** Choose a File to Send Ctrl+O, Preferences Ctrl+, and the pages Alt+1 to Alt+5. Ctrl+? shows them
