@@ -707,12 +707,15 @@ export component AppWindow inherits Window {
 
             if root.notice != "": Rectangle {
                 background: Look.orange.with-alpha(0.18);
-                height: 36px;
-                Text {
-                    x: 16px;
-                    width: parent.width - 32px;
-                    text: root.notice;
-                    overflow: elide;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 9px;
+                    padding-bottom: 9px;
+                    Text {
+                        text: root.notice;
+                        wrap: word-wrap;
+                    }
                 }
             }
 

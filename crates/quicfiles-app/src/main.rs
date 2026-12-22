@@ -1262,6 +1262,23 @@ mod window_tests {
         assert!(bars.is_empty());
     }
 
+    /// An error from the service can be longer than the window is wide.
+    #[test]
+    fn a_long_notice_is_shown_whole() {
+        let ui = window();
+        let height = |notice: &str| {
+            ui.set_notice(notice.into());
+            ElementHandle::find_by_accessible_label(&ui, notice)
+                .next()
+                .expect("the notice is shown")
+                .size()
+                .height
+        };
+        let one_line = height("Copied.");
+        let long = "The folder could not be read, so nothing was sent. ".repeat(6);
+        assert!(height(long.trim()) > one_line);
+    }
+
     /// The service gives the transfer key when a contact cannot be reached, a connection dropped or a code was
     /// refused, and says so in the message: the card shows both.
     #[test]
