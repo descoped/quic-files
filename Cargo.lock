@@ -5605,7 +5605,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5623,7 +5623,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-app"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5648,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-client"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "quicfiles-core",
@@ -5662,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-core"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -5687,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-gnome"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "gtk4",
@@ -5703,7 +5703,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-secure"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5721,7 +5721,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-update"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -5732,7 +5732,7 @@ dependencies = [
 
 [[package]]
 name = "quicfilesd"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
