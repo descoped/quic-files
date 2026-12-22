@@ -241,19 +241,35 @@ async fn follow(app: Arc<App>) {
         // A service started again has lost what was under way: an update that waited for it goes ahead.
         #[cfg(windows)]
         app.install_when_idle();
-        while let Ok(Some(event)) = events.next().await {
-            app.apply(event);
+        let lost = loop {
+            match events.next().await {
+                Ok(Some(event)) => app.apply(event),
+                Ok(None) => break None,
+                Err(e) => break Some(e),
+            }
             // An update waiting for the service goes ahead once nothing is shared or on its way.
             #[cfg(windows)]
             app.install_when_idle();
-        }
+        };
         *app.client.write().expect("client lock") = None;
         // An update stops the service on purpose; it is started again only if the update does not go ahead.
         while app.updating.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        app.status("The sharing service stopped; starting it again…");
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // An error is no stop: the service may well run, and say something this app cannot read.
+        let wait = match lost {
+            None => {
+                app.status("The sharing service stopped; starting it again…");
+                1
+            }
+            Some(e) => {
+                app.status(&format!(
+                    "Lost the connection to the sharing service: {e:#}. Connecting again…"
+                ));
+                3
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(wait)).await;
     }
 }
 
