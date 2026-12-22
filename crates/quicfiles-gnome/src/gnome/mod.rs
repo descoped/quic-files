@@ -37,6 +37,9 @@ pub const APP_ID: &str = "io.descoped.QuicFiles";
 const CSS: &str = ".badge { background-color: @accent_bg_color; color: @accent_fg_color; \
      border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; }";
 
+/// How often the times on screen ("ends in 3 hours") are drawn again, in seconds.
+const TIMES_EVERY: u32 = if cfg!(test) { 1 } else { 60 };
+
 /// What the service's side says to the window.
 enum Msg {
     /// A line about the service, and whether it is connected.
@@ -164,7 +167,10 @@ pub struct App {
     receive_dir: RefCell<Option<PathBuf>>,
     /// A transfer key is on its way to the service: it works once, so Connect waits for the answer.
     receiving: Cell<bool>,
-    recipient_ids: RefCell<Vec<Option<String>>>,
+    /// An invite is on its way to the service: it works once too.
+    joining: Cell<bool>,
+    /// Who "To" on the Send page lists: each name, and the id of a contact.
+    recipients: RefCell<Vec<(String, Option<String>)>>,
     contacts_drawn: RefCell<Option<Vec<state::ContactRow>>>,
     prefs: RefCell<Option<Rc<prefs::Prefs>>>,
 }
@@ -195,7 +201,8 @@ impl App {
             send_kind: Cell::new(SendKind::Link),
             receive_dir: RefCell::default(),
             receiving: Cell::new(false),
-            recipient_ids: RefCell::new(vec![None]),
+            joining: Cell::new(false),
+            recipients: RefCell::new(vec![(state::ONE_OFF.into(), None)]),
             contacts_drawn: RefCell::default(),
             prefs: RefCell::default(),
         });
@@ -204,7 +211,20 @@ impl App {
         app.set_send_kind(SendKind::Link);
         app.set_send_path(None);
         app.show_page(Page::Send, false);
+        app.keep_times();
         app
+    }
+
+    /// Draws the times again as they pass, also when the service says nothing.
+    fn keep_times(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(TIMES_EVERY, move || match weak.upgrade() {
+            Some(app) => {
+                app.render();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
     }
 
     /// Connects to the service (starting it) on the Tokio runtime, and draws what it says here.
@@ -375,11 +395,11 @@ impl App {
         *self.status.borrow_mut() = (text, connected);
     }
 
-    /// What the service says about this computer. Open Preferences follow only its reach: the fields
-    /// stay as the owner is typing them, and are filled when the dialog opens and after Save.
+    /// What the service says about this computer. Open Preferences show it too, but fields the owner is
+    /// typing in stay as they are.
     fn set_me(&self, me: MeInfo) {
         if let Some(prefs) = self.prefs.borrow().as_ref() {
-            prefs.set_reach(me.reachable_from_internet);
+            prefs.show_unless_edited(&me);
         }
         *self.me.borrow_mut() = Some(me);
     }
@@ -469,29 +489,25 @@ impl App {
         ui.contacts.pairings.set(&d.pairing_rows());
         self.set_badge(Page::Contacts, d.pairings_asking());
         let contacts = d.contact_rows();
-        if self.contacts_drawn.borrow().as_ref() != Some(&contacts) {
-            self.draw_contacts(&contacts);
-            *self.contacts_drawn.borrow_mut() = Some(contacts);
+        let drawn = self.contacts_drawn.replace(Some(contacts.clone()));
+        if drawn.as_ref() != Some(&contacts) {
+            self.draw_contacts(&contacts, drawn.as_deref());
         }
 
         let recipients = d.recipients();
-        let ids: Vec<Option<String>> = recipients.iter().map(|(_, id)| id.clone()).collect();
-        if *self.recipient_ids.borrow() != ids {
-            let chosen = self
-                .recipient_ids
-                .borrow()
-                .get(ui.send.to.selected() as usize)
-                .cloned()
-                .flatten();
+        if *self.recipients.borrow() != recipients {
+            let chosen = self.chosen_recipient();
             let names: Vec<&str> = recipients.iter().map(|(name, _)| name.as_str()).collect();
             let list = &ui.send.recipients;
             list.splice(0, list.n_items(), &names);
             // The contact chosen stays chosen, wherever it is now.
-            let index = ids.iter().position(|id| *id == chosen && chosen.is_some());
+            let index = recipients
+                .iter()
+                .position(|(_, id)| *id == chosen && chosen.is_some());
             ui.send
                 .to
                 .set_selected(index.and_then(|i| u32::try_from(i).ok()).unwrap_or(0));
-            *self.recipient_ids.borrow_mut() = ids;
+            *self.recipients.borrow_mut() = recipients;
         }
 
         let links = d.link_rows();
@@ -499,6 +515,12 @@ impl App {
         ui.links
             .stack
             .set_visible_child_name(if links.is_empty() { "empty" } else { "list" });
+    }
+
+    /// The id of the contact chosen under "To" on the Send page; none for a one-off transfer key.
+    fn chosen_recipient(&self) -> Option<String> {
+        let chosen = self.ui.send.to.selected() as usize;
+        self.recipients.borrow().get(chosen)?.1.clone()
     }
 
     fn set_badge(&self, page: Page, count: usize) {
@@ -509,8 +531,19 @@ impl App {
         }
     }
 
-    fn draw_contacts(&self, contacts: &[state::ContactRow]) {
+    /// Lists the contacts. When only the times they were seen differ from those `drawn`, the rows stay, with
+    /// what has the focus or is being pressed in them.
+    fn draw_contacts(&self, contacts: &[state::ContactRow], drawn: Option<&[state::ContactRow]>) {
         let list = &self.ui.contacts.contacts;
+        let who = |c: &state::ContactRow| (c.id.clone(), c.name.clone());
+        if drawn.is_some_and(|drawn| drawn.iter().map(who).eq(contacts.iter().map(who))) {
+            for (i, c) in (0..).zip(contacts) {
+                if let Some(row) = list.row_at_index(i).and_downcast::<adw::ActionRow>() {
+                    row.set_subtitle(&c.seen);
+                }
+            }
+            return;
+        }
         list.remove_all();
         if contacts.is_empty() {
             let none = adw::ActionRow::builder().title("No contacts yet.").build();
@@ -639,12 +672,7 @@ impl App {
         };
         match self.send_kind.get() {
             SendKind::Direct => {
-                let to = self
-                    .recipient_ids
-                    .borrow()
-                    .get(send.to.selected() as usize)
-                    .cloned()
-                    .flatten();
+                let to = self.chosen_recipient();
                 self.act_then(
                     move |client| async move {
                         client
@@ -740,12 +768,18 @@ impl App {
 
     fn join(self: &Rc<Self>) {
         let invite = state::compact(&self.ui.contacts.join.text());
-        if invite.is_empty() {
+        if invite.is_empty() || self.joining.replace(true) {
             return;
         }
-        self.act(
+        self.act_then(
             move |c| async move { c.join(&invite).await },
-            |app, _| app.ui.contacts.join.set_text(""),
+            |app, result| {
+                app.joining.set(false);
+                match result {
+                    Ok(_) => app.ui.contacts.join.set_text(""),
+                    Err(e) => app.toast(&format::sentence(&format!("{e:#}"))),
+                }
+            },
         );
     }
 
@@ -798,12 +832,26 @@ impl App {
         });
     }
 
-    /// Asks for a file or folder with the system's chooser (through the portal, in a sandbox too).
+    /// Asks for a file or folder with the system's chooser (through the portal, in a sandbox too); an error
+    /// is shown as a toast.
     fn choose(
         self: &Rc<Self>,
         folder: bool,
         title: &str,
         then: impl FnOnce(&Rc<App>, PathBuf) + 'static,
+    ) {
+        self.choose_then(folder, title, move |app, chosen| match chosen {
+            Ok(path) => then(app, path),
+            Err(text) => app.toast(&text),
+        });
+    }
+
+    /// Like `choose`, with the error's text for `then` to show where it belongs.
+    fn choose_then(
+        self: &Rc<Self>,
+        folder: bool,
+        title: &str,
+        then: impl FnOnce(&Rc<App>, Result<PathBuf, String>) + 'static,
     ) {
         let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
         let window = self.ui.window.clone();
@@ -815,14 +863,14 @@ impl App {
                 dialog.open_future(Some(&window)).await
             };
             let Some(app) = weak.upgrade() else { return };
-            match chosen {
-                Ok(file) => match file.path() {
-                    Some(path) => then(&app, path),
-                    None => app.toast("QuicFiles can only use a file on this computer."),
-                },
-                Err(e) if e.matches(gtk::DialogError::Dismissed) => {}
-                Err(e) => app.toast(&format!("Could not choose: {e}.")),
-            }
+            let chosen = match chosen {
+                Ok(file) => file
+                    .path()
+                    .ok_or_else(|| "QuicFiles can only use a file on this computer.".into()),
+                Err(e) if e.matches(gtk::DialogError::Dismissed) => return,
+                Err(e) => Err(format!("Could not choose: {e}.")),
+            };
+            then(&app, chosen);
         });
     }
 
@@ -894,22 +942,17 @@ impl App {
     }
 
     fn open_preferences(self: &Rc<Self>) {
+        // Ctrl+, works over the open dialog too.
+        if self.prefs.borrow().is_some() {
+            return;
+        }
         let prefs = prefs::Prefs::new(self);
         if let Some(me) = self.me.borrow().as_ref() {
             prefs.show(me);
         }
         prefs.set_status(&self.status.borrow().0);
         // What the service has now: the command line may have changed it.
-        let fresh = Rc::downgrade(&prefs);
-        self.act(
-            |c| async move { c.me().await },
-            move |app, me| {
-                if let Some(prefs) = fresh.upgrade() {
-                    prefs.show_unless_edited(&me);
-                }
-                app.set_me(me);
-            },
-        );
+        self.act(|c| async move { c.me().await }, |app, me| app.set_me(me));
         let weak = Rc::downgrade(self);
         prefs.dialog.connect_closed(move |_| {
             if let Some(app) = weak.upgrade() {

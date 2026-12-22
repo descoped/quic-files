@@ -72,7 +72,7 @@ pub fn hint(icon: &str, class: &str, label: &str) -> gtk::Box {
 
 /// The icon and its colour for a way of sharing: green when nothing passes through a server.
 pub fn privacy_icon(private: bool) -> (&'static str, &'static str) {
-    // A link is end-to-end encrypted too: what Cloudflare sees is information, not a warning
+    // A sealed link is end-to-end encrypted too: what Cloudflare sees is information, not a warning
     if private {
         ("channel-secure-symbolic", "success")
     } else {

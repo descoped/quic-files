@@ -196,6 +196,8 @@ impl Data {
         self.transfers
             .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
         self.links.load(shares);
+        // Each comes again with the transfer's next progress.
+        self.speeds.clear();
         self.contacts = contacts;
         self.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
     }
@@ -221,8 +223,8 @@ impl Data {
                 if let Some(t) = self.transfers.get_mut(&id) {
                     t.done = done;
                     t.total = total;
+                    self.speeds.insert(id, bytes_per_sec);
                 }
-                self.speeds.insert(id, bytes_per_sec);
             }
             Event::PairingUpdated { pairing } => self.pairing_updated(pairing, &mut effects),
             Event::ContactsChanged { contacts } => {
@@ -231,9 +233,19 @@ impl Data {
             }
             // The rest is about links.
             event => {
+                // A download going on after a pause was told when it started.
+                let resumed = matches!(
+                    event,
+                    Event::DownloadStarted {
+                        resumed_at_percent: Some(_),
+                        ..
+                    }
+                );
                 if let Some(news) = self.links.apply(event) {
                     effects.extend(news.notice().map(Effect::Notice));
-                    effects.extend(link_notification(&news));
+                    if !resumed {
+                        effects.extend(link_notification(&news));
+                    }
                 }
             }
         }
@@ -318,8 +330,11 @@ impl Data {
             .count()
     }
 
+    /// Oldest first, as in the Mac app.
     pub fn pairing_rows(&self) -> Vec<PairingRow> {
-        self.pairings.values().map(PairingRow::new).collect()
+        let mut pairings: Vec<&PairingInfo> = self.pairings.values().collect();
+        pairings.sort_by_key(|p| p.created_at);
+        pairings.into_iter().map(PairingRow::new).collect()
     }
 
     pub fn pairings_asking(&self) -> usize {
@@ -351,10 +366,12 @@ impl Data {
             .collect()
     }
 
+    /// Newest first, as in the Mac app.
     pub fn link_rows(&self) -> Vec<LinkRow> {
-        self.links
-            .shares
-            .values()
+        let mut shares: Vec<&ShareInfo> = self.links.shares.values().collect();
+        shares.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        shares
+            .into_iter()
             .map(|s| {
                 let mut row = LinkRow::new(s);
                 if let Some(d) = self.links.download(&s.id) {
@@ -394,7 +411,7 @@ fn link_notification(news: &LinkNews) -> Option<Effect> {
         LinkNews::Ended { id, name, reason } => (
             id,
             "Sharing ended",
-            format::sentence(&format!("{name}: {}", reason.describe())),
+            format!("The link for {name} ended because {}.", reason.describe()),
         ),
         LinkNews::WrongPassphrase { .. } => return None,
     };
@@ -657,7 +674,8 @@ impl LinkKind {
         }
     }
 
-    /// Whether nothing passes through a server: shown green, else blue (information).
+    /// Whether nothing passes through a server: shown green, else blue (information), or as a warning for a
+    /// plain link.
     pub fn private(self) -> bool {
         matches!(self, LinkKind::Network | LinkKind::Local)
     }
@@ -1128,9 +1146,10 @@ pub(crate) mod tests {
             id: "a1".into(),
             reason: EndReason::LimitReached,
         });
-        assert_eq!(
-            ended[0],
-            Effect::Notice("The link for report.pdf ended: the download limit was reached.".into())
+        assert!(
+            matches!(&ended[..], [Effect::Notice(_), Effect::Notify { title, body, .. }]
+            if title == "Sharing ended"
+                && body == "The link for report.pdf ended because the download limit was reached.")
         );
         assert!(!d.busy());
         // An unknown link says nothing.
@@ -1142,6 +1161,61 @@ pub(crate) mod tests {
             })
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_resumed_download_is_not_told_again() {
+        let mut d = Data::default();
+        d.apply(Event::ShareStarted { share: share("a1") });
+        let resumed = d.apply(Event::DownloadStarted {
+            id: "a1".into(),
+            from: "203.0.113.7".into(),
+            resumed_at_percent: Some(40),
+        });
+        assert_eq!(resumed, []);
+        assert_eq!(d.links.shares["a1"].active_downloads, 1);
+    }
+
+    #[test]
+    fn why_a_link_ended_reads_well() {
+        for (reason, body) in [
+            (
+                EndReason::Locked,
+                "The link for report.pdf ended because of too many wrong passphrases.",
+            ),
+            (
+                EndReason::Failed,
+                "The link for report.pdf ended because of an error.",
+            ),
+        ] {
+            let ended = link_notification(&LinkNews::Ended {
+                id: "a1".into(),
+                name: "report.pdf".into(),
+                reason,
+            });
+            assert!(
+                matches!(&ended, Some(Effect::Notify { body: b, .. }) if b == body),
+                "{ended:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn links_are_newest_first_and_invites_oldest_first() {
+        let mut d = Data::default();
+        let shares = [("a", 2), ("b", 3), ("c", 1)].map(|(id, created_at)| ShareInfo {
+            created_at,
+            ..share(id)
+        });
+        let pairings = [("a", 2), ("b", 3), ("c", 1)].map(|(id, created_at)| PairingInfo {
+            created_at,
+            ..pairing(id, PairingRole::Invite, PairingState::Waiting)
+        });
+        d.load(shares.into(), Vec::new(), Vec::new(), pairings.into());
+        let links: Vec<String> = d.link_rows().into_iter().map(|r| r.id).collect();
+        assert_eq!(links, ["b", "a", "c"]);
+        let invites: Vec<String> = d.pairing_rows().into_iter().map(|r| r.id).collect();
+        assert_eq!(invites, ["c", "a", "b"]);
     }
 
     #[test]
@@ -1286,6 +1360,28 @@ pub(crate) mod tests {
             t.message.as_deref(),
             Some("The sharing service stopped before it finished.")
         );
+    }
+
+    #[test]
+    fn a_speed_is_kept_only_for_a_transfer_under_way() {
+        let mut d = Data::default();
+        let progress = |id: &str| Event::TransferProgress {
+            id: id.into(),
+            done: 2,
+            total: 3,
+            bytes_per_sec: 9,
+        };
+        d.apply(progress("gone"));
+        assert!(d.speeds.is_empty());
+        let t = transfer("d1", Direction::Send, TransferState::Transferring);
+        d.apply(Event::TransferUpdated {
+            transfer: t.clone(),
+        });
+        d.apply(progress("d1"));
+        assert_eq!(d.speeds.get("d1"), Some(&9));
+        // Connected again: the speed from before says nothing about now.
+        d.load(Vec::new(), vec![t], Vec::new(), Vec::new());
+        assert!(d.speeds.is_empty());
     }
 
     #[test]
