@@ -72,7 +72,10 @@ impl Manifest {
                 Folder::open(path).with_context(|| format!("cannot read {}", path.display()))?;
             let mut walk = Vec::new();
             collect(path, Path::new(""), &chosen, &mut walk)?;
-            check_length(walk.iter().map(|(rel, seen)| (rel.as_path(), seen.len())))?;
+            check_length(
+                walk.iter().map(|(rel, seen)| (rel.as_path(), seen.len())),
+                wire::MAX_MESSAGE as usize,
+            )?;
             for (rel, seen) in walk {
                 let (pinned, hash) = pin_and_hash_seen(&folder, &rel, &seen)?;
                 files.push(FileEntry {
@@ -137,12 +140,12 @@ fn offered_path(rel: &Path) -> String {
         .join("/")
 }
 
-/// Refuses a list of files (path and size) that the recipient would refuse as too long a message: here, before
-/// anything is hashed, and with the reason.
-fn check_length<'a>(files: impl Iterator<Item = (&'a Path, u64)>) -> Result<()> {
+/// Refuses a list of files (path and size) that does not fit a message of `max` bytes, which the recipient would
+/// refuse: here, before anything is hashed, and with the reason.
+fn check_length<'a>(files: impl Iterator<Item = (&'a Path, u64)>, max: usize) -> Result<()> {
     // Beside the files, the message has the names and addresses.
     const BESIDE: usize = 64 << 10;
-    let mut left = wire::MAX_MESSAGE as usize - BESIDE;
+    let mut left = max - BESIDE;
     for (rel, size) in files {
         let entry = serde_json::to_vec(&FileEntry {
             path: offered_path(rel),
@@ -253,20 +256,16 @@ mod tests {
     /// What passes fits the message the recipient reads, and one file more than that is refused.
     #[test]
     fn a_list_too_long_for_the_recipient_is_refused_before_hashing() {
-        let paths: Vec<PathBuf> = (0..200_000)
-            .map(|n| {
-                PathBuf::from(format!(
-                    "2026/december/a \"quoted\" folder/photo {n:06}.jpeg"
-                ))
-            })
+        let max = 256 << 10;
+        let paths: Vec<PathBuf> = (0..3_000)
+            .map(|n| PathBuf::from(format!("a \"quoted\" folder/photo {n:06}.jpeg")))
             .collect();
-        let fits =
-            |n: usize| check_length(paths[..n].iter().map(|p| (p.as_path(), u64::MAX))).is_ok();
-        let most = (0..=paths.len())
-            .collect::<Vec<_>>()
-            .partition_point(|n| fits(*n))
-            - 1;
-        assert!((90_000..150_000).contains(&most), "{most}");
+        let fits = |n: usize| {
+            check_length(paths[..n].iter().map(|p| (p.as_path(), u64::MAX)), max).is_ok()
+        };
+        let counts: Vec<usize> = (0..paths.len()).collect();
+        let most = counts.partition_point(|n| fits(*n)) - 1;
+        assert!(!fits(paths.len()));
 
         let files = paths[..most]
             .iter()
@@ -283,8 +282,7 @@ mod tests {
             files,
         };
         let length = serde_json::to_vec(&manifest).unwrap().len();
-        let max = wire::MAX_MESSAGE as usize;
-        assert!(length < max && length > max - (128 << 10), "{length}");
+        assert!(length < max && length > max - (65 << 10), "{length}");
     }
 
     #[test]
