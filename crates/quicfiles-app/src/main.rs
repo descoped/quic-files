@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod access;
+mod contacts;
 mod folder;
 mod format;
 #[cfg(any(windows, test))]
@@ -978,6 +979,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         let id = id.to_string();
         this.act(move |c| async move { c.remove_contact(&id).await });
     });
+    contacts::wire(ui, app);
     let this = app.clone();
     ui.on_stop_link(move |id| {
         let id = id.to_string();
@@ -1473,11 +1475,7 @@ mod window_tests {
             ui.set_notice(SharedString::new());
             click(&ui);
             assert!(under_way(&ui), "{name}");
-            let weak = ui.as_weak();
-            testing::run_until(move || {
-                let ui = weak.unwrap();
-                !under_way(&ui) && ui.get_notice() != ""
-            });
+            testing::run_until(|| !under_way(&ui) && ui.get_notice() != "");
             assert!(ui.get_notice().contains("not running yet"), "{name}");
         }
 

@@ -349,7 +349,7 @@ impl Chooser {
 mod tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
     use serde_json::json;
-    use slint::{ComponentHandle, Model, platform::Key};
+    use slint::{Model, platform::Key};
 
     use super::*;
     use crate::{
@@ -507,8 +507,7 @@ mod tests {
             let (ui, _app, asked) = window_with_service(&rt, |_| None);
             let take = |path: &Path| {
                 ui.invoke_take(path.display().to_string().into());
-                let weak = ui.as_weak();
-                run_until(move || weak.unwrap().get_folder().state != FolderState::Reading);
+                run_until(|| ui.get_folder().state != FolderState::Reading);
             };
             ui.invoke_take(dir.path().display().to_string().into());
             assert_eq!(enabled(&ui, "Make Link"), Some(false), "not read yet");
@@ -534,8 +533,7 @@ mod tests {
                 ui.set_send_kind(kind);
                 asked.lock().unwrap().clear();
                 ui.invoke_send();
-                let weak = ui.as_weak();
-                run_until(move || !weak.unwrap().get_busy());
+                run_until(|| !ui.get_busy());
                 let (path, body) = asked.lock().unwrap().remove(0);
                 assert_eq!(path, request);
                 assert_eq!(body["include"], json!([day, ten, "Notes.txt"]));

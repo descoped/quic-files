@@ -40,24 +40,18 @@ pub fn on_event_loop(test: impl FnOnce() + Send + 'static) {
 }
 
 /// Runs the event loop until `done`, for 10 seconds at most.
-pub fn run_until(done: impl Fn() -> bool + 'static) {
-    let (started, met) = (
-        Instant::now(),
-        std::rc::Rc::new(std::cell::Cell::new(false)),
-    );
-    let (timer, seen) = (slint::Timer::default(), met.clone());
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(5),
-        move || {
-            seen.set(done());
-            if seen.get() || started.elapsed() > Duration::from_secs(10) {
-                slint::quit_event_loop().unwrap();
-            }
-        },
-    );
-    slint::run_event_loop().unwrap();
-    assert!(met.get(), "it did not happen within 10 seconds");
+pub fn run_until(done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it did not happen within 10 seconds"
+        );
+        slint::Timer::single_shot(Duration::from_millis(5), || {
+            slint::quit_event_loop().unwrap();
+        });
+        slint::run_event_loop().unwrap();
+    }
 }
 
 /// A request the service got: "POST /v1/shares" and its body.

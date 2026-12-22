@@ -49,7 +49,6 @@ pub fn line(allow: &[String], passphrase: bool) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use slint::ComponentHandle;
 
     use super::*;
     use crate::{
@@ -114,8 +113,7 @@ mod tests {
                 ui.set_send_kind(kind);
                 asked.lock().unwrap().clear();
                 ui.invoke_send();
-                let weak = ui.as_weak();
-                run_until(move || !weak.unwrap().get_busy());
+                run_until(|| !ui.get_busy());
                 asked.lock().unwrap().remove(0)
             };
             ui.set_link_emails("a@example.com, *@example.org".into());

@@ -515,6 +515,51 @@ component PairingCard inherits Card {
     }
 }
 
+// Another name for a contact.
+component RenameBox inherits VerticalLayout {
+    in property <string> name;
+    callback rename(string);
+    callback cancel();
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        field := LineEdit {
+            accessible-label: "New name";
+            init => {
+                self.text = root.name;
+                self.focus();
+                self.select-all();
+            }
+            accepted(text) => {
+                root.rename(text);
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                reject
+            }
+        }
+        Button {
+            text: "Rename";
+            primary: true;
+            clicked => {
+                root.rename(field.text);
+            }
+        }
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.cancel();
+            }
+        }
+    }
+    Secondary {
+        text: "The name you know them by, on this computer only.";
+    }
+}
+
 component Page inherits ScrollView {
     VerticalLayout {
         padding: 24px;
@@ -571,6 +616,8 @@ export component AppWindow inherits Window {
     in property <[TransferRow]> transfers;
     in property <int> transfers-asking;
     in property <[ContactRow]> contacts;
+    // The contact being given another name, by id; empty when none is.
+    property <string> renaming;
     in property <[PairingRow]> pairings;
     in property <int> pairings-asking;
     in property <[LinkRow]> links;
@@ -617,6 +664,7 @@ export component AppWindow inherits Window {
     callback answer-pairing(string, bool);
     callback cancel-pairing(string);
     callback remove-contact(string);
+    callback rename-contact(string, string);
     callback stop-link(string);
     callback more-downloads(string);
     callback more-time(string);
@@ -1052,6 +1100,7 @@ export component AppWindow inherits Window {
                 }
                 for c in root.contacts: Card {
                     HorizontalLayout {
+                        spacing: 8px;
                         VerticalLayout {
                             horizontal-stretch: 1;
                             Text {
@@ -1062,11 +1111,27 @@ export component AppWindow inherits Window {
                                 text: c.seen;
                             }
                         }
+                        if root.renaming != c.id: Button {
+                            text: "Rename…";
+                            clicked => {
+                                root.renaming = c.id;
+                            }
+                        }
                         Button {
                             text: "Remove";
                             clicked => {
                                 root.remove-contact(c.id);
                             }
+                        }
+                    }
+                    if root.renaming == c.id: RenameBox {
+                        name: c.name;
+                        rename(name) => {
+                            root.renaming = "";
+                            root.rename-contact(c.id, name);
+                        }
+                        cancel => {
+                            root.renaming = "";
                         }
                     }
                 }
