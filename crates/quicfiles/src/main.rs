@@ -15,6 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use quicfiles_core::{
     api::{ChangeShare, CreateShare, Event},
     control,
+    follow::PENDING_LINK,
     util::human_size,
 };
 
@@ -224,8 +225,9 @@ async fn send(args: SendArgs) -> Result<()> {
 
     render::summary(&share);
     // A network link's command goes to the clipboard, ready to paste into the other machine's terminal.
+    // A link that does not open yet does not: what is on the clipboard gets sent.
     let copy = share.curl.as_deref().unwrap_or(&share.link);
-    if !args.no_copy && desktop::copy_to_clipboard(copy) {
+    if !args.no_copy && !share.pending && desktop::copy_to_clipboard(copy) {
         say(if share.curl.is_some() {
             "The curl command is on your clipboard."
         } else {
@@ -238,10 +240,8 @@ async fn send(args: SendArgs) -> Result<()> {
             None => say("Could not draw a QR code for this link."),
         }
     }
-    if !args.local && !args.network {
-        say(
-            "(A new link can take up to a minute before it opens: DNS servers learn new names slowly.)",
-        );
+    if share.pending {
+        say(PENDING_LINK);
     }
     let Some(mut events) = events else {
         say(format!(

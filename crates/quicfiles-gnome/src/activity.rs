@@ -83,6 +83,9 @@ impl Log {
                     self.note(id, "document-open-recent-symbolic", text);
                 }
             }
+            Event::LinkReady { .. } => {
+                self.note(id, "insert-link-symbolic", "The link opens now.");
+            }
             Event::DownloadStarted {
                 from,
                 resumed_at_percent: None,
@@ -206,6 +209,7 @@ mod tests {
         for event in [
             // Seen again: it started once.
             Event::ShareStarted { share: s.clone() },
+            Event::LinkReady { id: id() },
             Event::DownloadStarted {
                 id: id(),
                 from: "203.0.113.7".into(),
@@ -249,6 +253,7 @@ mod tests {
             texts(&log, "a1"),
             [
                 "Sharing started.",
+                "The link opens now.",
                 "Download started from 203.0.113.7.",
                 "Download interrupted at 40%; it can resume.",
                 "Download resumed at 40% from 203.0.113.7.",
@@ -267,7 +272,7 @@ mod tests {
         let last = log.of("a1").last().unwrap().text.clone();
         assert!(last.starts_with("Now works until "), "{last}");
         assert!(last.contains("2027"), "{last}");
-        assert_eq!(log.take("a1").len(), 8);
+        assert_eq!(log.take("a1").len(), 9);
         assert!(log.of("a1").is_empty());
     }
 

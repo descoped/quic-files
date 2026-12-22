@@ -145,6 +145,10 @@ final class ShareStore {
             added(share)
         case .shareChanged(let share):
             changed(share)
+        case .linkReady(let id):
+            update(id) { $0.pending = false }
+            record(id, "link", "The link opens now.")
+            tell("The link opens now", "You can send the link for \(name(id)).")
         case let .downloadStarted(id, from, resumed):
             downloadStarted(id, from: from, resumedAt: resumed)
         case let .progress(id, sent, len, speed):
@@ -237,7 +241,7 @@ final class ShareStore {
         log[id, default: []].append(ActivityEntry(at: Date(), symbol: symbol, text: text))
     }
 
-    /// Starts a share; the link (a network link's curl command) is copied to the clipboard once it works.
+    /// Starts a share; the link (a network link's curl command) is copied to the clipboard, unless it is `pending`.
     /// Nil when it failed, with the reason in `createError`.
     func create(_ request: CreateShare) async -> ShareInfo? {
         isCreating = true
@@ -247,13 +251,9 @@ final class ShareStore {
             let client = try await currentClient()
             let share = try await client.create(request)
             added(share)
-            if share.curl != nil {
-                activity[share.id] = "curl command copied. Paste it into the other device's terminal."
-            } else if !request.local {
-                // DNS servers learn a new tunnel's name slowly; one asked too early says "no such site".
-                activity[share.id] = "Link copied. A new link can take up to a minute before it opens."
-            }
-            copy(share)
+            // As the store has it: that the link opens may have been told before this answer came.
+            activity[share.id] = (shares.first { $0.id == share.id } ?? share).copiedNote
+            if !share.pending { copy(share) }
             return share
         } catch {
             createError = error.localizedDescription

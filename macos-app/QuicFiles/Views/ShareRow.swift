@@ -55,7 +55,7 @@ struct ShareRow: View {
             }
 
             HStack(spacing: 8) {
-                Text(share.copyText)
+                Text(share.pending ? "Waiting for Cloudflare" : share.copyText)
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -69,7 +69,7 @@ struct ShareRow: View {
                           systemImage: store.copiedShareID == share.id ? "checkmark" : "doc.on.doc")
                 }
                 .help(share.curl == nil ? "Copy the link" : "Copy the curl command to paste into the other device's terminal")
-                if share.curl == nil {
+                if share.curl == nil, !share.pending {
                     qrButton
                 } else if share.curlWindows != nil {
                     Button {

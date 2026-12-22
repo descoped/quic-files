@@ -12,7 +12,7 @@ use quicfiles_core::api::{
     TransferState,
 };
 
-use quicfiles_core::follow::{LinkNews, Links, Questions};
+use quicfiles_core::follow::{COPY_PENDING, LinkNews, Links, Questions};
 
 use crate::{
     activity::{self, Log},
@@ -543,7 +543,8 @@ fn link_notification(news: &LinkNews) -> Option<Effect> {
             "Sharing ended",
             format!("The link for {name} ended because {}.", reason.describe()),
         ),
-        LinkNews::WrongPassphrase { .. } => return None,
+        // The window says both.
+        LinkNews::Ready { .. } | LinkNews::WrongPassphrase { .. } => return None,
     };
     Some(Effect::Notify {
         id: format!("link-{id}"),
@@ -831,6 +832,8 @@ pub struct LinkRow {
     pub detail: String,
     /// Who can open it.
     pub access: String,
+    /// It does not open yet: Cloudflare has not published its name.
+    pub pending: bool,
     /// How far the download has come, while one runs; empty when none does.
     pub fraction: f64,
     pub progress: String,
@@ -876,6 +879,7 @@ impl LinkRow {
             sha256: s.sha256.clone(),
             detail,
             access: access(s),
+            pending: s.pending,
             fraction: 0.0,
             progress: String::new(),
             activity: Vec::new(),
@@ -892,7 +896,9 @@ impl LinkRow {
     }
 
     pub fn copy_label(&self) -> &'static str {
-        if self.curl.is_empty() {
+        if self.pending {
+            COPY_PENDING
+        } else if self.curl.is_empty() {
             "Copy Link"
         } else {
             "Copy curl Command"
@@ -1052,6 +1058,7 @@ pub(crate) mod tests {
             sealed: true,
             curl: None,
             curl_windows: None,
+            pending: false,
         }
     }
 

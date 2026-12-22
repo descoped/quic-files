@@ -12,6 +12,8 @@ struct ShareDetailView: View {
                 ItemHeader(path: share.path, name: share.name, detail: sizeLine)
                 if let curl = share.curl {
                     curlBox(curl)
+                } else if share.pending {
+                    pendingBox
                 } else {
                     linkBox
                 }
@@ -51,6 +53,22 @@ struct ShareDetailView: View {
         return "File · \(Format.bytes(share.len))"
     }
 
+    /// A link that does not open yet is not shown: one that is gets sent.
+    private var pendingBox: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(ShareInfo.pendingText, systemImage: "clock")
+                    .font(.callout.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(store.copiedShareID == share.id ? "Copied" : share.copyTitle) { store.copy(share) }
+                linkKind
+            }
+            .padding(6)
+        } label: {
+            Label("Waiting for Cloudflare", systemImage: "link")
+        }
+    }
+
     private var linkBox: some View {
         GroupBox {
             HStack(alignment: .top, spacing: 16) {
@@ -75,16 +93,6 @@ struct ShareDetailView: View {
                         }
                     }
                     linkKind
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        // DNS learns only a tunnel's name; a link on this Mac has none to learn.
-                        if !share.isLocal, context.date.timeIntervalSince(share.createdDate) < 90 {
-                            Text("A new link can take up to a minute before it opens: the internet's address book learns "
-                                + "new names slowly.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                 }
                 Spacer(minLength: 0)
                 VStack(spacing: 4) {
