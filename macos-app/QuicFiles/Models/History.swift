@@ -84,3 +84,46 @@ nonisolated struct HistoryStore {
         }
     }
 }
+
+/// A finished direct transfer, kept in the history with what happened to it.
+nonisolated struct EndedTransfer: Codable, Sendable {
+    let transfer: TransferInfo
+    let activity: [ActivityEntry]
+
+    fileprivate var holdsSecrets: Bool { transfer.transferKey != nil || transfer.code != nil }
+
+    fileprivate var withoutSecrets: EndedTransfer {
+        var kept = transfer
+        kept.transferKey = nil
+        kept.code = nil
+        return EndedTransfer(transfer: kept, activity: activity)
+    }
+}
+
+/// Finished direct transfers, newest first, kept in the app's defaults between launches. Transfer keys and
+/// codes are not kept: they are secrets, and a finished transfer has no use for them.
+nonisolated struct DirectHistory {
+    static let limit = 100
+    private let key = "endedTransfers"
+    let defaults: UserDefaults?
+
+    func load() -> [EndedTransfer] {
+        guard let data = defaults?.data(forKey: key) else {
+            return []
+        }
+        let ended = (try? JSONDecoder().decode([Lossy<EndedTransfer>].self, from: data))?.compactMap(\.value) ?? []
+        if ended.contains(where: \.holdsSecrets) {
+            save(ended) // versions up to 0.3.8 kept the code: remove it from the disk now
+        }
+        return ended.reversed().map(\.withoutSecrets)
+    }
+
+    func save(_ ended: [EndedTransfer]) {
+        guard let defaults else {
+            return
+        }
+        if let data = try? JSONEncoder().encode(ended.prefix(Self.limit).map(\.withoutSecrets)) {
+            defaults.set(data, forKey: key)
+        }
+    }
+}

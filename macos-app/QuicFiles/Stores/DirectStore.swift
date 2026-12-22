@@ -43,9 +43,9 @@ final class DirectStore {
 
     private let history: DirectHistory
 
-    /// `persist: true` keeps finished transfers between launches; without it, in memory only (previews, tests).
-    init(persist: Bool = false) {
-        history = DirectHistory(defaults: persist ? .standard : nil)
+    /// Finished transfers are kept in `defaults` between launches; without it, in memory only (previews, tests).
+    init(defaults: UserDefaults? = nil) {
+        history = DirectHistory(defaults: defaults)
         for ended in history.load() {
             transfers.append(ended.transfer)
             log[ended.transfer.id] = ended.activity
@@ -54,11 +54,7 @@ final class DirectStore {
 
     private func saveHistory() {
         let finished = transfers.filter { $0.state.isFinished }
-        history.save(finished.reversed().map { t in
-            var kept = t
-            kept.transferKey = nil
-            return EndedTransfer(transfer: kept, activity: log[t.id] ?? [])
-        })
+        history.save(finished.reversed().map { EndedTransfer(transfer: $0, activity: log[$0.id] ?? []) })
     }
 
     var active: [TransferInfo] { transfers.filter { !$0.state.isFinished } }
@@ -364,37 +360,6 @@ extension DirectStore {
             } catch {
                 contactsMessage = error.localizedDescription
             }
-        }
-    }
-}
-
-/// A finished direct transfer, kept in the history with what happened to it.
-nonisolated struct EndedTransfer: Codable, Sendable {
-    let transfer: TransferInfo
-    let activity: [ActivityEntry]
-}
-
-/// Finished direct transfers, newest first, kept in the app's defaults between launches. Transfer keys are not
-/// kept: they are secrets, and a finished transfer has no use for one.
-nonisolated struct DirectHistory {
-    static let limit = 100
-    private let key = "endedTransfers"
-    let defaults: UserDefaults?
-
-    func load() -> [EndedTransfer] {
-        guard let data = defaults?.data(forKey: key) else {
-            return []
-        }
-        let ended = (try? JSONDecoder().decode([Lossy<EndedTransfer>].self, from: data))?.compactMap(\.value) ?? []
-        return ended.reversed()
-    }
-
-    func save(_ ended: [EndedTransfer]) {
-        guard let defaults else {
-            return
-        }
-        if let data = try? JSONEncoder().encode(Array(ended.prefix(Self.limit))) {
-            defaults.set(data, forKey: key)
         }
     }
 }

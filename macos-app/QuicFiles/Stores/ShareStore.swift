@@ -40,7 +40,7 @@ final class ShareStore {
     private(set) var copiedWindowsShareID: String?
 
     var notificationsOn: Bool {
-        didSet { UserDefaults.standard.set(notificationsOn, forKey: "notificationsOn") }
+        didSet { history.defaults?.set(notificationsOn, forKey: "notificationsOn") }
     }
 
     /// Reaches the daemon, starting it if needed; a stand-in under tests.
@@ -59,12 +59,12 @@ final class ShareStore {
         return shares.first { $0.id == id }
     }
 
-    /// `persistHistory: false` keeps the history in memory, for previews and tests.
+    /// `persistHistory: false` keeps the history and the settings in memory, for previews and tests.
     init(persistHistory: Bool = true) {
         notificationsOn = UserDefaults.standard.object(forKey: "notificationsOn") as? Bool ?? true
         history = HistoryStore(defaults: persistHistory ? .standard : nil)
         ended = history.load()
-        direct = DirectStore(persist: persistHistory)
+        direct = DirectStore(defaults: history.defaults)
         direct.client = { [unowned self] in try await currentClient() }
         direct.attention = { [weak self] in self?.needsAttention($0) }
         direct.pairingAttention = { [weak self] in self?.needsAttention($0) }

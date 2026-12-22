@@ -217,7 +217,7 @@ struct DirectTests {
     }
 
     @Test
-    func finishedTransfersAreKeptWithoutTheirTransferKeys() throws {
+    func finishedTransfersAreKeptWithoutTheirTransferKeysAndCodes() throws {
         let suite = "quicfiles-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -230,6 +230,23 @@ struct DirectTests {
         let loaded = history.load()
         #expect(loaded.map(\.transfer.id) == ["old", "new"])
         #expect(loaded.last?.activity.first?.text == "It failed.")
+        let kept = try #require(defaults.data(forKey: "endedTransfers").flatMap { String(data: $0, encoding: .utf8) })
+        #expect(!kept.contains("qf1-abc") && !kept.contains("479 723"))
+    }
+
+    /// Versions up to 0.3.8 kept the code: it leaves the disk when the history is read, not at the next transfer.
+    @Test
+    func aCodeAnOlderVersionKeptIsRemoved() throws {
+        let suite = "quicfiles-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = EndedTransfer(transfer: Self.transfer(.done), activity: [])
+        defaults.set(try JSONEncoder().encode([old]), forKey: "endedTransfers")
+        let loaded = DirectHistory(defaults: defaults).load()
+        #expect(loaded.map(\.transfer.id) == ["d1"])
+        #expect(loaded.first?.transfer.code == nil && loaded.first?.transfer.transferKey == nil)
+        let kept = try #require(defaults.data(forKey: "endedTransfers").flatMap { String(data: $0, encoding: .utf8) })
+        #expect(kept.contains("d1") && !kept.contains("qf1-abc") && !kept.contains("479 723"))
     }
 
     /// One entry that no longer reads costs that entry, not the whole history.
