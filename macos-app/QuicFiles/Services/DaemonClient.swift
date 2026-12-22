@@ -66,7 +66,7 @@ nonisolated struct DaemonClient: Sendable {
             // app of another version than the service running (one kept while it was busy).
             if http.statusCode == 422 {
                 throw DaemonError.message("The sharing service running is of another version and did not "
-                    + "understand this. Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+                    + "understand this. Quit QuicFiles once nothing is shared, then open it again.")
             }
             throw DaemonError.message("The daemon answered \(http.statusCode).")
         }
@@ -99,7 +99,7 @@ nonisolated struct DaemonClient: Sendable {
         if share.network && info.curl == nil {
             try? await stop(info.id)
             throw DaemonError.message("The sharing service running is older and cannot make a network link. "
-                + "Quit QuicFiles with Stop Sharing once nothing is shared, then open it again.")
+                + "Quit QuicFiles once nothing is shared, then open it again.")
         }
         return info
     }
