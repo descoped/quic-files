@@ -406,7 +406,7 @@ fn link_notification(news: &LinkNews) -> Option<Effect> {
         LinkNews::Ended { id, name, reason } => (
             id,
             "Sharing ended",
-            format::sentence(&format!("{name}: {}", reason.describe())),
+            format!("The link for {name} ended because {}.", reason.describe()),
         ),
         LinkNews::WrongPassphrase { .. } => return None,
     };
@@ -1140,9 +1140,10 @@ pub(crate) mod tests {
             id: "a1".into(),
             reason: EndReason::LimitReached,
         });
-        assert_eq!(
-            ended[0],
-            Effect::Notice("The link for report.pdf ended: the download limit was reached.".into())
+        assert!(
+            matches!(&ended[..], [Effect::Notice(_), Effect::Notify { title, body, .. }]
+            if title == "Sharing ended"
+                && body == "The link for report.pdf ended because the download limit was reached.")
         );
         assert!(!d.busy());
         // An unknown link says nothing.
@@ -1167,6 +1168,30 @@ pub(crate) mod tests {
         });
         assert_eq!(resumed, []);
         assert_eq!(d.links.shares["a1"].active_downloads, 1);
+    }
+
+    #[test]
+    fn why_a_link_ended_reads_well() {
+        for (reason, body) in [
+            (
+                EndReason::Locked,
+                "The link for report.pdf ended because of too many wrong passphrases.",
+            ),
+            (
+                EndReason::Failed,
+                "The link for report.pdf ended because of an error.",
+            ),
+        ] {
+            let ended = link_notification(&LinkNews::Ended {
+                id: "a1".into(),
+                name: "report.pdf".into(),
+                reason,
+            });
+            assert!(
+                matches!(&ended, Some(Effect::Notify { body: b, .. }) if b == body),
+                "{ended:?}"
+            );
+        }
     }
 
     #[test]
