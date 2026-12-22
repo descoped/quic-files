@@ -13,7 +13,7 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use quicfiles_core::{
-    api::{ChangeShare, CreateShare},
+    api::{ChangeShare, CreateShare, Event},
     control,
     util::human_size,
 };
@@ -214,8 +214,13 @@ async fn send(args: SendArgs) -> Result<()> {
         (true, false) => "Zipping the folder and opening the tunnel…",
         (false, false) => "Opening the tunnel…",
     });
+    // Followed from before the share is made: one that ends at once is still seen to end.
+    let events = if args.detach {
+        None
+    } else {
+        Some(client.events().await?)
+    };
     let share = client.create(&req).await?;
-    let mut events = client.events().await?;
 
     render::summary(&share);
     // A network link's command goes to the clipboard, ready to paste into the other machine's terminal.
@@ -238,26 +243,42 @@ async fn send(args: SendArgs) -> Result<()> {
             "(A new link can take up to a minute before it opens: DNS servers learn new names slowly.)",
         );
     }
-    if args.detach {
+    let Some(mut events) = events else {
         say(format!(
             "Sharing in the background as {id}. Stop it with: quicfiles stop {id}",
             id = share.id
         ));
         return Ok(());
-    }
+    };
 
     let mut stopping = false;
     loop {
         tokio::select! {
             event = events.next() => {
                 let Some(event) = event? else { bail!("lost the connection to quicfilesd") };
-                if event.share_id() == share.id && render::event(&event, "", args.notify) {
+                // Its start has been told above.
+                if event.share_id() == share.id
+                    && !matches!(event, Event::ShareStarted { .. })
+                    && render::event(&event, "", args.notify)
+                {
                     return Ok(());
                 }
             }
             _ = tokio::signal::ctrl_c(), if !stopping => {
                 stopping = true;
-                client.stop(&share.id).await?;
+                // Ctrl-C no longer ends this program by itself: a second one does, if the stop takes long.
+                tokio::spawn(async {
+                    if tokio::signal::ctrl_c().await.is_ok() {
+                        std::process::exit(130);
+                    }
+                });
+                if let Err(e) = client.stop(&share.id).await {
+                    // Not when it had just ended by itself: its end is among the events still to read.
+                    let shares = client.list().await;
+                    if !shares.is_ok_and(|all| all.iter().all(|s| s.id != share.id)) {
+                        return Err(e);
+                    }
+                }
             }
         }
     }
