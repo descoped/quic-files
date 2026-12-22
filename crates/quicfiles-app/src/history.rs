@@ -336,7 +336,7 @@ pub fn wire(ui: &AppWindow, app: &Arc<App>) {
         let this = app.clone();
         move |id: slint::SharedString| {
             change(&mut this.data.lock().expect("data lock").ended, &id);
-            this.history.save(&this.data);
+            this.keep_history();
             this.render();
         }
     };

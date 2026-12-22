@@ -203,6 +203,8 @@ fn main() -> Result<()> {
     app.start_updates();
     ui.run()?;
     closed(&app, &rt);
+    // Once more, here: a write still waiting for its turn does not run after this.
+    app.history.save(&app.data);
     // Work still under way (a download of an update, say) is not waited for: the updater waits for this
     // program to exit before it installs.
     rt.shutdown_timeout(Duration::from_secs(1));
@@ -364,6 +366,14 @@ impl App {
         });
     }
 
+    /// Keeps the history as it is now, on a thread of its own: neither the window nor the service's events wait for
+    /// the disk.
+    fn keep_history(self: &Arc<Self>) {
+        let this = self.clone();
+        self.rt
+            .spawn_blocking(move || this.history.save(&this.data));
+    }
+
     async fn load(self: &Arc<Self>, client: &Client) -> Result<()> {
         let (shares, transfers, contacts, pairings, me) = tokio::try_join!(
             client.list(),
@@ -392,7 +402,7 @@ impl App {
             over
         };
         if over {
-            self.history.save(&self.data);
+            self.keep_history();
         }
         self.show_me(me, true);
         self.render();
@@ -440,7 +450,7 @@ impl App {
                     let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_page(page));
                 }
                 Effect::RefreshReach => self.refresh_reach(),
-                Effect::Save => self.history.save(&self.data),
+                Effect::Save => self.keep_history(),
             }
         }
         self.render();
@@ -970,7 +980,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             .expect("data lock")
             .transfers
             .remove(id.as_str());
-        this.history.save(&this.data);
+        this.keep_history();
         this.render();
     });
     let this = app.clone();
@@ -980,7 +990,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             .expect("data lock")
             .transfers
             .retain(|_, t| !t.state.is_finished());
-        this.history.save(&this.data);
+        this.keep_history();
         this.render();
     });
 

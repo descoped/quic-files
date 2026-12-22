@@ -65,7 +65,7 @@ mod tests {
         show(row(LINK.into(), ""));
         assert_eq!(shown(&ui, "QR code of the link"), 1);
         assert_eq!(shown(&ui, "Scan on a phone"), 1);
-        show(row("https://192.0.2.7/a1".into(), "curl …"));
+        show(row("https://203.0.113.7/a1".into(), "curl …"));
         assert_eq!(shown(&ui, "QR code of the link"), 0);
         show(row("x".repeat(5000), ""));
         assert_eq!(shown(&ui, "QR code of the link"), 0);

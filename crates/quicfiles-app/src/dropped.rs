@@ -9,8 +9,11 @@ use slint::{
 use crate::{AppWindow, PAGE_SEND};
 
 pub fn wire(ui: &AppWindow) {
-    // Not on Wayland, where winit tells of no file.
-    ui.set_takes_drops(!cfg!(target_os = "linux"));
+    // Not on Linux: on Wayland winit tells of no file.
+    if cfg!(target_os = "linux") {
+        return;
+    }
+    ui.set_takes_drops(true);
     let (weak, mut taken) = (ui.as_weak(), false);
     ui.window().on_winit_window_event(move |_, event| {
         if let Some(ui) = weak.upgrade() {

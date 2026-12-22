@@ -729,7 +729,7 @@ export component AppWindow inherits Window {
     // What is wrong with the addresses; empty when nothing is.
     pure callback email-problem(string) -> string;
     // Why it cannot be sent as it stands; shown once something is typed to be wrong.
-    out property <string> send-problem: root.folder.state == FolderState.failed ? "The folder cannot be shared until all of it can be read." : root.nothing-ticked ? "Tick at least one file to share." : root.send-kind == SendKind.link && root.only-people ? root.email-problem(root.link-emails) : "";
+    out property <string> send-problem: root.folder.state == FolderState.failed ? "The folder cannot be shared until all of it can be read." : root.nothing-ticked ? (root.folder.files == 0 ? "There is no file to share in this folder." : "Tick at least one file to share.") : root.send-kind == SendKind.link && root.only-people ? root.email-problem(root.link-emails) : "";
     property <bool> show-problem: root.link-emails != "" || root.nothing-ticked;
 
     in-out property <string> receive-transfer-key;
