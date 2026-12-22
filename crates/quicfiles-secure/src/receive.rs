@@ -139,9 +139,10 @@ async fn is_here(target: &Path, entry: &FileEntry) -> Result<bool> {
 }
 
 /// Refuses at once when the disk cannot hold what is still to come (less what an earlier try left), rather
-/// than fill it and fail half way. Space is kept free beyond it too.
+/// than fill it and fail half way. Space is kept free beyond it too, as much as for the zip of a shared folder.
+/// It waits for the disk, which may be a slow one on the network.
 fn check_space(manifest: &Manifest, root: &Path, dest: &Path) -> Result<()> {
-    const MARGIN: u64 = 256 << 20;
+    const MARGIN: u64 = 512 << 20;
     let needed: u64 = manifest
         .files
         .iter()
@@ -184,7 +185,10 @@ async fn fetch(
     } else {
         dest.to_owned()
     };
-    check_space(manifest, &root, dest)?;
+    {
+        let (manifest, root, dest) = (manifest.clone(), root.clone(), dest.to_owned());
+        tokio::task::spawn_blocking(move || check_space(&manifest, &root, &dest)).await??;
+    }
     // Where the first file ended up: its own name, or "name (2)" beside another file of that name.
     let mut first: Option<PathBuf> = None;
     for (index, entry) in manifest.files.iter().enumerate() {
