@@ -5605,7 +5605,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "clap",
@@ -5623,16 +5623,20 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-app"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "arboard",
+ "chrono",
  "i-slint-backend-testing",
+ "qrcode",
  "quicfiles-client",
  "quicfiles-core",
  "quicfiles-update",
  "rfd",
  "rustls",
+ "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "tempfile",
@@ -5644,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-client"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "quicfiles-core",
@@ -5658,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -5683,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-gnome"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "gtk4",
@@ -5699,7 +5703,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-secure"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5717,7 +5721,7 @@ dependencies = [
 
 [[package]]
 name = "quicfiles-update"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -5728,7 +5732,7 @@ dependencies = [
 
 [[package]]
 name = "quicfilesd"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -6623,6 +6627,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

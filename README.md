@@ -60,10 +60,10 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   Linux app follows GNOME's style (light or dark, the accent colour), keeps its settings in Preferences, opens
   files and folders through the desktop's portals, and sends a notification when a download starts or
   ends, or a code waits to be compared, while its window is not in front. The Slint app still builds for
-  Linux too. A link's card shows how far a download has come, and a wrong passphrase is told. Not there yet
-  in the Windows app: email access for a link, choosing some files of a folder (a folder goes whole), renaming a
-  contact, a link's QR code and activity, and the list of ended shares; the command line has the first
-  (`--allow`). The Windows app does not take a file dropped on its window yet either.
+  Linux too. A link's card shows how far a download has come, and a wrong passphrase is told. The Windows and
+  Linux apps keep the ended shares and finished transfers in the daemon's folder (`app-history.json` and
+  `history.json`), without links, transfer keys or codes; what they list for a share includes the IP address of
+  each download.
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.

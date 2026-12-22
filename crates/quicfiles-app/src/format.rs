@@ -2,6 +2,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, Local};
+
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
     if n < 1000 {
@@ -16,7 +18,7 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -30,6 +32,25 @@ fn span(secs: u64) -> String {
         _ => (secs / 86_400, "day"),
     };
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A time (Unix seconds) in this computer's time zone, or nothing for one no calendar has.
+fn local(at: u64, format: &str) -> String {
+    i64::try_from(at)
+        .ok()
+        .and_then(|at| DateTime::from_timestamp(at, 0))
+        .map(|at| at.with_timezone(&Local).format(format).to_string())
+        .unwrap_or_default()
+}
+
+/// "14:05"
+pub fn clock(at: u64) -> String {
+    local(at, "%H:%M")
+}
+
+/// "3 Dec 2026, 14:05"
+pub fn date_time(at: u64) -> String {
+    local(at, "%-d %b %Y, %H:%M")
 }
 
 /// "in 3 hours"
@@ -78,5 +99,8 @@ mod tests {
         assert_eq!(span(7200), "2 hours");
         assert_eq!(span(60), "1 minute");
         assert_eq!(sentence("no route"), "No route.");
+        // Noon in the middle of the month: that day in every time zone but the outermost.
+        assert!(date_time(1_797_336_000).ends_with(&format!("Dec 2026, {}", clock(1_797_336_000))));
+        assert_eq!(date_time(u64::MAX), "");
     }
 }

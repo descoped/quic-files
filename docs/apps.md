@@ -52,10 +52,11 @@ Pair once with someone you send to often, and after that files go between you wi
 - **Notifications** tell you when a download starts and finishes.
 - **Shortcuts:** New Share ⌘N, Receive with a Transfer Key ⌥⌘N, Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫.
 
-On Windows, a few things are not there yet: limiting a link to certain email addresses, choosing some files
-of a folder (a folder goes whole), renaming a contact, a link's QR code and who opened it, and the list of shares that
-have ended. Nor can you drop a file on the window on Windows yet: use **Choose File…** or **Choose Folder…**. A link's card does show how far a download has come, and QuicFiles tells you when someone types a wrong
-passphrase.
+On Windows and Linux, version 0.3.9 does not have these yet; the next version does: limiting a link to certain email
+addresses, choosing some files of a folder (a folder goes whole), renaming a contact, a link's QR code and who opened
+it, and the list of shares that have ended. On Windows, dropping a file on the window comes with it too; until then,
+use **Choose File…** or **Choose Folder…**. A link's card does show how far a download has come, and QuicFiles tells
+you when someone types a wrong passphrase.
 
 ## On Linux
 
@@ -82,6 +83,9 @@ accent colour.
 - **Direct:** the name others see for this computer, and the folder received files go to.
 - **Service:** the part of QuicFiles that keeps your shares going in the background. Here you can stop every share
   at once, and clear the list of ended ones.
+
+On Windows, the pages are in a sidebar: **Send**, **Receive**, **Transfers**, **Contacts**, **Links** and
+**Settings**. The shares that have ended are at the foot of **Links**, with **Clear History** beside them.
 
 On Windows, Settings holds the name others see for this computer, the folder files from your contacts go to, the
 port for direct connections, and **Updates**: the version you have and **Check for Updates…**. When a new version is
