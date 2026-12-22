@@ -132,12 +132,21 @@ impl Data {
         effects
     }
 
+    /// The links, the newest first, as the transfers are.
     fn link_rows(&self) -> Vec<LinkRow> {
-        self.links
-            .shares
-            .values()
+        let mut shares: Vec<&ShareInfo> = self.links.shares.values().collect();
+        shares.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        shares
+            .into_iter()
             .map(|s| link_row(s, self.links.download(&s.id)))
             .collect()
+    }
+
+    /// The invites, given and joined, the newest first.
+    fn pairing_rows(&self) -> Vec<PairingRow> {
+        let mut pairings: Vec<&PairingInfo> = self.pairings.values().collect();
+        pairings.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        pairings.into_iter().map(pairing_row).collect()
     }
 }
 
@@ -393,7 +402,7 @@ impl App {
             .into_iter()
             .map(|t| transfer_row(t, d.speeds.get(&t.id).copied().unwrap_or(0)))
             .collect();
-        let pairings: Vec<PairingRow> = d.pairings.values().map(pairing_row).collect();
+        let pairings = d.pairing_rows();
         let pairings_asking = d
             .pairings
             .values()
@@ -1101,6 +1110,35 @@ mod tests {
                 "Someone typed a wrong passphrase for report.pdf (2 of 5).".into()
             )]
         );
+    }
+
+    /// Ids are random: the order they sort in says nothing to the owner.
+    #[test]
+    fn links_and_invites_are_listed_newest_first() {
+        let mut d = Data::default();
+        for (id, created_at) in [("a", 20), ("b", 30), ("c", 10)] {
+            let share = ShareInfo {
+                id: id.into(),
+                created_at,
+                ..share()
+            };
+            d.apply(Event::ShareStarted { share });
+            let pairing = PairingInfo {
+                id: id.into(),
+                role: PairingRole::Invite,
+                state: PairingState::Waiting,
+                code: None,
+                invite: Some("qf1p-example".into()),
+                peer: None,
+                message: None,
+                created_at,
+            };
+            d.apply(Event::PairingUpdated { pairing });
+        }
+        let links: Vec<_> = d.link_rows().into_iter().map(|l| l.id).collect();
+        assert_eq!(links, ["b", "a", "c"]);
+        let invites: Vec<_> = d.pairing_rows().into_iter().map(|p| p.id).collect();
+        assert_eq!(invites, ["b", "a", "c"]);
     }
 
     #[test]
