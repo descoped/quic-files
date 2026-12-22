@@ -8,7 +8,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::manifest::Manifest;
 
 /// A message is never this long; a peer that says so is refused rather than believed.
-const MAX_MESSAGE: u32 = 16 << 20;
+pub const MAX_MESSAGE: u32 = 16 << 20;
 
 /// The first message of a connection, from anyone on the internet before its secret is checked: a secret,
 /// a name and some addresses, far shorter than this.

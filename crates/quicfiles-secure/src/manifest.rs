@@ -13,6 +13,8 @@ use quicfiles_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::wire;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
     /// Relative, with `/` between parts; for a single file, just its name.
@@ -70,14 +72,11 @@ impl Manifest {
                 Folder::open(path).with_context(|| format!("cannot read {}", path.display()))?;
             let mut walk = Vec::new();
             collect(path, Path::new(""), &chosen, &mut walk)?;
+            check_length(walk.iter().map(|(rel, seen)| (rel.as_path(), seen.len())))?;
             for (rel, seen) in walk {
                 let (pinned, hash) = pin_and_hash_seen(&folder, &rel, &seen)?;
                 files.push(FileEntry {
-                    path: rel
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join("/"),
+                    path: offered_path(&rel),
                     size: pinned.len,
                     hash,
                 });
@@ -128,6 +127,34 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// A path as it is offered: with `/` between its parts on every system.
+fn offered_path(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Refuses a list of files (path and size) that the recipient would refuse as too long a message: here, before
+/// anything is hashed, and with the reason.
+fn check_length<'a>(files: impl Iterator<Item = (&'a Path, u64)>) -> Result<()> {
+    // Beside the files, the message has the names and addresses.
+    const BESIDE: usize = 64 << 10;
+    let mut left = wire::MAX_MESSAGE as usize - BESIDE;
+    for (rel, size) in files {
+        let entry = serde_json::to_vec(&FileEntry {
+            path: offered_path(rel),
+            size,
+            hash: "0".repeat(64),
+        })?;
+        // And the comma after it.
+        left = left.checked_sub(entry.len() + 1).context(
+            "there are too many files in the folder for one direct transfer; send it in parts, or as a zip",
+        )?;
+    }
+    Ok(())
 }
 
 /// A single path part that cannot climb out of, or around, the folder it is put in, on any of the three
@@ -223,6 +250,43 @@ mod tests {
 
     /// Sizes a sender made up to add past what a number can hold would wrap round to a few bytes: the offer
     /// would look tiny and pass the free-space check. Such an offer is refused, and counting it never fails.
+    /// What passes fits the message the recipient reads, and one file more than that is refused.
+    #[test]
+    fn a_list_too_long_for_the_recipient_is_refused_before_hashing() {
+        let paths: Vec<PathBuf> = (0..200_000)
+            .map(|n| {
+                PathBuf::from(format!(
+                    "2026/december/a \"quoted\" folder/photo {n:06}.jpeg"
+                ))
+            })
+            .collect();
+        let fits =
+            |n: usize| check_length(paths[..n].iter().map(|p| (p.as_path(), u64::MAX))).is_ok();
+        let most = (0..=paths.len())
+            .collect::<Vec<_>>()
+            .partition_point(|n| fits(*n))
+            - 1;
+        assert!((90_000..150_000).contains(&most), "{most}");
+
+        let files = paths[..most]
+            .iter()
+            .map(|p| FileEntry {
+                path: offered_path(p),
+                size: u64::MAX,
+                hash: "0".repeat(64),
+            })
+            .collect();
+        let name = "x".repeat(255);
+        let manifest = Manifest {
+            name,
+            folder: true,
+            files,
+        };
+        let length = serde_json::to_vec(&manifest).unwrap().len();
+        let max = wire::MAX_MESSAGE as usize;
+        assert!(length < max && length > max - (128 << 10), "{length}");
+    }
+
     #[test]
     fn refuses_sizes_that_add_up_past_any_disk() {
         let mut huge = entry("a.bin");
