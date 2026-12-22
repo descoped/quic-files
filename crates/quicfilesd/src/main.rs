@@ -41,7 +41,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{
@@ -174,6 +174,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// The largest request body, in bytes. The apps name every file they send of a folder, and axum's own limit, 2 MB,
+/// refused a folder of some 25,000 files. The guard runs first: without the access key no body is read.
+const MAX_BODY: usize = 64 << 20;
+
 /// Every path of the control API, each behind the guard.
 fn router(app: &Arc<App>) -> Router {
     Router::new()
@@ -201,6 +205,7 @@ fn router(app: &Arc<App>) -> Router {
         .route("/v1/pairings/{id}/answer", post(answer_pairing))
         .route("/v1/events", get(event_stream))
         .route("/v1/shutdown", post(shutdown))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app.clone())
 }
@@ -623,15 +628,12 @@ mod tests {
         answer.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    /// Neither a web page nor another user of this machine can drive the service: a request with an `Origin`
-    /// is refused even with the right access key, and one without the key, or with another, always.
-    #[tokio::test]
-    async fn only_requests_with_the_key_and_not_from_a_web_page_get_in() {
-        let home = tempfile::tempdir().unwrap();
+    /// The control API over a service of its own in `home`, with the access key 5ec3e7, and its port.
+    async fn serve(home: &std::path::Path) -> (Arc<App>, u16) {
         let (events, _) = broadcast::channel(16);
         let (stop_all, tasks) = (CancellationToken::new(), TaskTracker::new());
         let direct = Direct::new(
-            home.path().to_owned(),
+            home.to_owned(),
             false,
             events.clone(),
             stop_all.clone(),
@@ -650,6 +652,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(axum::serve(listener, router(&app)).into_future());
+        (app, port)
+    }
+
+    /// Neither a web page nor another user of this machine can drive the service: a request with an `Origin`
+    /// is refused even with the right access key, and one without the key, or with another, always.
+    #[tokio::test]
+    async fn only_requests_with_the_key_and_not_from_a_web_page_get_in() {
+        let home = tempfile::tempdir().unwrap();
+        let (app, port) = serve(home.path()).await;
 
         let key = "Authorization: Bearer 5ec3e7";
         for request in ["GET /v1/health", "GET /v1/shares", "POST /v1/shutdown"] {
@@ -676,6 +687,37 @@ mod tests {
         let asked = tokio::time::timeout(Duration::from_millis(50), app.shutdown.notified()).await;
         assert!(asked.is_err(), "a refused request stopped the service");
         assert_eq!(status(port, "GET /v1/health", &[key]).await, 200);
+    }
+
+    /// The apps name every file they send of a folder, so the request for a folder of 100,000 files is large. It
+    /// is read whole: what is refused here is its path, which is no text, and that shows only once it is read.
+    #[tokio::test]
+    async fn a_request_that_names_very_many_files_is_read() {
+        let home = tempfile::tempdir().unwrap();
+        let (_app, port) = serve(home.path()).await;
+        let include: Vec<String> = (0..100_000)
+            .map(|n| format!("2026/december/a folder in the folder/photo {n:06}.jpeg"))
+            .collect();
+        let body = serde_json::json!({ "path": 0, "include": include }).to_string();
+        assert!(body.len() > 5 << 20);
+
+        for route in ["/v1/shares", "/v1/transfers/send"] {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let head = format!(
+                "POST {route} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+                 Authorization: Bearer 5ec3e7\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            // Refused half way, the connection closes while this is still writing: the answer says why.
+            let _ = stream.write_all(body.as_bytes()).await;
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer).await;
+            assert_eq!(answer.split(' ').nth(1), Some("422"), "{route}");
+        }
     }
 
     #[test]
