@@ -276,7 +276,7 @@ mod tests {
             "qf1-example",
             "123456",
         ] {
-            assert!(!text.contains(secret), "{secret} is kept: {text}");
+            assert!(!text.contains(secret));
         }
         let back = history.load();
         assert_eq!(back.shares, kept.shares);
