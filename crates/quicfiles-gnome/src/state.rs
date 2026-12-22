@@ -966,7 +966,8 @@ pub fn is_loopback_link(link: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Email addresses from what the owner typed: separated by commas, spaces or new lines.
+/// Email addresses from what the owner typed: separated by commas, semicolons, spaces or new
+/// lines.
 pub fn emails(text: &str) -> Vec<String> {
     text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
         .filter(|e| !e.is_empty())

@@ -113,9 +113,23 @@ impl EndedTransfer {
     pub fn new(transfer: &TransferInfo, activity: &[Entry]) -> EndedTransfer {
         EndedTransfer {
             transfer: TransferInfo {
+                // Field by field: a new one has to be looked at here before it is kept.
+                id: transfer.id.clone(),
+                direction: transfer.direction,
+                name: transfer.name.clone(),
+                path: transfer.path.clone(),
                 transfer_key: None,
+                reachable_from_internet: transfer.reachable_from_internet,
+                state: transfer.state,
                 code: None,
-                ..transfer.clone()
+                files: transfer.files.clone(),
+                total: transfer.total,
+                done: transfer.done,
+                message: transfer.message.clone(),
+                saved: transfer.saved.clone(),
+                contact: transfer.contact.clone(),
+                show_transfer_key: transfer.show_transfer_key,
+                created_at: transfer.created_at,
             },
             activity: activity.to_vec(),
         }

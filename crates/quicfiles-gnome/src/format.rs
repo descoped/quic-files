@@ -47,7 +47,7 @@ pub fn date(at: u64) -> String {
         return local.into();
     }
     // Only Linux shows the app; elsewhere its tests run, and the year is enough for them.
-    format!("in {}", 1970 + at / 31_556_952)
+    (1970 + at / 31_556_952).to_string()
 }
 
 /// "Last seen 5 minutes ago"

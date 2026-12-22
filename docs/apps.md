@@ -68,7 +68,8 @@ accent colour.
 - **Notifications** tell you when a download of a link starts and finishes, when a transfer is done, and when a
   code waits to be compared, while the QuicFiles window is not in front.
 - **Links** lists the links that ended under those that run, and **Transfers** keeps the finished ones, also after
-  you close QuicFiles: the last 100 of each. No link, transfer key or code is kept.
+  you close QuicFiles: the last 100 of each. No link, transfer key or code is kept; a link's activity has the
+  IP address of each download.
 - **Paste** fills in a transfer key or an invite from what you copied. QuicFiles looks at what you copied only when
   you press it.
 - **Shortcuts:** Choose a File to Send Ctrl+O, Preferences Ctrl+, and the pages Alt+1 to Alt+5. Ctrl+? shows them
