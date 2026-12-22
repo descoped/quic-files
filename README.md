@@ -64,7 +64,8 @@ your file ─▶ quicfilesd ─▶ cloudflared ─▶ Cloudflare ─▶ recipien
   in the Linux app: email access for a link, choosing some files of a folder (a folder goes whole), renaming a
   contact, a link's QR code and activity, and the list of ended shares; the command line has the first
   (`--allow`). The Windows app keeps the ended shares and finished transfers in `app-history.json`, in the
-  daemon's folder, without links, transfer keys or codes.
+  daemon's folder, without links, transfer keys or codes; what it lists for a share includes the IP address of
+  each download.
 - **quicfiles-core** is the engine: zipping a folder, the checksum, the download page, the tunnel, the API.
 - **quicfiles-secure** is the direct transfer: the node, the transfer key, the code, pairing, contacts, the offer and
   the files over QUIC.
