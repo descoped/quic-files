@@ -6,7 +6,10 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -57,6 +60,10 @@ fn linger(progress: &Progress) -> Duration {
         .max(TUNNEL_LINGER)
 }
 
+/// How long making a link waits for its name to be published. Mostly it is by then; else the link is given as
+/// `pending`.
+const NAME_WAIT: Duration = Duration::from_secs(3);
+
 /// Where a share listens: on loopback behind the tunnel (or for testing), or on the network over HTTPS.
 enum Listening {
     Loopback(TcpListener),
@@ -65,6 +72,7 @@ enum Listening {
 
 pub struct RunningShare {
     info: ShareInfo,
+    pending: AtomicBool,
     share: Arc<Share>,
     cancel: CancellationToken,
 }
@@ -86,6 +94,7 @@ impl RunningShare {
         info.max_downloads = self.share.max_downloads.load(Ordering::SeqCst);
         info.expires_at = self.share.expires_at.load(Ordering::SeqCst);
         info.active_downloads = self.share.progress.active();
+        info.pending = self.pending.load(Ordering::SeqCst);
         info
     }
 
@@ -177,7 +186,8 @@ fn is_email_like(entry: &str) -> bool {
     })
 }
 
-/// Starts a share and returns once its link works. The returned task ends when sharing ends, with the
+/// Starts a share and returns once its link works, or is `pending`: it works but for its name, which
+/// Cloudflare has yet to publish; `LinkReady` is sent when it has. The returned task ends when sharing ends, with the
 /// reason; it has then sent `ShareEnded`.
 /// A folder is zipped into `scratch`; the zip is deleted when sharing ends. Cancelling `parent` stops this
 /// share, and its tunnel, at once. The tunnel that lingers after the share runs in `tasks`, so whoever waits
@@ -235,6 +245,8 @@ pub async fn start(
         }
     };
 
+    let pending = tunnel.is_some() && !tunnel::is_published(&base, NAME_WAIT).await;
+
     let token = random_hex(32)?;
     // Sealed unless asked otherwise: the key goes in the link after `#`, which no server ever sees. A
     // network link is not: curl cannot open sealed pieces, and nothing stands between the two machines.
@@ -276,6 +288,7 @@ pub async fn start(
         sealed: sealed.is_some(),
         curl,
         curl_windows,
+        pending,
     };
     let share = Arc::new(Share::new(
         id,
@@ -296,11 +309,23 @@ pub async fn start(
     let lingering = tasks.clone();
     let running = Arc::new(RunningShare {
         info,
+        pending: AtomicBool::new(pending),
         share: share.clone(),
         cancel: cancel.clone(),
     });
     share.emit(Event::ShareStarted {
         share: running.info(),
+    });
+
+    let naming = pending.then(|| {
+        let running = running.clone();
+        tokio::spawn(async move {
+            tunnel::published(&base).await;
+            running.pending.store(false, Ordering::SeqCst);
+            running.share.emit(Event::LinkReady {
+                id: running.share.id.clone(),
+            });
+        })
     });
 
     let task = tokio::spawn(async move {
@@ -373,6 +398,9 @@ pub async fn start(
         // Nothing to linger for when the tunnel itself is gone.
         let tunnel = tunnel.filter(|_| !tunnel_exited);
         ticker.abort();
+        if let Some(naming) = naming {
+            naming.abort();
+        }
         share.source.delete_zip();
         // A finished download has left this Mac but may still be on its way through Cloudflare, so the
         // tunnel stays up a little longer. Nothing new gets through: the server above has closed, and in its

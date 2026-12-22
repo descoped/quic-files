@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::api::{EndReason, Event, ShareInfo};
 
+/// What an app says beside a link that is `pending`.
+pub const PENDING_LINK: &str = "This link does not open yet: Cloudflare has not published its address. That can \
+     take from a few minutes to half an hour. To send the file now, use Direct.";
+
 /// The links that run, by id, and the downloads under way.
 #[derive(Default)]
 pub struct Links {
@@ -36,6 +40,10 @@ impl Download {
 /// What happened to a link that the owner may be told.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkNews {
+    /// It was `pending`, and opens now.
+    Ready {
+        name: String,
+    },
     DownloadStarted {
         id: String,
         name: String,
@@ -63,6 +71,7 @@ impl LinkNews {
     /// The line the app shows for a while, when this is worth one.
     pub fn notice(&self) -> Option<String> {
         match self {
+            LinkNews::Ready { name } => Some(format!("The link for {name} opens now.")),
             LinkNews::WrongPassphrase { name, count, max } => Some(format!(
                 "Someone typed a wrong passphrase for {name} ({count} of {max})."
             )),
@@ -93,6 +102,12 @@ impl Links {
             Event::ShareStarted { share } | Event::ShareChanged { share } => {
                 self.shares.insert(share.id.clone(), share);
                 None
+            }
+            Event::LinkReady { id } => {
+                let s = self.shares.get_mut(&id)?;
+                s.pending = false;
+                let name = s.name.clone();
+                Some(LinkNews::Ready { name })
             }
             Event::DownloadStarted { id, from, .. } => {
                 let s = self.shares.get_mut(&id)?;

@@ -15,6 +15,7 @@ use clap::{Args, Parser, Subcommand};
 use quicfiles_core::{
     api::{ChangeShare, CreateShare, Event},
     control,
+    follow::PENDING_LINK,
     util::human_size,
 };
 
@@ -238,10 +239,8 @@ async fn send(args: SendArgs) -> Result<()> {
             None => say("Could not draw a QR code for this link."),
         }
     }
-    if !args.local && !args.network {
-        say(
-            "(A new link can take up to a minute before it opens: DNS servers learn new names slowly.)",
-        );
+    if share.pending {
+        say(PENDING_LINK);
     }
     let Some(mut events) = events else {
         say(format!(

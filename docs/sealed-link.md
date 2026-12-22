@@ -14,7 +14,8 @@ For a recipient anywhere, with nothing but a browser: nothing to install, and no
 2. Choose how long the link works, how many downloads it allows, and, if you like, who may open it.
 3. Copy the link, or show its QR code, and send it to the recipient in a message.
 
-A new link can take up to a minute before it opens.
+A new link mostly opens at once. At times Cloudflare takes from a few minutes to half an hour to publish its address;
+QuicFiles then says that the link does not open yet, and tells you when it does.
 
 ## What the recipient sees
 

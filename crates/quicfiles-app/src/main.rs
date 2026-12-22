@@ -30,7 +30,7 @@ use quicfiles_core::api::{
     ChangeShare, ContactInfo, CreateShare, Direction, Event, MeInfo, PairingInfo, PairingRole,
     PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
-use quicfiles_core::follow::{Download, Links, Questions};
+use quicfiles_core::follow::{Download, Links, PENDING_LINK, Questions};
 use rfd::{AsyncFileDialog, FileHandle};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -670,6 +670,7 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
         sealed: s.sealed,
         sha256: s.sha256.clone().into(),
         detail: detail.into(),
+        pending: if s.pending { PENDING_LINK } else { "" }.into(),
         fraction,
         progress: progress.into(),
     }
@@ -1139,7 +1140,7 @@ mod tests {
         }
     }
 
-    fn share() -> ShareInfo {
+    pub(super) fn share() -> ShareInfo {
         ShareInfo {
             id: "a1".into(),
             name: "report.pdf".into(),
@@ -1158,6 +1159,7 @@ mod tests {
             sealed: true,
             curl: None,
             curl_windows: None,
+            pending: false,
         }
     }
 
@@ -1395,6 +1397,25 @@ mod window_tests {
             .match_accessible_role(AccessibleRole::ProgressIndicator)
             .find_all();
         assert!(bars.is_empty());
+    }
+
+    /// A link whose name Cloudflare has not published says so, until it opens; then a notice tells.
+    #[test]
+    fn a_link_that_does_not_open_yet_says_so() {
+        let ui = window();
+        ui.set_page(PAGE_LINKS);
+        let mut d = Data::default();
+        let waiting = ShareInfo {
+            pending: true,
+            ..tests::share()
+        };
+        d.apply(Event::ShareStarted { share: waiting });
+        ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
+        assert_eq!(shown(&ui, PENDING_LINK), 1);
+        let effects = d.apply(Event::LinkReady { id: "a1".into() });
+        assert!(effects.contains(&Effect::Notice("The link for report.pdf opens now.".into())));
+        ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
+        assert_eq!(shown(&ui, PENDING_LINK), 0);
     }
 
     /// A transfer key and an invite work once: a second Return, or a click after it, does not use them again.

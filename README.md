@@ -261,7 +261,7 @@ The daemon writes `control.json` (mode 600) with its port and access key into it
 |---|---|
 | `GET /v1/health` | `{version, pid}` |
 | `GET /v1/shares` | `[ShareInfo]` |
-| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; with `network`, its `curl` and `curl_windows` hold the commands |
+| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; `pending` when Cloudflare has yet to publish its name (the event `link_ready` tells when it has); with `network`, its `curl` and `curl_windows` hold the commands |
 | `GET /v1/shares/{id}` | `ShareInfo` |
 | `PATCH /v1/shares/{id}` with `ChangeShare` (`add_downloads`, `extend_secs`) | `ShareInfo`; `400` for a change past the limits, `409` once the share has ended |
 | `DELETE /v1/shares/{id}` | `204`; stops the share at once |
@@ -320,8 +320,9 @@ in Docker, paired with a second daemon and sent to and from it. A build in `dist
 is not installed and does not update itself: put the three programs in one folder, with `cloudflared` beside
 them or on the PATH for links.
 
-A new link can take up to a minute before it opens: DNS servers learn the name of a new tunnel slowly, and
-one asked too early remembers "no such site" for a minute.
+Cloudflare publishes the name of a new tunnel in the DNS mostly at once, but at times many minutes later. The
+service asks Cloudflare's name servers for it, and until it is there the apps and the command line say that the
+link does not open yet.
 
 The app's Xcode project is generated from `macos-app/project.yml`; change that file, not the project. The
 icon is drawn by `macos-app/scripts/make-icon.swift`.

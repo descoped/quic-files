@@ -61,6 +61,8 @@ export struct LinkRow {
     // The file's SHA-256, for the recipient to check what arrived.
     sha256: string,
     detail: string,
+    // What to know before giving the link away: it does not open yet. Empty when it does.
+    pending: string,
     // How far the download has come, while one runs; empty when none does.
     fraction: float,
     progress: string,
@@ -1068,6 +1070,11 @@ export component AppWindow inherits Window {
                         text: l.curl != "" ? l.curl : l.link;
                         font-family: "monospace";
                         overflow: elide;
+                    }
+                    if l.pending != "": Text {
+                        text: l.pending;
+                        font-weight: 700;
+                        wrap: word-wrap;
                     }
                     if l.progress != "": VerticalLayout {
                         spacing: 6px;

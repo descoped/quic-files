@@ -413,7 +413,8 @@ fn link_notification(news: &LinkNews) -> Option<Effect> {
             "Sharing ended",
             format!("The link for {name} ended because {}.", reason.describe()),
         ),
-        LinkNews::WrongPassphrase { .. } => return None,
+        // The window says both.
+        LinkNews::Ready { .. } | LinkNews::WrongPassphrase { .. } => return None,
     };
     Some(Effect::Notify {
         id: format!("link-{id}"),
@@ -695,6 +696,8 @@ pub struct LinkRow {
     /// The file's SHA-256, for the recipient to check what arrived.
     pub sha256: String,
     pub detail: String,
+    /// It does not open yet: Cloudflare has not published its name.
+    pub pending: bool,
     /// How far the download has come, while one runs; empty when none does.
     pub fraction: f64,
     pub progress: String,
@@ -734,6 +737,7 @@ impl LinkRow {
             curl_windows: s.curl_windows.clone().unwrap_or_default(),
             sha256: s.sha256.clone(),
             detail,
+            pending: s.pending,
             fraction: 0.0,
             progress: String::new(),
         }
@@ -832,6 +836,7 @@ pub(crate) mod tests {
             sealed: true,
             curl: None,
             curl_windows: None,
+            pending: false,
         }
     }
 

@@ -31,6 +31,12 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
     var curl: String?
     /// The same for a Windows terminal: `curl.exe`, as `curl` in Windows PowerShell is something else.
     var curlWindows: String?
+    /// The link does not open yet: Cloudflare has not published its name. `link_ready` tells when it has.
+    var pending = false
+
+    /// What the app says beside a link that is `pending`: the words of the Rust apps' `PENDING_LINK`.
+    static let pendingText = "This link does not open yet: Cloudflare has not published its address. That can take "
+        + "from a few minutes to half an hour. To send the file now, use Direct."
 
     /// What Copy puts on the clipboard: a network link's curl command, or the link.
     var copyText: String { curl ?? link }
@@ -75,6 +81,7 @@ nonisolated extension ShareInfo {
         sealed = try c.decodeIfPresent(Bool.self, forKey: .sealed) ?? false
         curl = try c.decodeIfPresent(String.self, forKey: .curl)
         curlWindows = try c.decodeIfPresent(String.self, forKey: .curlWindows)
+        pending = try c.decodeIfPresent(Bool.self, forKey: .pending) ?? false
     }
 }
 
@@ -143,6 +150,8 @@ nonisolated enum DaemonEvent: Decodable, Equatable, Sendable {
     case shareEnded(id: String, reason: EndReason)
     /// The owner allowed more downloads or more time.
     case shareChanged(ShareInfo)
+    /// Cloudflare has published the name of a link that was `pending`: it opens now.
+    case linkReady(id: String)
     /// A direct transfer started or changed state.
     case transferUpdated(TransferInfo)
     /// Twice a second while a direct transfer moves bytes.
@@ -168,6 +177,8 @@ nonisolated enum DaemonEvent: Decodable, Equatable, Sendable {
             self = .shareStarted(try c.decode(ShareInfo.self, forKey: .share))
         case "share_changed":
             self = .shareChanged(try c.decode(ShareInfo.self, forKey: .share))
+        case "link_ready":
+            self = .linkReady(id: try id())
         case "download_started":
             self = .downloadStarted(
                 id: try id(),

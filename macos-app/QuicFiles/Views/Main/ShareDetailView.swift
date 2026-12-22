@@ -75,15 +75,10 @@ struct ShareDetailView: View {
                         }
                     }
                     linkKind
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        // DNS learns only a tunnel's name; a link on this Mac has none to learn.
-                        if !share.isLocal, context.date.timeIntervalSince(share.createdDate) < 90 {
-                            Text("A new link can take up to a minute before it opens: the internet's address book learns "
-                                + "new names slowly.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                    if share.pending {
+                        Label(ShareInfo.pendingText, systemImage: "clock")
+                            .font(.callout.bold())
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 0)

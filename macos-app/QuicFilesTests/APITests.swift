@@ -283,6 +283,21 @@ struct FolderSelectionTests {
         #expect(selection.chosenFiles == 0)
     }
 
+    /// A link whose name Cloudflare has yet to publish is pending until the service says it opens.
+    @Test func aPendingLinkOpensLater() throws {
+        let share = #"{"id":"a","name":"x","path":"/x","len":1,"zipped_files":null,"sha256":"0","link":"l","#
+            + #""created_at":1,"expires_at":2,"max_downloads":3,"completed":0,"allow":[],"passphrase":false,"#
+            + #""active_downloads":0,"pending":true}"#
+        let store = ShareStore(persistHistory: false)
+        store.notificationsOn = false
+        for json in [#"{"type":"share_started","share":\#(share)}"#, #"{"type":"link_ready","id":"a"}"#] {
+            #expect(store.shares.first?.pending ?? true)
+            store.apply(try APICoding.decoder().decode(DaemonEvent.self, from: Data(json.utf8)))
+        }
+        #expect(store.shares.first?.pending == false)
+        #expect(store.activity["a"] == "The link opens now.")
+    }
+
     @Test func readsChangesAndWritesIncludes() throws {
         let share = #"{"id":"a","name":"x","path":"/x","len":1,"zipped_files":null,"sha256":"0","link":"l","#
             + #""created_at":1,"expires_at":2,"max_downloads":3,"completed":0,"allow":[],"passphrase":false,"#
