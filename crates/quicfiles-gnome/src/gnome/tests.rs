@@ -875,6 +875,17 @@ async fn preferences_open_over_the_window_and_are_let_go_when_closed() {
 }
 
 #[gtk::test]
+async fn preferences_open_once() {
+    let app = app();
+    app.gapp.activate_action("preferences", None);
+    let first = dialog::<adw::PreferencesDialog>(&app).await;
+    app.gapp.activate_action("preferences", None);
+    assert_eq!(app.ui.window.dialogs().n_items(), 1);
+    assert_eq!(app.prefs.borrow().as_ref().unwrap().dialog, first);
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
 fn closing_the_window_outside_the_flatpak_closes_it() {
     let app = app();
     load(&app, vec![share("l1")], Vec::new(), Vec::new());

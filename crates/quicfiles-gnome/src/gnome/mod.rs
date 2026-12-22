@@ -928,6 +928,10 @@ impl App {
     }
 
     fn open_preferences(self: &Rc<Self>) {
+        // Ctrl+, works over the open dialog too.
+        if self.prefs.borrow().is_some() {
+            return;
+        }
         let prefs = prefs::Prefs::new(self);
         if let Some(me) = self.me.borrow().as_ref() {
             prefs.show(me);
