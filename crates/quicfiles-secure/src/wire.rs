@@ -26,7 +26,7 @@ pub enum Request {
     Get { index: usize, offset: u64 },
     /// Everything arrived and checked out.
     Done,
-    /// The recipient's owner declined what a contact pushed.
+    /// The recipient's owner declined what was offered.
     Decline,
 }
 

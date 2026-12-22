@@ -17,7 +17,7 @@ use tokio::{
 use crate::{
     ALPN,
     manifest::{FileEntry, Manifest, hash_file},
-    node::{IncomingPush, Stream, deliver},
+    node::{DECLINED, IncomingPush, Stream, deliver},
     transfer_key::TransferKey,
     verification_code,
     wire::{self, Request, Response},
@@ -92,11 +92,11 @@ pub async fn receive<F: Future<Output = bool>>(
         Response::Data { .. } => bail!("the sender sent data before an offer"),
     };
     manifest.check()?;
+    let mut stream = Stream { conn, tx, rx };
     if !accept(manifest.clone()).await {
-        conn.close(0u32.into(), b"declined");
+        decline(stream).await;
         return Ok(None);
     }
-    let mut stream = Stream { conn, tx, rx };
     let saved = fetch(&manifest, dest, &mut stream, &events).await?;
     Ok(Some(saved))
 }
@@ -113,15 +113,17 @@ impl IncomingPush {
     }
 
     /// Tells the contact no, and closes.
-    pub async fn decline(mut self) {
-        if wire::write(&mut self.stream.tx, &Request::Decline)
-            .await
-            .is_ok()
-        {
-            deliver(&mut self.stream.tx).await;
-        }
-        self.stream.conn.close(0u32.into(), b"declined");
+    pub async fn decline(self) {
+        decline(self.stream).await;
     }
+}
+
+/// Says no to what was offered, and closes.
+async fn decline(mut stream: Stream) {
+    if wire::write(&mut stream.tx, &Request::Decline).await.is_ok() {
+        deliver(&mut stream.tx).await;
+    }
+    stream.conn.close(0u32.into(), DECLINED);
 }
 
 /// Whether `path` is a file of `size` bytes itself: not a folder, nor a link to a file elsewhere.
