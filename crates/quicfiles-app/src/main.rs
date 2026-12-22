@@ -31,6 +31,7 @@ use quicfiles_core::api::{
     PairingState, ReceiveDirect, SendDirect, ShareInfo, TransferInfo, TransferState,
 };
 use quicfiles_core::follow::{Download, Links, Questions};
+use rfd::{AsyncFileDialog, FileHandle};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -663,6 +664,28 @@ impl Drop for Busy {
     }
 }
 
+/// Asks for a file or folder in the system's dialog, and puts its path in the window. The event loop goes on
+/// meanwhile, so the window is still drawn and shows what the service says.
+fn choose<F>(
+    ui: &slint::Weak<AppWindow>,
+    pick: fn(AsyncFileDialog) -> F,
+    set: fn(&AppWindow, SharedString),
+) where
+    F: Future<Output = Option<FileHandle>> + 'static,
+{
+    let Some(ui) = ui.upgrade() else { return };
+    ui.set_choosing(true);
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let picked = pick(AsyncFileDialog::new()).await;
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_choosing(false);
+        if let Some(file) = picked {
+            set(&ui, file.path().display().to_string().into());
+        }
+    });
+}
+
 /// Opens, in the system's file manager, the folder that was saved, or the one a saved file is in.
 fn open_folder(saved: &str) {
     let folder = folder_of(Path::new(saved));
@@ -701,29 +724,25 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         Rc::new(RefCell::new(arboard::Clipboard::new().ok()));
 
     let weak = ui.as_weak();
-    ui.on_choose_file(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_file()) {
-            ui.set_send_path(path.display().to_string().into());
-        }
-    });
+    ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::set_send_path));
     let weak = ui.as_weak();
     ui.on_choose_folder(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
-            ui.set_send_path(path.display().to_string().into());
-        }
+        choose(
+            &weak,
+            AsyncFileDialog::pick_folder,
+            AppWindow::set_send_path,
+        )
     });
     let weak = ui.as_weak();
     ui.on_choose_receive_dir(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
-            ui.set_receive_dir(path.display().to_string().into());
-        }
+        choose(
+            &weak,
+            AsyncFileDialog::pick_folder,
+            AppWindow::set_receive_dir,
+        )
     });
     let weak = ui.as_weak();
-    ui.on_choose_me_dir(move || {
-        if let (Some(ui), Some(path)) = (weak.upgrade(), rfd::FileDialog::new().pick_folder()) {
-            ui.set_me_dir(path.display().to_string().into());
-        }
-    });
+    ui.on_choose_me_dir(move || choose(&weak, AsyncFileDialog::pick_folder, AppWindow::set_me_dir));
 
     let (weak, this) = (ui.as_weak(), app.clone());
     ui.on_send(move || {

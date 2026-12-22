@@ -534,6 +534,8 @@ export component AppWindow inherits Window {
     in property <string> status;
     in property <string> notice;
     in property <bool> busy;
+    // The system's dialog for a file or folder is open: the buttons that open one are off until it closes.
+    in property <bool> choosing;
 
     in-out property <string> send-path;
     in-out property <SendKind> send-kind: SendKind.link;
@@ -728,12 +730,14 @@ export component AppWindow inherits Window {
                     alignment: start;
                     Button {
                         text: "Choose File…";
+                        enabled: !root.choosing;
                         clicked => {
                             root.choose-file();
                         }
                     }
                     Button {
                         text: "Choose Folder…";
+                        enabled: !root.choosing;
                         clicked => {
                             root.choose-folder();
                         }
@@ -884,6 +888,7 @@ export component AppWindow inherits Window {
                     }
                     Button {
                         text: "Change…";
+                        enabled: !root.choosing;
                         clicked => {
                             root.choose-receive-dir();
                         }
@@ -1128,6 +1133,7 @@ export component AppWindow inherits Window {
                         }
                         Button {
                             text: "Change…";
+                            enabled: !root.choosing;
                             clicked => {
                                 root.choose-me-dir();
                             }
