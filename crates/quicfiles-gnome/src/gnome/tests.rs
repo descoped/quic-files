@@ -470,6 +470,19 @@ fn contacts_are_listed_and_the_one_chosen_stays_chosen() {
 }
 
 #[gtk::test]
+fn a_renamed_contact_has_its_new_name_on_the_send_page() {
+    let app = app();
+    let contacts = |bo: &str| vec![contact("a", "Anna"), contact("b", bo)];
+    load(&app, Vec::new(), Vec::new(), contacts("Bo"));
+    let send = &app.ui.send;
+    send.to.set_selected(2);
+    load(&app, Vec::new(), Vec::new(), contacts("Bo's laptop"));
+    assert_eq!(send.recipients.string(2).as_deref(), Some("Bo's laptop"));
+    assert_eq!(send.to.selected(), 2, "still the one chosen");
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
 async fn the_times_go_on_while_the_service_says_nothing() {
     let app = app();
     let now = std::time::SystemTime::now()

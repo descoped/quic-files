@@ -167,7 +167,8 @@ pub struct App {
     receive_dir: RefCell<Option<PathBuf>>,
     /// A transfer key is on its way to the service: it works once, so Connect waits for the answer.
     receiving: Cell<bool>,
-    recipient_ids: RefCell<Vec<Option<String>>>,
+    /// Who "To" on the Send page lists: each name, and the id of a contact.
+    recipients: RefCell<Vec<(String, Option<String>)>>,
     contacts_drawn: RefCell<Option<Vec<state::ContactRow>>>,
     prefs: RefCell<Option<Rc<prefs::Prefs>>>,
 }
@@ -198,7 +199,7 @@ impl App {
             send_kind: Cell::new(SendKind::Link),
             receive_dir: RefCell::default(),
             receiving: Cell::new(false),
-            recipient_ids: RefCell::new(vec![None]),
+            recipients: RefCell::new(vec![(state::ONE_OFF.into(), None)]),
             contacts_drawn: RefCell::default(),
             prefs: RefCell::default(),
         });
@@ -491,23 +492,19 @@ impl App {
         }
 
         let recipients = d.recipients();
-        let ids: Vec<Option<String>> = recipients.iter().map(|(_, id)| id.clone()).collect();
-        if *self.recipient_ids.borrow() != ids {
-            let chosen = self
-                .recipient_ids
-                .borrow()
-                .get(ui.send.to.selected() as usize)
-                .cloned()
-                .flatten();
+        if *self.recipients.borrow() != recipients {
+            let chosen = self.chosen_recipient();
             let names: Vec<&str> = recipients.iter().map(|(name, _)| name.as_str()).collect();
             let list = &ui.send.recipients;
             list.splice(0, list.n_items(), &names);
             // The contact chosen stays chosen, wherever it is now.
-            let index = ids.iter().position(|id| *id == chosen && chosen.is_some());
+            let index = recipients
+                .iter()
+                .position(|(_, id)| *id == chosen && chosen.is_some());
             ui.send
                 .to
                 .set_selected(index.and_then(|i| u32::try_from(i).ok()).unwrap_or(0));
-            *self.recipient_ids.borrow_mut() = ids;
+            *self.recipients.borrow_mut() = recipients;
         }
 
         let links = d.link_rows();
@@ -515,6 +512,12 @@ impl App {
         ui.links
             .stack
             .set_visible_child_name(if links.is_empty() { "empty" } else { "list" });
+    }
+
+    /// The id of the contact chosen under "To" on the Send page; none for a one-off transfer key.
+    fn chosen_recipient(&self) -> Option<String> {
+        let chosen = self.ui.send.to.selected() as usize;
+        self.recipients.borrow().get(chosen)?.1.clone()
     }
 
     fn set_badge(&self, page: Page, count: usize) {
@@ -666,12 +669,7 @@ impl App {
         };
         match self.send_kind.get() {
             SendKind::Direct => {
-                let to = self
-                    .recipient_ids
-                    .borrow()
-                    .get(send.to.selected() as usize)
-                    .cloned()
-                    .flatten();
+                let to = self.chosen_recipient();
                 self.act_then(
                     move |client| async move {
                         client
