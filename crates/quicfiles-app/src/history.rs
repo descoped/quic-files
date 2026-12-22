@@ -419,7 +419,7 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join("app-history.json")).unwrap();
         for secret in ["#key", "https://", "qf1-", "111111", "222222", "sha256"] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+            assert!(!text.contains(secret));
         }
         #[cfg(unix)]
         {
