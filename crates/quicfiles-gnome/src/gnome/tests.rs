@@ -487,9 +487,12 @@ fn contacts_are_listed_and_the_one_chosen_stays_chosen() {
     send.to.set_selected(2);
     let list = &app.ui.contacts.contacts;
     assert!(shows(list, "Anna") && shows(list, "Bo") && shows(list, "Not seen yet"));
-    let remove = buttons(list);
-    assert_eq!(remove[1].action.as_deref(), Some("win.contact-remove"));
-    assert_eq!(remove[1].target, Some(("b", "Bo").to_variant()));
+    let of_bo: Vec<_> = buttons(list).into_iter().skip(2).collect();
+    assert_eq!(of_bo[0].action.as_deref(), Some("win.contact-rename"));
+    assert_eq!(of_bo[1].action.as_deref(), Some("win.contact-remove"));
+    for b in &of_bo {
+        assert_eq!(b.target, Some(("b", "Bo").to_variant()));
+    }
 
     // Bo moves up: still the one chosen.
     load(
@@ -661,6 +664,7 @@ async fn every_button_on_a_card_runs_an_action_the_window_has() {
         names,
         [
             "win.contact-remove",
+            "win.contact-rename",
             "win.copy",
             "win.link-more-downloads",
             "win.link-more-time",
@@ -867,6 +871,25 @@ async fn removing_a_contact_asks_first() {
     let ask = dialog::<adw::AlertDialog>(&app).await;
     assert_eq!(ask.heading().as_deref(), Some("Remove Bo?"));
     ask.emit_by_name::<()>("response", &[&"yes"]);
+    toasted(&app, NOT_RUNNING).await;
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
+async fn renaming_a_contact_starts_from_its_name_and_takes_no_empty_one() {
+    let app = app();
+    activate(&app, "win.contact-rename", Some(("b", "Bo").to_variant()));
+    let ask = dialog::<adw::AlertDialog>(&app).await;
+    assert_eq!(ask.heading().as_deref(), Some("Rename Contact"));
+    assert_eq!(ask.default_response().as_deref(), Some("rename"));
+    let entry = shown_of::<adw::EntryRow>(&ask).pop().expect("the name");
+    assert_eq!(entry.text(), "Bo");
+    entry.set_text("  ");
+    assert!(!ask.is_response_enabled("rename"));
+    entry.set_text("Bo's laptop");
+    assert!(ask.is_response_enabled("rename"));
+    // It goes to the service; here there is none, and it says so.
+    ask.emit_by_name::<()>("response", &[&"rename"]);
     toasted(&app, NOT_RUNNING).await;
     app.ui.window.destroy();
 }

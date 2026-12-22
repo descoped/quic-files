@@ -557,6 +557,12 @@ impl App {
                 .build();
             row.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
             row.add_suffix(&widgets::icon_button(
+                "document-edit-symbolic",
+                "Rename",
+                "win.contact-rename",
+                (c.id.as_str(), c.name.as_str()).to_variant(),
+            ));
+            row.add_suffix(&widgets::icon_button(
                 "user-trash-symbolic",
                 "Remove",
                 "win.contact-remove",
@@ -925,6 +931,50 @@ impl App {
         });
     }
 
+    /// Asks for another name for a contact. Only this computer knows them by it.
+    fn rename_contact(self: &Rc<Self>, id: String, name: &str) {
+        let dialog = adw::AlertDialog::new(
+            Some("Rename Contact"),
+            Some("The name you know them by, on this computer only."),
+        );
+        let entry = adw::EntryRow::builder()
+            .title("Name")
+            .text(name)
+            .activates_default(true)
+            .build();
+        let list = widgets::card();
+        list.append(&entry);
+        dialog.set_extra_child(Some(&list));
+        dialog.add_responses(&[("cancel", "_Cancel"), ("rename", "_Rename")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("rename"));
+        dialog.set_close_response("cancel");
+        dialog.set_focus(Some(&entry));
+        entry.connect_changed(glib::clone!(
+            #[weak]
+            dialog,
+            move |entry| {
+                dialog.set_response_enabled("rename", !entry.text().trim().is_empty());
+            }
+        ));
+        let weak = Rc::downgrade(self);
+        let window = self.ui.window.clone();
+        glib::spawn_future_local(async move {
+            let response = dialog.choose_future(Some(&window)).await;
+            let name = entry.text().trim().to_owned();
+            if response == "rename"
+                && !name.is_empty()
+                && let Some(app) = weak.upgrade()
+            {
+                // The new name comes back as an event, with all the contacts.
+                app.act(
+                    move |c| async move { c.rename_contact(&id, &name).await },
+                    |_, _| {},
+                );
+            }
+        });
+    }
+
     /// A short line over the window for a while. A long one gives the start, and the whole on Details.
     fn toast(&self, text: &str) {
         const SHORT: usize = 90;
@@ -1108,6 +1158,11 @@ impl App {
                     move |c| async move { c.cancel_pairing(&id).await },
                     |_, ()| {},
                 );
+            }
+        });
+        add(window, self, "contact-rename", pair, |app, v| {
+            if let Some((id, name)) = v.and_then(|v| v.get::<(String, String)>()) {
+                app.rename_contact(id, &name);
             }
         });
         add(window, self, "contact-remove", pair, |app, v| {
