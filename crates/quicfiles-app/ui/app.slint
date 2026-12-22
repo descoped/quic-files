@@ -710,6 +710,9 @@ export component AppWindow inherits Window {
     in property <bool> choosing;
 
     in-out property <string> send-path;
+    // The window takes files dropped on it, and one is over it now.
+    in property <bool> takes-drops;
+    in-out property <bool> dropping;
     // The files of the folder at `send-path`, and which of them are sent; `none` for a file.
     in property <FolderInfo> folder;
     in property <[FolderRow]> folder-rows;
@@ -948,7 +951,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text {
-                    text: root.send-path != "" ? root.send-path : "Nothing chosen yet.";
+                    text: root.send-path != "" ? root.send-path : root.takes-drops ? "Drop a file or folder here, or choose one." : "Nothing chosen yet.";
                     opacity: root.send-path != "" ? 1 : 0.6;
                     wrap: word-wrap;
                 }
@@ -1530,5 +1533,10 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+    // Around the window while a file is over it.
+    if root.dropping: Rectangle {
+        border-width: 3px;
+        border-color: Palette.accent-background;
     }
 }

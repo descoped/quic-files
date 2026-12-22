@@ -19,8 +19,9 @@ qrcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-# The window's handle, so that a file dialog opens in front of it.
-slint = { version = "1.19.1", features = ["raw-window-handle-06"] }
+# The window's handle, so that a file dialog opens in front of it; its winit events, for the files dropped on it.
+# `~`, as Slint asks for with that feature: a minor release may change it.
+slint = { version = "~1.19.1", features = ["raw-window-handle-06", "unstable-winit-030"] }
 rfd = "0.18.0"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 

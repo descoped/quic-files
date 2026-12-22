@@ -10,6 +10,7 @@
 mod access;
 mod activity;
 mod contacts;
+mod dropped;
 mod folder;
 mod format;
 mod history;
@@ -1018,6 +1019,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     });
     contacts::wire(ui, app);
     history::wire(ui, app);
+    dropped::wire(ui);
     ui.on_qr(|link| qr::image(&link));
     let this = app.clone();
     ui.on_stop_link(move |id| {
