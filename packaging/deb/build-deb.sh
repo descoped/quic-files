@@ -12,6 +12,8 @@
 # clashes with Cloudflare's own package and its /usr/bin/cloudflared. /usr/bin has links to the app and the
 # command line; each finds the service beside its real path.
 set -eu
+# Everyone must be able to read what is packed, whatever the umask here (dpkg-deb refuses a closed DEBIAN folder).
+umask 022
 
 cloudflared=${1:?usage: build-deb.sh <cloudflared>}
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
