@@ -330,8 +330,11 @@ impl Data {
             .count()
     }
 
+    /// Oldest first, as in the Mac app.
     pub fn pairing_rows(&self) -> Vec<PairingRow> {
-        self.pairings.values().map(PairingRow::new).collect()
+        let mut pairings: Vec<&PairingInfo> = self.pairings.values().collect();
+        pairings.sort_by_key(|p| p.created_at);
+        pairings.into_iter().map(PairingRow::new).collect()
     }
 
     pub fn pairings_asking(&self) -> usize {
@@ -363,10 +366,12 @@ impl Data {
             .collect()
     }
 
+    /// Newest first, as in the Mac app.
     pub fn link_rows(&self) -> Vec<LinkRow> {
-        self.links
-            .shares
-            .values()
+        let mut shares: Vec<&ShareInfo> = self.links.shares.values().collect();
+        shares.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        shares
+            .into_iter()
             .map(|s| {
                 let mut row = LinkRow::new(s);
                 if let Some(d) = self.links.download(&s.id) {
@@ -1192,6 +1197,24 @@ pub(crate) mod tests {
                 "{ended:?}"
             );
         }
+    }
+
+    #[test]
+    fn links_are_newest_first_and_invites_oldest_first() {
+        let mut d = Data::default();
+        let shares = [("a", 2), ("b", 3), ("c", 1)].map(|(id, created_at)| ShareInfo {
+            created_at,
+            ..share(id)
+        });
+        let pairings = [("a", 2), ("b", 3), ("c", 1)].map(|(id, created_at)| PairingInfo {
+            created_at,
+            ..pairing(id, PairingRole::Invite, PairingState::Waiting)
+        });
+        d.load(shares.into(), Vec::new(), Vec::new(), pairings.into());
+        let links: Vec<String> = d.link_rows().into_iter().map(|r| r.id).collect();
+        assert_eq!(links, ["b", "a", "c"]);
+        let invites: Vec<String> = d.pairing_rows().into_iter().map(|r| r.id).collect();
+        assert_eq!(invites, ["c", "a", "b"]);
     }
 
     #[test]
