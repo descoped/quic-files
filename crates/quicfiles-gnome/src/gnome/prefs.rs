@@ -22,8 +22,9 @@ pub struct Prefs {
     port: adw::EntryRow,
     public: adw::EntryRow,
     status: adw::ActionRow,
-    /// The rows as last filled from the service, to tell whether the owner has changed them.
-    shown: RefCell<Option<Typed>>,
+    /// The rows as last filled from the service (empty before that), to tell whether the owner has changed
+    /// them.
+    shown: RefCell<Typed>,
 }
 
 impl Prefs {
@@ -156,12 +157,12 @@ impl Prefs {
             .set_text(&me.public.map(|ip| ip.to_string()).unwrap_or_default());
         self.set_dir(me.receive_dir.clone());
         self.set_reach(me.reachable_from_internet);
-        self.shown.replace(Some(self.typed()));
+        self.shown.replace(self.typed());
     }
 
     /// Fills the rows again, unless the owner has changed one since they were filled.
     pub fn show_unless_edited(&self, me: &MeInfo) {
-        let edited = self.shown.borrow().as_ref() != Some(&self.typed());
+        let edited = *self.shown.borrow() != self.typed();
         if edited {
             self.set_reach(me.reachable_from_internet);
         } else {

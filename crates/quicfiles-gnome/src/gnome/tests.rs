@@ -885,6 +885,24 @@ async fn preferences_open_once() {
     app.ui.window.destroy();
 }
 
+/// Opened while the service starts, they are blank until it says what this computer is.
+#[gtk::test]
+async fn preferences_opened_early_are_filled_once_connected() {
+    let app = app();
+    app.gapp.activate_action("preferences", None);
+    let prefs = dialog::<adw::PreferencesDialog>(&app).await;
+    let rows = || {
+        shown_of::<adw::EntryRow>(&prefs)
+            .iter()
+            .map(|r| r.text().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(), ["", "", ""]);
+    load(&app, Vec::new(), Vec::new(), Vec::new());
+    assert_eq!(rows(), ["Desktop", "41641", ""]);
+    app.ui.window.destroy();
+}
+
 #[gtk::test]
 fn closing_the_window_outside_the_flatpak_closes_it() {
     let app = app();

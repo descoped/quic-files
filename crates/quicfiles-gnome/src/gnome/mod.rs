@@ -395,11 +395,11 @@ impl App {
         *self.status.borrow_mut() = (text, connected);
     }
 
-    /// What the service says about this computer. Open Preferences follow only its reach: the fields
-    /// stay as the owner is typing them, and are filled when the dialog opens and after Save.
+    /// What the service says about this computer. Open Preferences show it too, but fields the owner is
+    /// typing in stay as they are.
     fn set_me(&self, me: MeInfo) {
         if let Some(prefs) = self.prefs.borrow().as_ref() {
-            prefs.set_reach(me.reachable_from_internet);
+            prefs.show_unless_edited(&me);
         }
         *self.me.borrow_mut() = Some(me);
     }
@@ -938,16 +938,7 @@ impl App {
         }
         prefs.set_status(&self.status.borrow().0);
         // What the service has now: the command line may have changed it.
-        let fresh = Rc::downgrade(&prefs);
-        self.act(
-            |c| async move { c.me().await },
-            move |app, me| {
-                if let Some(prefs) = fresh.upgrade() {
-                    prefs.show_unless_edited(&me);
-                }
-                app.set_me(me);
-            },
-        );
+        self.act(|c| async move { c.me().await }, |app, me| app.set_me(me));
         let weak = Rc::downgrade(self);
         prefs.dialog.connect_closed(move |_| {
             if let Some(app) = weak.upgrade() {
