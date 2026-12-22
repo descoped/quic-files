@@ -935,7 +935,8 @@ impl Meter {
         };
         let elapsed = self.last_at.elapsed();
         if elapsed >= PROGRESS_EVERY || done == total {
-            let speed = (done.saturating_sub(self.last_done) as f64 / elapsed.as_secs_f64()) as u64;
+            let speed = (done.saturating_sub(self.last_done) as f64
+                / elapsed.as_secs_f64().max(0.001)) as u64;
             self.last_at = Instant::now();
             self.last_done = done;
             let _ = t.events.send(Event::TransferProgress {
@@ -1228,6 +1229,21 @@ mod tests {
             info.message.unwrap().contains("transfer key"),
             "the owner is told to give the transfer key"
         );
+    }
+
+    /// A small file can be done within one tick of the clock: its speed is a number still, not an endless one.
+    #[test]
+    fn a_file_done_in_no_time_has_a_speed() {
+        let t = sending(None);
+        let mut events = t.events.subscribe();
+        let mut meter = Meter::new();
+        // Ahead of the clock, so that no time at all has passed.
+        meter.last_at = Instant::now() + Duration::from_secs(60);
+        meter.set(&t, 0, 10);
+        let Ok(Event::TransferProgress { bytes_per_sec, .. }) = events.try_recv() else {
+            panic!("no progress was reported");
+        };
+        assert_eq!(bytes_per_sec, 10_000);
     }
 
     /// Someone turned away (a stranger with the transfer key whose code did not match) and the next one who
