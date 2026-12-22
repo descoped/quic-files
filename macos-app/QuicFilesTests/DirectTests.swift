@@ -116,13 +116,20 @@ struct DirectTests {
     }
 
     @Test
-    func aTransferTheServiceLostIsMarkedSo() {
-        let store = DirectStore()
-        store.updated(Self.transfer(.transferring, id: "gone"))
+    func aTransferTheServiceLostIsMarkedSoAndKept() throws {
+        let suite = "quicfiles-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DirectStore(defaults: defaults)
         store.updated(Self.transfer(.done, id: "finished"))
+        store.updated(Self.transfer(.transferring, id: "gone"))
+        store.progress("gone", done: 600, total: 1200, bytesPerSec: 300)
         store.reconcile([])
         #expect(store.transfer("gone")?.state == .lost)
         #expect(store.transfer("finished")?.state == .done)
+        #expect(store.speed["gone"] == nil)
+        // The next launch still has it.
+        #expect(DirectStore(defaults: defaults).transfer("gone")?.state == .lost)
     }
 
     @Test

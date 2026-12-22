@@ -82,7 +82,9 @@ final class DirectStore {
         for i in transfers.indices where !transfers[i].state.isFinished && !now.contains(where: { $0.id == transfers[i].id }) {
             transfers[i].state = .lost
             transfers[i].message = "The sharing service stopped during the transfer."
+            speed[transfers[i].id] = nil
             note(transfers[i].id, "exclamationmark.triangle", "The sharing service stopped during the transfer.")
+            saveHistory()
         }
         for t in now {
             updated(t)
