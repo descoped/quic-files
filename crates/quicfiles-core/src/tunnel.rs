@@ -17,6 +17,15 @@ use tokio::{
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// What to do when there is no `cloudflared` to start, here.
+const NOT_STARTED: &str = if cfg!(target_os = "macos") {
+    "cannot start cloudflared; install it with `brew install cloudflared`"
+} else if cfg!(windows) {
+    "cannot start cloudflared; install it with `winget install Cloudflare.cloudflared`"
+} else {
+    "cannot start cloudflared; install it from https://pkg.cloudflare.com"
+};
+
 /// Starts `cloudflared` with a quick tunnel to `local` and returns the public https URL it prints. With
 /// `allow` set, Cloudflare lets only those email addresses through, after a one-time PIN sent to them.
 /// The tunnel closes when the returned child is dropped; when the child exits, the link leads nowhere.
@@ -40,7 +49,7 @@ pub async fn open(local: SocketAddr, allow: &[String]) -> Result<(String, Child)
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("cannot start cloudflared; install it with `brew install cloudflared`")?;
+        .context(NOT_STARTED)?;
 
     let mut lines =
         BufReader::new(child.stderr.take().context("no stderr from cloudflared")?).lines();
