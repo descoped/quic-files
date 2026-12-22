@@ -52,7 +52,7 @@ Pair once with someone you send to often, and after that files go between you wi
 - **Notifications** tell you when a download starts and finishes.
 - **Shortcuts:** New Share ⌘N, Receive with a Transfer Key ⌥⌘N, Copy Link ⇧⌘C, Show in Finder ⌘R, Stop Sharing ⌘⌫.
 
-A link's card shows how far a download has come, and QuicFiles tells you when someone types a wrong passphrase.
+In all three apps, a link's card shows how far a download has come, and QuicFiles tells you when someone types a wrong passphrase.
 
 ## On Linux
 
