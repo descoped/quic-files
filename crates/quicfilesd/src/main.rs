@@ -153,7 +153,30 @@ async fn main() -> Result<()> {
     tokio::spawn(log_events(app.events.subscribe()));
     app.direct.start();
 
-    let router = Router::new()
+    // Event streams stay open, so the server is dropped rather than drained when asked to stop.
+    tokio::select! {
+        result = axum::serve(listener, router(&app)).into_future() => result?,
+        _ = stop_signal() => {}
+        _ = app.shutdown.notified() => {}
+    }
+
+    log("stopping all shares");
+    for share in app.shares().values() {
+        share.stop();
+    }
+    // Shares that ended on their own may still hold a lingering tunnel; stop those too.
+    app.stop_all.cancel();
+    app.tasks.close();
+    let _ = tokio::time::timeout(Duration::from_secs(5), app.tasks.wait()).await;
+    control::remove_if_owned(pid);
+    log("stopped");
+    drop(lock);
+    Ok(())
+}
+
+/// Every path of the control API, each behind the guard.
+fn router(app: &Arc<App>) -> Router {
+    Router::new()
         .route("/v1/health", get(health))
         .route("/v1/shares", get(list).post(create))
         .route("/v1/shares/{id}", get(get_one).patch(change).delete(stop))
@@ -179,27 +202,7 @@ async fn main() -> Result<()> {
         .route("/v1/events", get(event_stream))
         .route("/v1/shutdown", post(shutdown))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app.clone());
-
-    // Event streams stay open, so the server is dropped rather than drained when asked to stop.
-    tokio::select! {
-        result = axum::serve(listener, router).into_future() => result?,
-        _ = stop_signal() => {}
-        _ = app.shutdown.notified() => {}
-    }
-
-    log("stopping all shares");
-    for share in app.shares().values() {
-        share.stop();
-    }
-    // Shares that ended on their own may still hold a lingering tunnel; stop those too.
-    app.stop_all.cancel();
-    app.tasks.close();
-    let _ = tokio::time::timeout(Duration::from_secs(5), app.tasks.wait()).await;
-    control::remove_if_owned(pid);
-    log("stopped");
-    drop(lock);
-    Ok(())
+        .with_state(app.clone())
 }
 
 /// Lets through only requests that carry the access key and do not come from a web page.
@@ -602,6 +605,78 @@ async fn stop_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The status the control API answers `request` with, given the lines of its header beside the usual ones.
+    async fn status(port: u16, request: &str, headers: &[&str]) -> u16 {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut head = format!("{request} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for line in headers {
+            head.push_str(&format!("{line}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// Neither a web page nor another user of this machine can drive the service: a request with an `Origin`
+    /// is refused even with the right access key, and one without the key, or with another, always.
+    #[tokio::test]
+    async fn only_requests_with_the_key_and_not_from_a_web_page_get_in() {
+        let home = tempfile::tempdir().unwrap();
+        let (events, _) = broadcast::channel(16);
+        let (stop_all, tasks) = (CancellationToken::new(), TaskTracker::new());
+        let direct = Direct::new(
+            home.path().to_owned(),
+            false,
+            events.clone(),
+            stop_all.clone(),
+            tasks.clone(),
+        )
+        .unwrap();
+        let app = Arc::new(App {
+            token: "5ec3e7".into(),
+            direct,
+            shares: Mutex::default(),
+            events,
+            tasks,
+            shutdown: Notify::new(),
+            stop_all,
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(axum::serve(listener, router(&app)).into_future());
+
+        let key = "Authorization: Bearer 5ec3e7";
+        for request in ["GET /v1/health", "GET /v1/shares", "POST /v1/shutdown"] {
+            for origin in ["Origin: https://example.com", "Origin: null"] {
+                assert_eq!(
+                    status(port, request, &[key, origin]).await,
+                    403,
+                    "{request}"
+                );
+            }
+            for wrong in [
+                &[][..],
+                &["Authorization: Bearer 5ec3e8"],
+                &["Authorization: Bearer "],
+                &["Authorization: 5ec3e7"],
+            ] {
+                assert_eq!(
+                    status(port, request, wrong).await,
+                    401,
+                    "{request} {wrong:?}"
+                );
+            }
+        }
+        let asked = tokio::time::timeout(Duration::from_millis(50), app.shutdown.notified()).await;
+        assert!(asked.is_err(), "a refused request stopped the service");
+        assert_eq!(status(port, "GET /v1/health", &[key]).await, 200);
+    }
 
     #[test]
     fn times_in_the_log_are_utc_to_the_second() {
