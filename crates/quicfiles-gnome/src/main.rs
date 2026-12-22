@@ -7,6 +7,8 @@
 
 // The lists and rows are plain Rust, tested on any system; only Linux draws them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod folder;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod format;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod state;

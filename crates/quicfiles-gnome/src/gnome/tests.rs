@@ -12,9 +12,12 @@ use quicfiles_core::api::{
 };
 
 use super::{App, Loaded, Msg};
-use crate::state::{
-    Page, SendKind,
-    tests::{share, transfer},
+use crate::{
+    folder::tests::trip,
+    state::{
+        Page, SendKind,
+        tests::{share, transfer},
+    },
 };
 
 /// libadwaita on GTK's thread; every test that makes a widget starts with it.
@@ -341,6 +344,41 @@ fn what_to_send_shows_by_its_name_and_where_it_is() {
     app.set_send_path(None);
     assert!(!send.path.is_visible());
     assert!(!send.button.is_sensitive());
+    app.ui.window.destroy();
+}
+
+/// A folder is sent once all of it is read, and only while something in it is ticked.
+#[gtk::test]
+async fn a_folder_is_sent_as_it_is_ticked() {
+    let app = app();
+    let send = &app.ui.send;
+    let dir = trip();
+    app.set_send_path(Some(dir.path().to_owned()));
+    assert!(send.folder.group.is_visible());
+    assert!(!send.button.is_sensitive(), "not read yet");
+    app.send();
+    assert!(!send.busy.is_visible());
+    until("the folder", || send.button.is_sensitive()).await;
+    let click = |label: &str| {
+        shown_of::<gtk::Button>(&send.folder.group)
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some(label))
+            .expect("the button")
+            .emit_clicked();
+    };
+    click("None");
+    assert!(!send.button.is_sensitive());
+    assert!(shows(&send.page, "Tick at least one file to share."));
+    click("All");
+    assert!(send.button.is_sensitive() && !send.problem.is_visible());
+
+    // A file has nothing to choose from.
+    app.set_send_path(Some(dir.path().join("notes.txt")));
+    assert!(!send.folder.group.is_visible());
+    assert!(send.button.is_sensitive());
+    app.set_send_path(Some(dir.path().join("day 1")));
+    app.set_send_path(None);
+    assert!(!send.folder.group.is_visible() && !send.button.is_sensitive());
     app.ui.window.destroy();
 }
 

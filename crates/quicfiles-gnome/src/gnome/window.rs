@@ -1,13 +1,14 @@
 //! The window: a sidebar of pages beside the page chosen, which folds into one column when the window is
 //! narrow. Only widgets here; what they do is in `mod.rs`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use adw::prelude::*;
 use gtk::gio;
 
 use super::{
     cards::{Cards, LinkCard, PairingCard, TransferCard},
+    chooser::Chooser,
     widgets,
 };
 use crate::state::{self, Page, SendKind};
@@ -36,6 +37,8 @@ pub struct SendPage {
     pub page: adw::PreferencesPage,
     pub path: adw::ActionRow,
     pub path_icon: gtk::Image,
+    /// What is in the folder chosen, to send all of it or a part.
+    pub folder: Rc<Chooser>,
     pub kinds: Vec<(SendKind, gtk::CheckButton)>,
     pub privacy: adw::ActionRow,
     pub privacy_icon: gtk::Image,
@@ -275,6 +278,8 @@ fn send_page() -> SendPage {
         what.add(&row);
     }
     page.add(&what);
+    let folder = Chooser::new();
+    page.add(&folder.group);
 
     let how = adw::PreferencesGroup::builder()
         .title("How It Goes")
@@ -383,6 +388,7 @@ fn send_page() -> SendPage {
         page,
         path,
         path_icon,
+        folder,
         kinds,
         privacy,
         privacy_icon,

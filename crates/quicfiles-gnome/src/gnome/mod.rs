@@ -1,6 +1,7 @@
 //! The GNOME app: the window, its actions, and the service behind it.
 
 mod cards;
+mod chooser;
 mod prefs;
 #[cfg(test)]
 mod tests;
@@ -33,9 +34,11 @@ use window::Ui;
 
 pub const APP_ID: &str = "io.descoped.QuicFiles";
 
-/// Libadwaita's own colours, by name: the count of questions waiting, in the sidebar.
+/// Libadwaita's own colours, by name: the count of questions waiting, in the sidebar. The list of a folder's
+/// files is on a card, and has its colour.
 const CSS: &str = ".badge { background-color: @accent_bg_color; color: @accent_fg_color; \
-     border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; }";
+     border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; } \
+     .folder-files { background: none; }";
 
 /// How often the times on screen ("ends in 3 hours") are drawn again, in seconds.
 const TIMES_EVERY: u32 = if cfg!(test) { 1 } else { 60 };
@@ -614,6 +617,7 @@ impl App {
             }
         }
         send.path.set_visible(path.is_some());
+        send.folder.show(path.as_deref().filter(|p| p.is_dir()));
         *self.send_path.borrow_mut() = path;
         self.update_send_button();
     }
@@ -638,6 +642,9 @@ impl App {
     /// Why what is chosen cannot be sent as it is.
     fn send_problem(&self) -> Option<String> {
         let send = &self.ui.send;
+        if let Some(problem) = send.folder.problem() {
+            return Some(problem.into());
+        }
         (self.send_kind.get() == SendKind::Link && send.only_people.is_active())
             .then(|| state::emails_problem(&send.emails.text()))
             .flatten()
@@ -650,9 +657,13 @@ impl App {
             .set_visible(self.send_kind.get() == SendKind::Link && send.only_people.is_active());
         let problem = self.send_problem();
         send.button.set_sensitive(
-            self.send_path.borrow().is_some() && !send.busy.is_visible() && problem.is_none(),
+            self.send_path.borrow().is_some()
+                && !send.busy.is_visible()
+                && !send.folder.is_reading()
+                && problem.is_none(),
         );
-        let shown = problem.filter(|_| !send.emails.text().is_empty());
+        let shown =
+            problem.filter(|_| send.folder.problem().is_some() || !send.emails.text().is_empty());
         send.problem.set_visible(shown.is_some());
         send.problem.set_label(&shown.unwrap_or_default());
     }
@@ -681,10 +692,11 @@ impl App {
         let Some(path) = self.send_path.borrow().clone() else {
             return;
         };
-        if self.send_problem().is_some() {
+        let send = &self.ui.send;
+        if send.folder.is_reading() || self.send_problem().is_some() {
             return;
         }
-        let send = &self.ui.send;
+        let include = send.folder.include();
         widgets::set_waiting_text(&send.busy, "Listing and checksumming every file…");
         send.busy.set_visible(true);
         self.update_send_button();
@@ -702,13 +714,7 @@ impl App {
                 let to = self.chosen_recipient();
                 self.act_then(
                     move |client| async move {
-                        client
-                            .send_direct(&SendDirect {
-                                path,
-                                include: Vec::new(),
-                                to,
-                            })
-                            .await
+                        client.send_direct(&SendDirect { path, include, to }).await
                     },
                     move |app, sent| match sent {
                         Ok(_) => done(app, Some(Page::Transfers)),
@@ -744,7 +750,7 @@ impl App {
                                 allow,
                                 passphrase,
                                 local: false,
-                                include: Vec::new(),
+                                include,
                                 open: false,
                                 network,
                             })
@@ -1277,6 +1283,16 @@ impl App {
             #[strong]
             weak,
             move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_send_button();
+                }
+            }
+        ));
+
+        ui.send.folder.connect_changed(glib::clone!(
+            #[strong]
+            weak,
+            move || {
                 if let Some(app) = weak.upgrade() {
                     app.update_send_button();
                 }
