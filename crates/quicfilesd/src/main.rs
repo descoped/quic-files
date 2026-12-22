@@ -7,7 +7,7 @@
 //!
 //! - `GET    /v1/health`       version and pid
 //! - `GET    /v1/shares`       the shares running now
-//! - `POST   /v1/shares`       start a share (`CreateShare`); answers once the link works
+//! - `POST   /v1/shares`       start a share (`CreateShare`); answers once the link works, or is `pending`
 //! - `GET    /v1/shares/{id}`  one share
 //! - `DELETE /v1/shares/{id}`  stop a share at once
 //! - `GET    /v1/transfers`               the direct transfers under way
@@ -489,6 +489,7 @@ async fn log_events(mut rx: broadcast::Receiver<Event>) {
                 format!("{id} wrong passphrase ({count} of {max})")
             }
             Event::ShareEnded { id, reason } => format!("{id} ended because {}", reason.describe()),
+            Event::LinkReady { id } => format!("{id} opens now: Cloudflare has published its name"),
             Event::ShareChanged { share } => format!(
                 "{} now allows {} download(s), until {}",
                 share.id,

@@ -2,10 +2,19 @@
 //! of its own: it sets `QUICFILES_CLOUDFLARED`, which no other test may see change while it runs.
 #![cfg(unix)]
 
-use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use std::{
+    net::UdpSocket,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use quicfiles_core::{
-    api::{CreateShare, EndReason},
+    api::{CreateShare, EndReason, Event},
     engine, tunnel,
 };
 use tokio::{
@@ -30,6 +39,24 @@ fn fake(dir: &Path, lines: &[&str], exits: bool) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     // SAFETY: the only test in this binary, so no other thread reads the environment meanwhile.
     unsafe { std::env::set_var("QUICFILES_CLOUDFLARED", &path) };
+}
+
+/// A name server that holds every name asked for once `published` is set, and none before.
+fn name_server(published: Arc<AtomicBool>) {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let mut buf = [0; 512];
+        while let Ok((len, from)) = socket.recv_from(&mut buf) {
+            let known = published.load(Ordering::SeqCst);
+            // An answer with authority: one address, or NXDOMAIN.
+            buf[2] = 0x84;
+            (buf[3], buf[7]) = if known { (0, 1) } else { (3, 0) };
+            let _ = socket.send_to(&buf[..len], from);
+        }
+    });
+    // SAFETY: as in `fake`.
+    unsafe { std::env::set_var("QUICFILES_NAME_SERVERS", addr) };
 }
 
 fn running(pid: &str) -> bool {
@@ -58,6 +85,8 @@ async fn get(port: &str, path: &str) -> Option<(u16, String)> {
 #[tokio::test]
 async fn the_tunnel_comes_up_lingers_and_goes() {
     let dir = tempfile::tempdir().unwrap();
+    let published = Arc::new(AtomicBool::new(true));
+    name_server(published.clone());
     let up = [
         "INF Requesting new quick Tunnel on trycloudflare.com...",
         "INF Your quick Tunnel has been created! Visit it at:",
@@ -149,9 +178,17 @@ async fn the_tunnel_comes_up_lingers_and_goes() {
     };
     let (events, _) = broadcast::channel(64);
     let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
-    let (share, task) = engine::start(req, "s1".into(), dir.path().into(), events, &parent, &tasks)
-        .await
-        .unwrap();
+    let (share, task) = engine::start(
+        req.clone(),
+        "s1".into(),
+        dir.path().into(),
+        events,
+        &parent,
+        &tasks,
+    )
+    .await
+    .unwrap();
+    assert!(!share.info().pending, "its name is published");
     let link = share.info().link;
     assert!(
         link.starts_with(&format!("{URL}/")) && link.contains('#'),
@@ -186,4 +223,29 @@ async fn the_tunnel_comes_up_lingers_and_goes() {
         .expect("the lingering tunnel ends when the service quits");
     assert!(!running(&pid), "cloudflared outlives the service");
     assert!(get(&port, &token).await.is_none());
+
+    // Connected, but Cloudflare has not published its name: the link is given as pending, and told of once it
+    // opens.
+    published.store(false, Ordering::SeqCst);
+    let (events, mut news) = broadcast::channel(64);
+    let (parent, tasks) = (CancellationToken::new(), TaskTracker::new());
+    let (share, task) = engine::start(req, "s2".into(), dir.path().into(), events, &parent, &tasks)
+        .await
+        .unwrap();
+    assert!(share.info().pending);
+    assert!(
+        matches!(news.recv().await.unwrap(), Event::ShareStarted { share } if share.pending),
+        "the apps are told it is pending"
+    );
+    published.store(true, Ordering::SeqCst);
+    let ready = tokio::time::timeout(Duration::from_secs(10), news.recv())
+        .await
+        .expect("the link's name is looked for again")
+        .unwrap();
+    assert!(matches!(ready, Event::LinkReady { id } if id == "s2"));
+    assert!(!share.info().pending);
+    parent.cancel();
+    assert_eq!(task.await.unwrap(), EndReason::Stopped);
+    tasks.close();
+    tasks.wait().await;
 }

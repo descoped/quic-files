@@ -20,7 +20,7 @@ The JSON types are in
 |---|---|
 | `GET /v1/health` | `{version, pid}` |
 | `GET /v1/shares` | `[ShareInfo]` |
-| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; with `network`, its `curl` and `curl_windows` hold the commands |
+| `POST /v1/shares` with `CreateShare` | `201 ShareInfo`, once the link works; `pending` when Cloudflare has yet to publish its name (the event `link_ready` tells when it has); with `network`, its `curl` and `curl_windows` hold the commands |
 | `GET /v1/shares/{id}` | `ShareInfo` |
 | `PATCH /v1/shares/{id}` with `ChangeShare` (`add_downloads`, `extend_secs`) | `ShareInfo`; `400` for a change past the limits, `409` once the share has ended |
 | `DELETE /v1/shares/{id}` | `204`; stops the share at once |

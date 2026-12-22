@@ -8,7 +8,10 @@ use std::{cell::RefCell, collections::HashMap};
 
 use adw::prelude::*;
 use gtk::glib;
-use quicfiles_core::api::{PairingState, TransferState};
+use quicfiles_core::{
+    api::{PairingState, TransferState},
+    follow::PENDING_LINK,
+};
 
 use super::widgets::{self, action_button, icon_button};
 use crate::state::{self, LinkKind, LinkRow, PairingRow, TransferRow};
@@ -400,7 +403,7 @@ pub struct LinkCard {
     progress: gtk::Label,
     checksum: adw::ActionRow,
     copy_checksum: gtk::Button,
-    drawn: RefCell<Option<(LinkKind, String, String)>>,
+    drawn: RefCell<Option<(LinkKind, String, String, bool)>>,
 }
 
 impl Card for LinkCard {
@@ -481,7 +484,12 @@ impl Card for LinkCard {
         self.bar.set_fraction(l.fraction);
         self.progress.set_label(&l.progress);
 
-        let drawn = (l.kind, l.shown().to_owned(), l.curl_windows.clone());
+        let drawn = (
+            l.kind,
+            l.shown().to_owned(),
+            l.curl_windows.clone(),
+            l.pending,
+        );
         if self.drawn.borrow().as_ref() == Some(&drawn) {
             return;
         }
@@ -514,13 +522,22 @@ impl Card for LinkCard {
 
         let body = &self.body;
         widgets::clear(body);
+        if l.pending {
+            body.append(&widgets::hint(
+                "dialog-warning-symbolic",
+                "warning",
+                PENDING_LINK,
+            ));
+        }
         body.append(&widgets::hint(icon, class, l.kind.badge()));
-        body.append(&widgets::mono(l.shown()));
+        if !l.pending {
+            body.append(&widgets::mono(l.shown()));
+        }
         let mut buttons = vec![action_button(
             l.copy_label(),
             "win.copy",
             l.shown().to_variant(),
-            "suggested-action",
+            if l.pending { "" } else { "suggested-action" },
         )];
         if !l.curl_windows.is_empty() {
             buttons.push(action_button(
@@ -927,6 +944,25 @@ mod tests {
         );
         // No download under way: no progress row.
         assert!(!card.downloading.is_visible());
+    }
+
+    #[gtk::test]
+    fn a_link_that_does_not_open_yet_says_so() {
+        init();
+        let mut s = share("l1");
+        s.pending = true;
+        let card = link_card(&LinkRow::new(&s));
+        assert!(shows(&card.widget(), PENDING_LINK));
+        // Nor is it shown, or copied as if it opened.
+        assert!(!shows(&card.widget(), &s.link));
+        assert!(!labels(&card.widget()).contains(&"Copy Link".to_owned()));
+        let anyway = button(&card.widget(), "Copy Link Anyway");
+        assert_eq!(anyway.target, Some(s.link.to_variant()));
+        s.pending = false;
+        card.update(&LinkRow::new(&s));
+        assert!(!shows(&card.widget(), PENDING_LINK));
+        assert!(shows(&card.widget(), &s.link));
+        button(&card.widget(), "Copy Link");
     }
 
     #[gtk::test]
