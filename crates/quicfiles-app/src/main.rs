@@ -710,9 +710,11 @@ fn choose<F>(
 {
     let Some(ui) = ui.upgrade() else { return };
     ui.set_choosing(true);
+    // In front of the window, never behind it.
+    let dialog = AsyncFileDialog::new().set_parent(&ui.window().window_handle());
     let weak = ui.as_weak();
     let _ = slint::spawn_local(async move {
-        let picked = pick(AsyncFileDialog::new()).await;
+        let picked = pick(dialog).await;
         let Some(ui) = weak.upgrade() else { return };
         ui.set_choosing(false);
         if let Some(file) = picked {
@@ -854,6 +856,9 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_receive(move || {
         let Some(ui) = weak.upgrade() else { return };
         let transfer_key: String = ui.get_receive_transfer_key().split_whitespace().collect();
+        if transfer_key.is_empty() {
+            return;
+        }
         let dest = PathBuf::from(ui.get_receive_dir().as_str());
         let receiving = Busy::new(&ui, AppWindow::set_receiving);
         let weak = weak.clone();
@@ -929,6 +934,9 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     ui.on_join(move || {
         let Some(ui) = weak.upgrade() else { return };
         let invite: String = ui.get_join_invite().split_whitespace().collect();
+        if invite.is_empty() {
+            return;
+        }
         let joining = Busy::new(&ui, AppWindow::set_joining);
         let weak = weak.clone();
         this.act(move |c| async move {
