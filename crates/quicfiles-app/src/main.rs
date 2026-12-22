@@ -143,10 +143,10 @@ impl Data {
             .collect()
     }
 
-    /// The invites, given and joined, the newest first.
+    /// The invites, given and joined, the oldest first, as in the Mac app.
     fn pairing_rows(&self) -> Vec<PairingRow> {
         let mut pairings: Vec<&PairingInfo> = self.pairings.values().collect();
-        pairings.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        pairings.sort_by_key(|p| p.created_at);
         pairings.into_iter().map(pairing_row).collect()
     }
 }
@@ -1209,7 +1209,7 @@ mod tests {
 
     /// Ids are random: the order they sort in says nothing to the owner.
     #[test]
-    fn links_and_invites_are_listed_newest_first() {
+    fn links_are_newest_first_and_invites_oldest_first() {
         let mut d = Data::default();
         for (id, created_at) in [("a", 20), ("b", 30), ("c", 10)] {
             let share = ShareInfo {
@@ -1233,7 +1233,7 @@ mod tests {
         let links: Vec<_> = d.link_rows().into_iter().map(|l| l.id).collect();
         assert_eq!(links, ["b", "a", "c"]);
         let invites: Vec<_> = d.pairing_rows().into_iter().map(|p| p.id).collect();
-        assert_eq!(invites, ["b", "a", "c"]);
+        assert_eq!(invites, ["c", "a", "b"]);
     }
 
     #[test]
