@@ -49,6 +49,7 @@ fn share() -> ShareInfo {
         sealed: false,
         curl: None,
         curl_windows: None,
+        pending: false,
     }
 }
 

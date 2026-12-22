@@ -31,10 +31,34 @@ nonisolated struct ShareInfo: Codable, Identifiable, Equatable, Sendable {
     var curl: String?
     /// The same for a Windows terminal: `curl.exe`, as `curl` in Windows PowerShell is something else.
     var curlWindows: String?
+    /// The link does not open yet: Cloudflare has not published its name. `link_ready` tells when it has.
+    var pending = false
+
+    /// What the app says of a link that is `pending`, in the place of the link: the words of the Rust apps'
+    /// `PENDING_LINK`.
+    static let pendingText = "Do not send this link yet: it does not open until Cloudflare has published its "
+        + "address. That can take from a few minutes to half an hour, and QuicFiles tells you when it opens. To send "
+        + "the file now, use Direct."
 
     /// What Copy puts on the clipboard: a network link's curl command, or the link.
     var copyText: String { curl ?? link }
-    var copyTitle: String { curl == nil ? "Copy Link" : "Copy curl Command" }
+    /// What the app says of a new link: what is on the clipboard, or that it is not there as it does not open yet.
+    /// Nothing for one that opens only on this Mac.
+    var copiedNote: String? {
+        if curl != nil {
+            return "curl command copied. Paste it into the other device's terminal."
+        }
+        if pending {
+            return Self.pendingText
+        }
+        return isLocal ? nil : "Link copied."
+    }
+    var copyTitle: String {
+        if pending {
+            return "Copy Link Anyway"
+        }
+        return curl == nil ? "Copy Link" : "Copy curl Command"
+    }
 
     var expiresDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
     var createdDate: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
@@ -75,6 +99,7 @@ nonisolated extension ShareInfo {
         sealed = try c.decodeIfPresent(Bool.self, forKey: .sealed) ?? false
         curl = try c.decodeIfPresent(String.self, forKey: .curl)
         curlWindows = try c.decodeIfPresent(String.self, forKey: .curlWindows)
+        pending = try c.decodeIfPresent(Bool.self, forKey: .pending) ?? false
     }
 }
 
@@ -143,6 +168,8 @@ nonisolated enum DaemonEvent: Decodable, Equatable, Sendable {
     case shareEnded(id: String, reason: EndReason)
     /// The owner allowed more downloads or more time.
     case shareChanged(ShareInfo)
+    /// Cloudflare has published the name of a link that was `pending`: it opens now.
+    case linkReady(id: String)
     /// A direct transfer started or changed state.
     case transferUpdated(TransferInfo)
     /// Twice a second while a direct transfer moves bytes.
@@ -164,10 +191,11 @@ nonisolated enum DaemonEvent: Decodable, Equatable, Sendable {
         let type = try c.decode(String.self, forKey: .type)
         func id() throws -> String { try c.decode(String.self, forKey: .id) }
         switch type {
-        case "share_started":
-            self = .shareStarted(try c.decode(ShareInfo.self, forKey: .share))
-        case "share_changed":
-            self = .shareChanged(try c.decode(ShareInfo.self, forKey: .share))
+        case "share_started", "share_changed":
+            let share = try c.decode(ShareInfo.self, forKey: .share)
+            self = type == "share_started" ? .shareStarted(share) : .shareChanged(share)
+        case "link_ready":
+            self = .linkReady(id: try id())
         case "download_started":
             self = .downloadStarted(
                 id: try id(),
