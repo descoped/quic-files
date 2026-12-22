@@ -1,7 +1,11 @@
 //! The GNOME app: the window, its actions, and the service behind it.
 
+mod activity;
 mod cards;
+mod chooser;
+mod ended;
 mod prefs;
+mod qr;
 #[cfg(test)]
 mod tests;
 mod widgets;
@@ -19,23 +23,29 @@ use adw::prelude::*;
 use anyhow::Result;
 use gtk::{gdk, gio, glib};
 use quicfiles_client::Client;
-use quicfiles_core::api::{
-    ChangeShare, ContactInfo, CreateShare, Event, MeInfo, PairingInfo, ReceiveDirect, SendDirect,
-    ShareInfo, TransferInfo,
+use quicfiles_core::{
+    api::{
+        ChangeShare, ContactInfo, CreateShare, Event, MeInfo, PairingInfo, ReceiveDirect,
+        SendDirect, ShareInfo, TransferInfo,
+    },
+    control,
 };
 use tokio::sync::mpsc;
 
 use crate::{
     format,
+    history::History,
     state::{self, Data, Effect, Page, SendKind},
 };
 use window::Ui;
 
 pub const APP_ID: &str = "io.descoped.QuicFiles";
 
-/// Libadwaita's own colours, by name: the count of questions waiting, in the sidebar.
+/// Libadwaita's own colours, by name: the count of questions waiting, in the sidebar. The list of a folder's
+/// files is on a card, and has its colour.
 const CSS: &str = ".badge { background-color: @accent_bg_color; color: @accent_fg_color; \
-     border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; }";
+     border-radius: 999px; padding: 1px 7px; font-size: smaller; font-weight: bold; } \
+     .folder-files { background: none; }";
 
 /// How often the times on screen ("ends in 3 hours") are drawn again, in seconds.
 const TIMES_EVERY: u32 = if cfg!(test) { 1 } else { 60 };
@@ -178,13 +188,20 @@ pub struct App {
 impl App {
     /// The window, which then starts the sharing service (if it is not running) and follows it.
     fn new(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
-        let app = App::build(gapp, rt);
+        let history = control::ensure_home()
+            .map(|home| History::at(home.join("history.json")))
+            .unwrap_or_else(|e| {
+                eprintln!("The history is not kept: {e:#}");
+                History::default()
+            });
+        let app = App::build(gapp, rt, Data::with_history(history));
+        app.render();
         app.follow_service();
         app
     }
 
     /// The window and its actions, not yet talking to the service.
-    fn build(gapp: &adw::Application, rt: tokio::runtime::Handle) -> Rc<App> {
+    fn build(gapp: &adw::Application, rt: tokio::runtime::Handle, data: Data) -> Rc<App> {
         let ui = window::build(gapp);
         let app = Rc::new(App {
             rt,
@@ -194,7 +211,7 @@ impl App {
             background_request: RefCell::default(),
             client: Arc::default(),
             follow: RefCell::default(),
-            data: RefCell::default(),
+            data: RefCell::new(data),
             me: RefCell::default(),
             status: RefCell::new(("Starting the sharing service…".into(), false)),
             send_path: RefCell::default(),
@@ -511,10 +528,18 @@ impl App {
         }
 
         let links = d.link_rows();
-        ui.links.cards.set(&links);
+        ui.links.running.cards.set(&links);
+        let ended = d.ended_rows();
+        ui.links.ended.set(&ended);
+        ui.links.history.set_visible(!ended.is_empty());
         ui.links
+            .running
             .stack
-            .set_visible_child_name(if links.is_empty() { "empty" } else { "list" });
+            .set_visible_child_name(if links.is_empty() && ended.is_empty() {
+                "empty"
+            } else {
+                "list"
+            });
     }
 
     /// The id of the contact chosen under "To" on the Send page; none for a one-off transfer key.
@@ -556,6 +581,12 @@ impl App {
                 .subtitle(&c.seen)
                 .build();
             row.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+            row.add_suffix(&widgets::icon_button(
+                "document-edit-symbolic",
+                "Rename",
+                "win.contact-rename",
+                (c.id.as_str(), c.name.as_str()).to_variant(),
+            ));
             row.add_suffix(&widgets::icon_button(
                 "user-trash-symbolic",
                 "Remove",
@@ -608,6 +639,7 @@ impl App {
             }
         }
         send.path.set_visible(path.is_some());
+        send.folder.show(path.as_deref().filter(|p| p.is_dir()));
         *self.send_path.borrow_mut() = path;
         self.update_send_button();
     }
@@ -623,14 +655,39 @@ impl App {
         send.to.set_visible(kind == SendKind::Direct);
         send.expiry.set_visible(kind != SendKind::Direct);
         send.downloads.set_visible(kind != SendKind::Direct);
+        send.only_people.set_visible(kind == SendKind::Link);
         send.passphrase.set_visible(kind == SendKind::Link);
         send.button.set_label(kind.button());
+        self.update_send_button();
     }
 
+    /// Why what is chosen cannot be sent as it is.
+    fn send_problem(&self) -> Option<String> {
+        let send = &self.ui.send;
+        if let Some(problem) = send.folder.problem() {
+            return Some(problem.into());
+        }
+        (self.send_kind.get() == SendKind::Link && send.only_people.is_active())
+            .then(|| state::emails_problem(&send.emails.text()))
+            .flatten()
+    }
+
+    /// The Send button, and what keeps it from being pressed, once there is something typed to be wrong.
     fn update_send_button(&self) {
         let send = &self.ui.send;
-        send.button
-            .set_sensitive(self.send_path.borrow().is_some() && !send.busy.is_visible());
+        send.emails
+            .set_visible(self.send_kind.get() == SendKind::Link && send.only_people.is_active());
+        let problem = self.send_problem();
+        send.button.set_sensitive(
+            self.send_path.borrow().is_some()
+                && !send.busy.is_visible()
+                && !send.folder.is_reading()
+                && problem.is_none(),
+        );
+        let shown =
+            problem.filter(|_| send.folder.problem().is_some() || !send.emails.text().is_empty());
+        send.problem.set_visible(shown.is_some());
+        send.problem.set_label(&shown.unwrap_or_default());
     }
 
     fn set_receive_dir(&self, dir: PathBuf) {
@@ -658,6 +715,10 @@ impl App {
             return;
         };
         let send = &self.ui.send;
+        if send.folder.is_reading() || self.send_problem().is_some() {
+            return;
+        }
+        let include = send.folder.include();
         widgets::set_waiting_text(&send.busy, "Listing and checksumming every file…");
         send.busy.set_visible(true);
         self.update_send_button();
@@ -675,13 +736,7 @@ impl App {
                 let to = self.chosen_recipient();
                 self.act_then(
                     move |client| async move {
-                        client
-                            .send_direct(&SendDirect {
-                                path,
-                                include: Vec::new(),
-                                to,
-                            })
-                            .await
+                        client.send_direct(&SendDirect { path, include, to }).await
                     },
                     move |app, sent| match sent {
                         Ok(_) => done(app, Some(Page::Transfers)),
@@ -702,6 +757,11 @@ impl App {
                 let network = kind == SendKind::Network;
                 let passphrase =
                     Some(send.passphrase.text().to_string()).filter(|p| !p.is_empty() && !network);
+                let allow = if !network && send.only_people.is_active() {
+                    state::emails(&send.emails.text())
+                } else {
+                    Vec::new()
+                };
                 self.act_then(
                     move |client| async move {
                         client
@@ -709,10 +769,10 @@ impl App {
                                 path,
                                 expires_secs,
                                 max_downloads,
-                                allow: Vec::new(),
+                                allow,
                                 passphrase,
                                 local: false,
-                                include: Vec::new(),
+                                include,
                                 open: false,
                                 network,
                             })
@@ -774,6 +834,62 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Allows a link more downloads or more time, and says so with `done`. Why it could not is in the link's
+    /// activity too.
+    fn change_link(self: &Rc<Self>, id: String, more: ChangeShare, done: &'static str) {
+        let of = id.clone();
+        self.act_then(
+            move |c| async move { c.change(&id, &more).await },
+            move |app, changed| match changed {
+                Ok(_) => app.toast(done),
+                Err(e) => app.link_failed(&of, "Could not change it", &e),
+            },
+        );
+    }
+
+    fn stop_link(self: &Rc<Self>, id: String) {
+        let of = id.clone();
+        self.act_then(
+            move |c| async move { c.stop(&id).await },
+            move |app, stopped| {
+                if let Err(e) = stopped {
+                    app.link_failed(&of, "Could not stop it", &e);
+                }
+            },
+        );
+    }
+
+    /// Chooses what an ended link shared, on the Send page.
+    fn share_again(&self, id: &str) {
+        let path = {
+            let data = self.data.borrow();
+            let ended = data.ended.iter().find(|e| e.id == id);
+            ended.map(|e| e.path.clone())
+        };
+        match path {
+            Some(path) if path.exists() => {
+                self.set_send_path(Some(path));
+                self.show_page(Page::Send, true);
+            }
+            Some(_) => self.toast("It is no longer where it was."),
+            None => {}
+        }
+    }
+
+    fn link_failed(&self, id: &str, what: &str, e: &anyhow::Error) {
+        let why = format::sentence(&format!("{e:#}"));
+        self.toast(&why);
+        {
+            let mut data = self.data.borrow_mut();
+            // It may have ended meanwhile.
+            if data.links.shares.contains_key(id) {
+                data.activity
+                    .note(id, "dialog-warning-symbolic", format!("{what}: {why}"));
+            }
+        }
+        self.render();
     }
 
     /// Puts the clipboard's text in `entry`: only when the owner presses Paste, never on its own.
@@ -888,6 +1004,50 @@ impl App {
                 && let Some(app) = weak.upgrade()
             {
                 then(&app);
+            }
+        });
+    }
+
+    /// Asks for another name for a contact. Only this computer knows them by it.
+    fn rename_contact(self: &Rc<Self>, id: String, name: &str) {
+        let dialog = adw::AlertDialog::new(
+            Some("Rename Contact"),
+            Some("The name you know them by, on this computer only."),
+        );
+        let entry = adw::EntryRow::builder()
+            .title("Name")
+            .text(name)
+            .activates_default(true)
+            .build();
+        let list = widgets::card();
+        list.append(&entry);
+        dialog.set_extra_child(Some(&list));
+        dialog.add_responses(&[("cancel", "_Cancel"), ("rename", "_Rename")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("rename"));
+        dialog.set_close_response("cancel");
+        dialog.set_focus(Some(&entry));
+        entry.connect_changed(glib::clone!(
+            #[weak]
+            dialog,
+            move |entry| {
+                dialog.set_response_enabled("rename", !entry.text().trim().is_empty());
+            }
+        ));
+        let weak = Rc::downgrade(self);
+        let window = self.ui.window.clone();
+        glib::spawn_future_local(async move {
+            let response = dialog.choose_future(Some(&window)).await;
+            let name = entry.text().trim().to_owned();
+            if response == "rename"
+                && !name.is_empty()
+                && let Some(app) = weak.upgrade()
+            {
+                // The new name comes back as an event, with all the contacts.
+                app.act(
+                    move |c| async move { c.rename_contact(&id, &name).await },
+                    |_, _| {},
+                );
             }
         });
     }
@@ -1061,6 +1221,21 @@ impl App {
             app.data.borrow_mut().clear_finished();
             app.render();
         });
+        add(window, self, "share-again", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.str()) {
+                app.share_again(id);
+            }
+        });
+        add(window, self, "ended-remove", string, |app, v| {
+            if let Some(id) = v.and_then(|v| v.str()) {
+                app.data.borrow_mut().forget_ended(id);
+                app.render();
+            }
+        });
+        add(window, self, "clear-history", None, |app, _| {
+            app.data.borrow_mut().clear_ended();
+            app.render();
+        });
         add(window, self, "pairing-answer", answer, |app, v| {
             if let Some((id, accept)) = v.and_then(|v| v.get::<(String, bool)>()) {
                 app.act(
@@ -1075,6 +1250,11 @@ impl App {
                     move |c| async move { c.cancel_pairing(&id).await },
                     |_, ()| {},
                 );
+            }
+        });
+        add(window, self, "contact-rename", pair, |app, v| {
+            if let Some((id, name)) = v.and_then(|v| v.get::<(String, String)>()) {
+                app.rename_contact(id, &name);
             }
         });
         add(window, self, "contact-remove", pair, |app, v| {
@@ -1099,9 +1279,7 @@ impl App {
                     &format!("Stop the link for {name}?"),
                     "Nobody can download it after this, also not a download that has started.",
                     "_Stop Link",
-                    move |app| {
-                        app.act(move |c| async move { c.stop(&id).await }, |_, ()| {});
-                    },
+                    move |app| app.stop_link(id),
                 );
             }
         });
@@ -1111,10 +1289,7 @@ impl App {
                     add_downloads: 1,
                     extend_secs: 0,
                 };
-                app.act(
-                    move |c| async move { c.change(&id, &more).await },
-                    |app, _| app.toast("One more download allowed."),
-                );
+                app.change_link(id, more, "One more download allowed.");
             }
         });
         add(window, self, "link-more-time", string, |app, v| {
@@ -1123,10 +1298,7 @@ impl App {
                     add_downloads: 0,
                     extend_secs: 86_400,
                 };
-                app.act(
-                    move |c| async move { c.change(&id, &more).await },
-                    |app, _| app.toast("The link works one more day."),
-                );
+                app.change_link(id, more, "The link works one more day.");
             }
         });
         if let Some(help) = window::shortcuts() {
@@ -1172,6 +1344,38 @@ impl App {
                 }
             ));
         }
+
+        ui.send.only_people.connect_active_notify(glib::clone!(
+            #[strong]
+            weak,
+            move |only| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_send_button();
+                    if only.is_active() {
+                        app.ui.send.emails.grab_focus();
+                    }
+                }
+            }
+        ));
+        ui.send.emails.connect_changed(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_send_button();
+                }
+            }
+        ));
+
+        ui.send.folder.connect_changed(glib::clone!(
+            #[strong]
+            weak,
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.update_send_button();
+                }
+            }
+        ));
 
         // A file or folder dropped anywhere on the window is what to send.
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);

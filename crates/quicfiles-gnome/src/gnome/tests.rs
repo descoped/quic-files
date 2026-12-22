@@ -12,9 +12,12 @@ use quicfiles_core::api::{
 };
 
 use super::{App, Loaded, Msg};
-use crate::state::{
-    Page, SendKind,
-    tests::{share, transfer},
+use crate::{
+    folder::tests::trip,
+    state::{
+        Data, Page, SendKind,
+        tests::{share, transfer},
+    },
 };
 
 /// libadwaita on GTK's thread; every test that makes a widget starts with it.
@@ -44,7 +47,7 @@ pub fn app() -> Rc<App> {
         .build();
     gapp.register(None::<&gio::Cancellable>)
         .expect("the application registers");
-    let app = App::build(&gapp, rt.handle().clone());
+    let app = App::build(&gapp, rt.handle().clone(), Data::default());
     app.ui.window.present();
     app
 }
@@ -308,6 +311,11 @@ fn each_way_of_sending_asks_only_what_it_needs() {
             *kind == SendKind::Link,
             "{kind:?}: Passphrase"
         );
+        assert_eq!(
+            send.only_people.is_visible(),
+            *kind == SendKind::Link,
+            "{kind:?}: Only People I Name"
+        );
     }
     app.ui.window.destroy();
 }
@@ -336,6 +344,73 @@ fn what_to_send_shows_by_its_name_and_where_it_is() {
     app.set_send_path(None);
     assert!(!send.path.is_visible());
     assert!(!send.button.is_sensitive());
+    app.ui.window.destroy();
+}
+
+/// A folder is sent once all of it is read, and only while something in it is ticked.
+#[gtk::test]
+async fn a_folder_is_sent_as_it_is_ticked() {
+    let app = app();
+    let send = &app.ui.send;
+    let dir = trip();
+    app.set_send_path(Some(dir.path().to_owned()));
+    assert!(send.folder.group.is_visible());
+    assert!(!send.button.is_sensitive(), "not read yet");
+    app.send();
+    assert!(!send.busy.is_visible());
+    until("the folder", || send.button.is_sensitive()).await;
+    let click = |label: &str| {
+        shown_of::<gtk::Button>(&send.folder.group)
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some(label))
+            .expect("the button")
+            .emit_clicked();
+    };
+    click("None");
+    assert!(!send.button.is_sensitive());
+    assert!(shows(&send.page, "Tick at least one file to share."));
+    click("All");
+    assert!(send.button.is_sensitive() && !send.problem.is_visible());
+
+    // A file has nothing to choose from.
+    app.set_send_path(Some(dir.path().join("notes.txt")));
+    assert!(!send.folder.group.is_visible());
+    assert!(send.button.is_sensitive());
+    app.set_send_path(Some(dir.path().join("day 1")));
+    app.set_send_path(None);
+    assert!(!send.folder.group.is_visible() && !send.button.is_sensitive());
+    app.ui.window.destroy();
+}
+
+/// Only the people named may open a link: it cannot be made before there is a name, and what is typed wrong is
+/// said. A curl command and a direct transfer take none.
+#[gtk::test]
+async fn a_link_for_named_people_needs_their_addresses() {
+    let app = app();
+    let send = &app.ui.send;
+    app.set_send_path(Some(PathBuf::from("/home/example/report.pdf")));
+    assert!(!send.emails.is_visible());
+    send.only_people.set_active(true);
+    assert!(send.emails.is_visible());
+    assert!(!send.button.is_sensitive());
+    // Nothing typed yet: nothing to complain about.
+    assert!(!send.problem.is_visible());
+    send.emails.set_text("name@example.com, <b>");
+    assert!(!send.button.is_sensitive());
+    assert!(shows(&send.page, "“<b>” is not an email address."));
+    app.send();
+    assert!(!send.busy.is_visible(), "not sent as it is");
+
+    send.kinds[1].1.set_active(true);
+    assert!(send.button.is_sensitive() && !send.emails.is_visible());
+    assert!(!send.problem.is_visible());
+    send.kinds[0].1.set_active(true);
+    send.emails.set_text("name@example.com, *@example.org");
+    assert!(send.button.is_sensitive() && !send.problem.is_visible());
+    activate(&app, "win.send", None);
+    assert!(send.busy.is_visible());
+    toasted(&app, NOT_RUNNING).await;
+    assert_eq!(send.emails.text(), "name@example.com, *@example.org");
     app.ui.window.destroy();
 }
 
@@ -417,7 +492,10 @@ fn what_the_service_has_is_drawn() {
     assert!(badge.is_visible());
     assert_eq!(badge.label(), "1");
     assert!(!ui.badges[&Page::Contacts].is_visible());
-    assert_eq!(ui.links.stack.visible_child_name().as_deref(), Some("list"));
+    assert_eq!(
+        ui.links.running.stack.visible_child_name().as_deref(),
+        Some("list")
+    );
     assert!(shows(&ui.contacts.contacts, "No contacts yet."));
     // The folder for files received comes from the service until the owner chooses one.
     assert_eq!(
@@ -450,9 +528,12 @@ fn contacts_are_listed_and_the_one_chosen_stays_chosen() {
     send.to.set_selected(2);
     let list = &app.ui.contacts.contacts;
     assert!(shows(list, "Anna") && shows(list, "Bo") && shows(list, "Not seen yet"));
-    let remove = buttons(list);
-    assert_eq!(remove[1].action.as_deref(), Some("win.contact-remove"));
-    assert_eq!(remove[1].target, Some(("b", "Bo").to_variant()));
+    let of_bo: Vec<_> = buttons(list).into_iter().skip(2).collect();
+    assert_eq!(of_bo[0].action.as_deref(), Some("win.contact-rename"));
+    assert_eq!(of_bo[1].action.as_deref(), Some("win.contact-remove"));
+    for b in &of_bo {
+        assert_eq!(b.target, Some(("b", "Bo").to_variant()));
+    }
 
     // Bo moves up: still the one chosen.
     load(
@@ -498,7 +579,7 @@ async fn the_times_go_on_while_the_service_says_nothing() {
         ..contact("a", "Anna")
     };
     load(&app, vec![ends_soon], Vec::new(), vec![just_seen]);
-    let links = app.ui.links.stack.child_by_name("list").unwrap();
+    let links = app.ui.links.running.stack.child_by_name("list").unwrap();
     let ends = |time: &str| texts(&links).iter().any(|t| t.contains(time));
     let contacts = &app.ui.contacts.contacts;
     assert!(ends("ends in 1 hour"));
@@ -567,6 +648,8 @@ fn finished_transfers_can_be_removed_one_or_all() {
 #[gtk::test]
 async fn every_button_on_a_card_runs_an_action_the_window_has() {
     let app = app();
+    // One link that ended, once the next is all there is.
+    load(&app, vec![share("l0")], Vec::new(), Vec::new());
     load(
         &app,
         vec![share("l1")],
@@ -602,7 +685,7 @@ async fn every_button_on_a_card_runs_an_action_the_window_has() {
     let pages = [
         ui.transfers.stack.child_by_name("list").unwrap(),
         ui.stack.child_by_name(Page::Contacts.id()).unwrap(),
-        ui.links.stack.child_by_name("list").unwrap(),
+        ui.links.running.stack.child_by_name("list").unwrap(),
     ];
     let mut used: Vec<(String, Option<glib::Variant>)> = pages
         .iter()
@@ -623,14 +706,18 @@ async fn every_button_on_a_card_runs_an_action_the_window_has() {
     assert_eq!(
         names,
         [
+            "win.clear-history",
             "win.contact-remove",
+            "win.contact-rename",
             "win.copy",
+            "win.ended-remove",
             "win.link-more-downloads",
             "win.link-more-time",
             "win.link-stop",
             "win.open-folder",
             "win.pairing-answer",
             "win.pairing-cancel",
+            "win.share-again",
             "win.transfer-answer",
             "win.transfer-cancel",
             "win.transfer-forget",
@@ -705,6 +792,78 @@ async fn without_the_service_a_change_says_so() {
     let app = app();
     activate(&app, "win.link-more-downloads", Some("l1".to_variant()));
     toasted(&app, NOT_RUNNING).await;
+    app.ui.window.destroy();
+}
+
+/// What happened to a link is on its card, with a change that failed.
+#[gtk::test]
+async fn a_links_activity_is_on_its_card() {
+    let app = app();
+    load(&app, vec![share("l1")], Vec::new(), Vec::new());
+    let latest = |app: &App| {
+        shown_of::<adw::ExpanderRow>(&app.ui.links.running.stack)
+            .into_iter()
+            .find(|r| r.title() == "Activity")
+            .map(|r| r.subtitle().to_string())
+    };
+    assert_eq!(latest(&app).as_deref(), Some("Sharing started."));
+    app.handle(Msg::Event(Box::new(Event::DownloadStarted {
+        id: "l1".into(),
+        from: "203.0.113.7".into(),
+        resumed_at_percent: None,
+    })));
+    assert_eq!(
+        latest(&app).as_deref(),
+        Some("Download started from 203.0.113.7.")
+    );
+    activate(&app, "win.link-more-time", Some("l1".to_variant()));
+    toasted(&app, NOT_RUNNING).await;
+    let failed = format!("Could not change it: {NOT_RUNNING}");
+    assert_eq!(latest(&app), Some(failed));
+    app.ui.window.destroy();
+}
+
+/// A link that ended goes under those that run, and what it shared can be sent again.
+#[gtk::test]
+async fn a_link_that_ended_is_in_the_history() {
+    let app = app();
+    let links = &app.ui.links;
+    let dir = trip();
+    let mut of_trip = share("l1");
+    of_trip.path = dir.path().to_owned();
+    load(&app, vec![of_trip, share("l2")], Vec::new(), Vec::new());
+    assert!(!links.history.is_visible());
+    // Gone while the service was away: nothing is said over the window.
+    load(&app, Vec::new(), Vec::new(), Vec::new());
+    // No link runs, but there is something to show.
+    assert_eq!(
+        links.running.stack.visible_child_name().as_deref(),
+        Some("list")
+    );
+    assert!(links.history.is_visible());
+    assert!(shows(&links.history, "Ended"));
+
+    // The one whose file is gone stays where it is.
+    activate(&app, "win.share-again", Some("l2".to_variant()));
+    toasted(&app, "It is no longer where it was.").await;
+    activate(&app, "win.share-again", Some("unknown".to_variant()));
+    assert!(app.send_path.borrow().is_none());
+    activate(&app, "win.share-again", Some("l1".to_variant()));
+    assert_eq!(page(&app).as_deref(), Some("send"));
+    assert_eq!(app.send_path.borrow().as_deref(), Some(dir.path()));
+
+    activate(&app, "win.ended-remove", Some("l2".to_variant()));
+    let kept = |app: &App| app.data.borrow().ended.len();
+    assert_eq!(kept(&app), 1);
+    assert!(links.history.is_visible());
+    let clear = button(&links.history, "Clear History");
+    assert_eq!(clear.action.as_deref(), Some("win.clear-history"));
+    activate(&app, "win.clear-history", None);
+    assert_eq!(kept(&app), 0);
+    assert_eq!(
+        links.running.stack.visible_child_name().as_deref(),
+        Some("empty")
+    );
     app.ui.window.destroy();
 }
 
@@ -830,6 +989,25 @@ async fn removing_a_contact_asks_first() {
     let ask = dialog::<adw::AlertDialog>(&app).await;
     assert_eq!(ask.heading().as_deref(), Some("Remove Bo?"));
     ask.emit_by_name::<()>("response", &[&"yes"]);
+    toasted(&app, NOT_RUNNING).await;
+    app.ui.window.destroy();
+}
+
+#[gtk::test]
+async fn renaming_a_contact_starts_from_its_name_and_takes_no_empty_one() {
+    let app = app();
+    activate(&app, "win.contact-rename", Some(("b", "Bo").to_variant()));
+    let ask = dialog::<adw::AlertDialog>(&app).await;
+    assert_eq!(ask.heading().as_deref(), Some("Rename Contact"));
+    assert_eq!(ask.default_response().as_deref(), Some("rename"));
+    let entry = shown_of::<adw::EntryRow>(&ask).pop().expect("the name");
+    assert_eq!(entry.text(), "Bo");
+    entry.set_text("  ");
+    assert!(!ask.is_response_enabled("rename"));
+    entry.set_text("Bo's laptop");
+    assert!(ask.is_response_enabled("rename"));
+    // It goes to the service; here there is none, and it says so.
+    ask.emit_by_name::<()>("response", &[&"rename"]);
     toasted(&app, NOT_RUNNING).await;
     app.ui.window.destroy();
 }

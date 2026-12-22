@@ -138,6 +138,17 @@ pub fn card() -> gtk::ListBox {
     list
 }
 
+/// A row with a name and, larger below it, what it is (libadwaita's `property` style).
+pub fn property_row(title: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle_lines(0)
+        .subtitle_selectable(true)
+        .build();
+    row.add_css_class("property");
+    row
+}
+
 /// A row in a card that holds anything, laid out top to bottom.
 pub fn body_row() -> (gtk::ListBoxRow, gtk::Box) {
     let body = gtk::Box::builder()

@@ -1,13 +1,15 @@
 //! The window: a sidebar of pages beside the page chosen, which folds into one column when the window is
 //! narrow. Only widgets here; what they do is in `mod.rs`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use adw::prelude::*;
 use gtk::gio;
 
 use super::{
     cards::{Cards, LinkCard, PairingCard, TransferCard},
+    chooser::Chooser,
+    ended::EndedCard,
     widgets,
 };
 use crate::state::{self, Page, SendKind};
@@ -29,13 +31,15 @@ pub struct Ui {
     pub receive: ReceivePage,
     pub transfers: ListPage<TransferCard>,
     pub contacts: ContactsPage,
-    pub links: ListPage<LinkCard>,
+    pub links: LinksPage,
 }
 
 pub struct SendPage {
     pub page: adw::PreferencesPage,
     pub path: adw::ActionRow,
     pub path_icon: gtk::Image,
+    /// What is in the folder chosen, to send all of it or a part.
+    pub folder: Rc<Chooser>,
     pub kinds: Vec<(SendKind, gtk::CheckButton)>,
     pub privacy: adw::ActionRow,
     pub privacy_icon: gtk::Image,
@@ -43,7 +47,12 @@ pub struct SendPage {
     pub recipients: gtk::StringList,
     pub expiry: adw::ComboRow,
     pub downloads: adw::SpinRow,
+    /// Whether only the people named in `emails` may open the link.
+    pub only_people: adw::SwitchRow,
+    pub emails: adw::EntryRow,
     pub passphrase: adw::PasswordEntryRow,
+    /// What is wrong with what was typed or ticked, under the button.
+    pub problem: gtk::Label,
     pub button: gtk::Button,
     pub busy: gtk::Box,
 }
@@ -60,7 +69,17 @@ pub struct ReceivePage {
 /// A page of cards, with a status page while there are none.
 pub struct ListPage<C: super::cards::Card> {
     pub stack: gtk::Stack,
+    /// Holds the cards; more can go under them.
+    pub content: gtk::Box,
     pub cards: Cards<C>,
+}
+
+/// The links that run, and under them those that ended.
+pub struct LinksPage {
+    pub running: ListPage<LinkCard>,
+    /// The heading over the ended ones, with Clear History, and their cards.
+    pub history: gtk::Box,
+    pub ended: Cards<EndedCard>,
 }
 
 pub struct ContactsPage {
@@ -165,18 +184,14 @@ pub fn build(app: &adw::Application) -> Ui {
         "Nothing yet. Files you send directly, and files sent to you, show here.",
     );
     let (contacts_widget, contacts) = contacts_page();
-    let links = list_page(
-        "insert-link-symbolic",
-        "No Links Running",
-        "Make one in Send, as a download link or with curl.",
-    );
+    let links = links_page();
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.add_named(&send.page, Some(Page::Send.id()));
     stack.add_named(&receive.page, Some(Page::Receive.id()));
     stack.add_named(&transfers.stack, Some(Page::Transfers.id()));
     stack.add_named(&contacts_widget, Some(Page::Contacts.id()));
-    stack.add_named(&links.stack, Some(Page::Links.id()));
+    stack.add_named(&links.running.stack, Some(Page::Links.id()));
 
     let clear_finished = gtk::Button::builder()
         .icon_name("edit-clear-all-symbolic")
@@ -270,6 +285,8 @@ fn send_page() -> SendPage {
         what.add(&row);
     }
     page.add(&what);
+    let folder = Chooser::new();
+    page.add(&folder.group);
 
     let how = adw::PreferencesGroup::builder()
         .title("How It Goes")
@@ -343,6 +360,20 @@ fn send_page() -> SendPage {
         .numeric(true)
         .build();
     options.add(&downloads);
+    let only_people = adw::SwitchRow::builder()
+        .title("Only People I Name")
+        .subtitle(
+            "Cloudflare emails them a one-time PIN before the link opens. Separate addresses with commas; \
+             *@example.com allows a whole domain.",
+        )
+        .build();
+    options.add(&only_people);
+    let emails = adw::EntryRow::builder()
+        .title("Email Addresses")
+        .input_purpose(gtk::InputPurpose::Email)
+        .visible(false)
+        .build();
+    options.add(&emails);
     let passphrase = adw::PasswordEntryRow::builder()
         .title("Passphrase (optional, give it another way than the link)")
         .build();
@@ -352,6 +383,11 @@ fn send_page() -> SendPage {
     let finish = adw::PreferencesGroup::new();
     let (area, button, busy) = widgets::finish_button(SendKind::Direct.button());
     button.set_action_name(Some("win.send"));
+    let problem = widgets::text("", &["error"]);
+    problem.set_justify(gtk::Justification::Center);
+    problem.set_xalign(0.5);
+    problem.set_visible(false);
+    area.append(&problem);
     finish.add(&area);
     page.add(&finish);
 
@@ -359,6 +395,7 @@ fn send_page() -> SendPage {
         page,
         path,
         path_icon,
+        folder,
         kinds,
         privacy,
         privacy_icon,
@@ -366,7 +403,10 @@ fn send_page() -> SendPage {
         recipients,
         expiry,
         downloads,
+        only_people,
+        emails,
         passphrase,
+        problem,
         button,
         busy,
     }
@@ -421,6 +461,34 @@ fn receive_page() -> ReceivePage {
     }
 }
 
+fn links_page() -> LinksPage {
+    let running: ListPage<LinkCard> = list_page(
+        "insert-link-symbolic",
+        "No Links Running",
+        "Make one in Send, as a download link or with curl.",
+    );
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let title = widgets::heading("Ended");
+    title.set_hexpand(true);
+    heading.append(&title);
+    let clear = gtk::Button::builder()
+        .label("Clear History")
+        .action_name("win.clear-history")
+        .build();
+    clear.add_css_class("flat");
+    heading.append(&clear);
+    let cards = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let history = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    history.append(&heading);
+    history.append(&cards);
+    running.content.append(&history);
+    LinksPage {
+        running,
+        history,
+        ended: Cards::new(cards),
+    }
+}
+
 fn list_page<C: super::cards::Card>(icon: &str, title: &str, description: &str) -> ListPage<C> {
     let empty = adw::StatusPage::builder()
         .icon_name(icon)
@@ -432,9 +500,12 @@ fn list_page<C: super::cards::Card>(icon: &str, title: &str, description: &str) 
     stack.add_named(&empty, Some("empty"));
     stack.add_named(&scrolled, Some("list"));
     stack.set_visible_child_name("empty");
+    let cards = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    content.append(&cards);
     ListPage {
         stack,
-        cards: Cards::new(content),
+        content,
+        cards: Cards::new(cards),
     }
 }
 
@@ -621,7 +692,7 @@ mod tests {
         let app = app();
         for (stack, title) in [
             (&app.ui.transfers.stack, "No Transfers"),
-            (&app.ui.links.stack, "No Links Running"),
+            (&app.ui.links.running.stack, "No Links Running"),
         ] {
             assert_eq!(stack.visible_child_name().as_deref(), Some("empty"));
             assert!(shows(&stack.visible_child().unwrap(), title));

@@ -2,7 +2,10 @@
 //! event asks of the window (a notice, a page to show, a notification). No GTK here, so it is tested on
 //! any system. The words are the Windows app's (`quicfiles-app`), and the Mac app's for notifications.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+};
 
 use quicfiles_core::api::{
     ContactInfo, Direction, Event, PairingInfo, PairingRole, PairingState, ShareInfo, TransferInfo,
@@ -11,7 +14,11 @@ use quicfiles_core::api::{
 
 use quicfiles_core::follow::{COPY_PENDING, LinkNews, Links, Questions};
 
-use crate::format;
+use crate::{
+    activity::{self, Log},
+    format,
+    history::{EndedShare, EndedTransfer, History, Kept, LIMIT, Reason},
+};
 
 /// The pages in the sidebar, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,10 +180,60 @@ pub struct Data {
     pub contacts: Vec<ContactInfo>,
     pub pairings: BTreeMap<String, PairingInfo>,
     pub links: Links,
+    /// What happened to each link and transfer.
+    pub activity: Log,
+    /// The links that ended, newest first.
+    pub ended: Vec<EndedShare>,
+    history: History,
     questions: Questions,
 }
 
 impl Data {
+    /// What `history` kept, before the service is connected.
+    pub fn with_history(history: History) -> Data {
+        let kept = history.load();
+        let mut data = Data {
+            ended: kept.shares,
+            history,
+            ..Data::default()
+        };
+        for EndedTransfer { transfer, activity } in kept.transfers {
+            data.activity.put(&transfer.id, activity);
+            data.transfers.insert(transfer.id.clone(), transfer);
+        }
+        data
+    }
+
+    /// Keeps the ended links and the finished transfers for the next launch.
+    fn save_history(&self) {
+        self.history.save(&Kept {
+            shares: self.ended.clone(),
+            transfers: self
+                .newest_transfers()
+                .into_iter()
+                .filter(|t| t.state.is_finished())
+                .take(LIMIT)
+                .map(|t| EndedTransfer::new(t, self.activity.of(&t.id)))
+                .collect(),
+        });
+    }
+
+    /// A link ended: it goes to the history, with what happened to it.
+    fn share_ended(&mut self, id: &str, reason: Reason) {
+        let Some(share) = self.links.shares.get(id) else {
+            return;
+        };
+        self.activity.note(
+            id,
+            "process-stop-symbolic",
+            format!("Sharing ended. {}", reason.sentence()),
+        );
+        let ended = EndedShare::new(share, reason, format::now(), self.activity.take(id));
+        self.ended.retain(|e| e.id != id);
+        self.ended.insert(0, ended);
+        self.ended.truncate(LIMIT);
+    }
+
     /// Takes what the service has, when it is (again) connected.
     pub fn load(
         &mut self,
@@ -187,14 +244,35 @@ impl Data {
     ) {
         // What was under way here and the service no longer has, it lost when it stopped.
         let running: HashSet<&str> = transfers.iter().map(|t| t.id.as_str()).collect();
+        let mut over = false;
         for t in self.transfers.values_mut() {
             if !t.state.is_finished() && !running.contains(t.id.as_str()) {
                 t.state = TransferState::Failed;
                 t.message = Some("The sharing service stopped before it finished.".into());
+                self.activity.transfer(t);
+                over = true;
             }
         }
-        self.transfers
-            .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
+        for t in transfers {
+            over |= self.keep_transfer(t);
+        }
+        // The links it no longer has ended without a word.
+        let gone: Vec<String> = self
+            .links
+            .shares
+            .keys()
+            .filter(|id| !shares.iter().any(|s| s.id == **id))
+            .cloned()
+            .collect();
+        for id in &gone {
+            self.share_ended(id, Reason::ServiceStopped);
+        }
+        if over || !gone.is_empty() {
+            self.save_history();
+        }
+        for share in &shares {
+            self.activity.started(share);
+        }
         self.links.load(shares);
         // Each comes again with the transfer's next progress.
         self.speeds.clear();
@@ -241,6 +319,12 @@ impl Data {
                         ..
                     }
                 );
+                let before = self.links.shares.get(event.share_id());
+                self.activity.link_event(&event, before);
+                if let Event::ShareEnded { id, reason } = &event {
+                    self.share_ended(id, (*reason).into());
+                    self.save_history();
+                }
                 if let Some(news) = self.links.apply(event) {
                     effects.extend(news.notice().map(Effect::Notice));
                     if !resumed {
@@ -300,25 +384,70 @@ impl Data {
         if transfer.state.is_finished() {
             self.speeds.remove(&transfer.id);
         }
-        self.transfers.insert(transfer.id.clone(), transfer);
+        if self.keep_transfer(transfer) {
+            self.save_history();
+        }
+    }
+
+    /// Takes a transfer as it is now and notes what changed. True when it finished now, for the history.
+    fn keep_transfer(&mut self, t: TransferInfo) -> bool {
+        let same = self
+            .transfers
+            .get(&t.id)
+            .is_some_and(|before| before.state == t.state && before.message == t.message);
+        if !same {
+            self.activity.transfer(&t);
+        }
+        let finished = !same && t.state.is_finished();
+        self.transfers.insert(t.id.clone(), t);
+        finished
     }
 
     /// Forgets one finished transfer.
     pub fn forget(&mut self, id: &str) {
         self.transfers.remove(id);
+        self.activity.take(id);
+        self.save_history();
     }
 
     pub fn clear_finished(&mut self) {
-        self.transfers.retain(|_, t| !t.state.is_finished());
+        let finished = self.transfers.extract_if(.., |_, t| t.state.is_finished());
+        for (id, _) in finished {
+            self.activity.take(&id);
+        }
+        self.save_history();
+    }
+
+    /// Forgets one link that ended.
+    pub fn forget_ended(&mut self, id: &str) {
+        self.ended.retain(|e| e.id != id);
+        self.save_history();
+    }
+
+    pub fn clear_ended(&mut self) {
+        self.ended.clear();
+        self.save_history();
+    }
+
+    pub fn ended_rows(&self) -> Vec<EndedRow> {
+        self.ended.iter().map(EndedRow::new).collect()
+    }
+
+    fn newest_transfers(&self) -> Vec<&TransferInfo> {
+        let mut transfers: Vec<&TransferInfo> = self.transfers.values().collect();
+        transfers.sort_by_key(|t| std::cmp::Reverse(t.created_at));
+        transfers
     }
 
     /// Newest first.
     pub fn transfer_rows(&self) -> Vec<TransferRow> {
-        let mut transfers: Vec<&TransferInfo> = self.transfers.values().collect();
-        transfers.sort_by_key(|t| std::cmp::Reverse(t.created_at));
-        transfers
+        self.newest_transfers()
             .into_iter()
-            .map(|t| TransferRow::new(t, self.speeds.get(&t.id).copied().unwrap_or(0)))
+            .map(|t| {
+                let mut row = TransferRow::new(t, self.speeds.get(&t.id).copied().unwrap_or(0));
+                row.activity = self.activity.of(&t.id).to_vec();
+                row
+            })
             .collect()
     }
 
@@ -374,6 +503,7 @@ impl Data {
             .into_iter()
             .map(|s| {
                 let mut row = LinkRow::new(s);
+                row.activity = self.activity.of(&s.id).to_vec();
                 if let Some(d) = self.links.download(&s.id) {
                     row.fraction = d.fraction();
                     row.progress = format!(
@@ -493,6 +623,8 @@ pub struct TransferRow {
     pub progress: String,
     pub files: String,
     pub saved: String,
+    /// What happened to it, oldest first.
+    pub activity: Vec<activity::Entry>,
 }
 
 impl TransferRow {
@@ -561,6 +693,7 @@ impl TransferRow {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            activity: Vec::new(),
         }
     }
 
@@ -600,12 +733,13 @@ impl TransferRow {
         }
     }
 
-    /// The row without what moves twice a second, to tell whether the card's body must be drawn again.
+    /// The row without what moves twice a second and what is drawn on its own, to tell whether the card's body must be drawn again.
     pub fn body_key(&self) -> TransferRow {
         TransferRow {
             fraction: 0.0,
             progress: String::new(),
             detail: String::new(),
+            activity: Vec::new(),
             ..self.clone()
         }
     }
@@ -696,11 +830,15 @@ pub struct LinkRow {
     /// The file's SHA-256, for the recipient to check what arrived.
     pub sha256: String,
     pub detail: String,
+    /// Who can open it.
+    pub access: String,
     /// It does not open yet: Cloudflare has not published its name.
     pub pending: bool,
     /// How far the download has come, while one runs; empty when none does.
     pub fraction: f64,
     pub progress: String,
+    /// What happened to it, oldest first.
+    pub activity: Vec<activity::Entry>,
 }
 
 impl LinkRow {
@@ -715,6 +853,9 @@ impl LinkRow {
         );
         if s.active_downloads > 0 {
             detail.push_str(&format!(" · {} downloading now", s.active_downloads));
+        }
+        if !s.allow.is_empty() {
+            detail.push_str(" · email PIN");
         }
         if s.passphrase {
             detail.push_str(" · passphrase");
@@ -737,9 +878,11 @@ impl LinkRow {
             curl_windows: s.curl_windows.clone().unwrap_or_default(),
             sha256: s.sha256.clone(),
             detail,
+            access: access(s),
             pending: s.pending,
             fraction: 0.0,
             progress: String::new(),
+            activity: Vec::new(),
         }
     }
 
@@ -763,6 +906,53 @@ impl LinkRow {
     }
 }
 
+/// A link that ended, as the history shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedRow {
+    pub id: String,
+    pub name: String,
+    /// "Expired · 5 minutes ago · 2.4 MB"
+    pub detail: String,
+    /// When and why it ended.
+    pub ended: String,
+    pub downloads: String,
+    pub shared: String,
+    pub path: PathBuf,
+    /// What happened to it, oldest first.
+    pub activity: Vec<activity::Entry>,
+}
+
+impl EndedRow {
+    pub fn new(e: &EndedShare) -> EndedRow {
+        EndedRow {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            detail: format!(
+                "{} · {} · {}",
+                e.reason.short(),
+                format::ago(e.at),
+                format::bytes(e.len)
+            ),
+            ended: format!("{}. {}", format::date(e.at), e.reason.sentence()),
+            downloads: format!("{} of {}", e.completed, e.max_downloads),
+            shared: format::date(e.created_at),
+            path: e.path.clone(),
+            activity: e.activity.clone(),
+        }
+    }
+}
+
+/// Who can open a link, in the Mac app's words.
+fn access(s: &ShareInfo) -> String {
+    let named = format!("Only {}, after an emailed PIN", s.allow.join(", "));
+    match (s.allow.is_empty(), s.passphrase) {
+        (true, false) => "Anyone with the link".into(),
+        (true, true) => "Anyone with the link and the passphrase".into(),
+        (false, false) => named,
+        (false, true) => format!("{named}, and the passphrase"),
+    }
+}
+
 /// A link served on this computer only (`quicfiles send --local`): its host is a loopback address.
 pub fn is_loopback_link(link: &str) -> bool {
     let host = link
@@ -782,6 +972,38 @@ pub fn is_loopback_link(link: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Email addresses from what the owner typed: separated by commas, semicolons, spaces or new
+/// lines.
+pub fn emails(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True for "name@example.com" and "*@example.com", as the service takes them (`engine::validate`).
+fn is_email_like(entry: &str) -> bool {
+    entry.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty()
+            && !domain.contains('@')
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+    })
+}
+
+/// What is wrong with the addresses typed for the only people who may open a link.
+pub fn emails_problem(text: &str) -> Option<String> {
+    let emails = emails(text);
+    if emails.is_empty() {
+        return Some("Add at least one email address.".into());
+    }
+    emails
+        .iter()
+        .find(|e| !is_email_like(e))
+        .map(|bad| format!("“{bad}” is not an email address."))
+}
+
 /// A transfer key or invite as typed or pasted: without the spaces and line breaks a chat adds.
 pub fn compact(text: &str) -> String {
     text.split_whitespace().collect()
@@ -789,8 +1011,6 @@ pub fn compact(text: &str) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::path::PathBuf;
-
     use quicfiles_core::api::{EndReason, TransferFile};
 
     use super::*;
@@ -897,6 +1117,54 @@ pub(crate) mod tests {
         assert_eq!(row.copy_label(), "Copy Link");
         s.max_downloads = 1;
         assert!(LinkRow::new(&s).detail.contains("1 of 1 download ·"));
+    }
+
+    #[test]
+    fn a_link_says_who_can_open_it() {
+        let mut s = share("a1");
+        assert_eq!(LinkRow::new(&s).access, "Anyone with the link");
+        s.passphrase = true;
+        assert_eq!(
+            LinkRow::new(&s).access,
+            "Anyone with the link and the passphrase"
+        );
+        s.allow = vec!["name@example.com".into(), "*@example.org".into()];
+        let row = LinkRow::new(&s);
+        assert_eq!(
+            row.access,
+            "Only name@example.com, *@example.org, after an emailed PIN, and the passphrase"
+        );
+        assert!(row.detail.ends_with(" · email PIN · passphrase"));
+        s.passphrase = false;
+        assert!(LinkRow::new(&s).access.ends_with(", after an emailed PIN"));
+    }
+
+    #[test]
+    fn addresses_are_read_as_they_are_typed() {
+        assert_eq!(
+            emails(" name@example.com, *@example.org;\tb@example.com\n"),
+            ["name@example.com", "*@example.org", "b@example.com"]
+        );
+        assert_eq!(emails_problem("name@example.com *@example.org"), None);
+        assert_eq!(
+            emails_problem(" , ").as_deref(),
+            Some("Add at least one email address.")
+        );
+        for bad in [
+            "@",
+            "alice@",
+            "@example.com",
+            "a@b@example.com",
+            "a@example",
+            "a@.example.com",
+            "a@example.com.",
+            "example.com",
+        ] {
+            assert_eq!(
+                emails_problem(&format!("name@example.com, {bad}")),
+                Some(format!("“{bad}” is not an email address."))
+            );
+        }
     }
 
     #[test]
@@ -1205,6 +1473,115 @@ pub(crate) mod tests {
                 "{ended:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_links_activity_is_kept_while_it_runs() {
+        let mut d = Data::default();
+        let texts = |d: &Data| {
+            let rows = d.link_rows();
+            rows[0]
+                .activity
+                .iter()
+                .map(|e| e.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let load = |d: &mut Data, shares| d.load(shares, Vec::new(), Vec::new(), Vec::new());
+        load(&mut d, vec![share("a1")]);
+        assert_eq!(texts(&d), ["Sharing started."]);
+        d.apply(Event::WrongPassphrase {
+            id: "a1".into(),
+            count: 1,
+            max: 5,
+        });
+        d.apply(Event::ShareChanged {
+            share: ShareInfo {
+                max_downloads: 4,
+                ..share("a1")
+            },
+        });
+        // Connected again, with the link still there.
+        load(&mut d, vec![share("a1")]);
+        assert_eq!(
+            texts(&d),
+            [
+                "Sharing started.",
+                "Wrong passphrase typed (1 of 5).",
+                "Now allows 4 downloads."
+            ]
+        );
+        d.apply(Event::ShareEnded {
+            id: "a1".into(),
+            reason: EndReason::Stopped,
+        });
+        assert!(d.activity.of("a1").is_empty());
+        load(&mut d, vec![share("b2")]);
+        load(&mut d, Vec::new());
+        assert!(d.activity.of("b2").is_empty(), "ended while away");
+        // Both are in the history, newest first, with all of it.
+        let ended = d.ended_rows();
+        assert_eq!(ended.len(), 2);
+        assert!(ended[0].detail.starts_with("Service stopped · "));
+        assert!(ended[0].ended.ends_with(". The sharing service stopped."));
+        assert_eq!(ended[1].id, "a1");
+        assert_eq!(ended[1].downloads, "1 of 3");
+        let last = &ended[1].activity.last().unwrap().text;
+        assert_eq!(last, "Sharing ended. You stopped it.");
+        assert_eq!(ended[1].activity.len(), 4);
+    }
+
+    #[test]
+    fn what_ended_is_there_at_the_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = || Data::with_history(History::at(dir.path().join("history.json")));
+        let mut d = launch();
+        for i in 0..=LIMIT {
+            let id = format!("s{i}");
+            d.apply(Event::ShareStarted { share: share(&id) });
+            d.apply(Event::ShareEnded {
+                id,
+                reason: EndReason::Expired,
+            });
+        }
+        // Not in the list: nothing ended.
+        d.apply(Event::ShareEnded {
+            id: "unknown".into(),
+            reason: EndReason::Expired,
+        });
+        for state in [TransferState::Waiting, TransferState::Done] {
+            d.apply(Event::TransferUpdated {
+                transfer: transfer("d1", Direction::Send, state),
+            });
+        }
+        let lost = transfer("d2", Direction::Receive, TransferState::Transferring);
+        d.apply(Event::TransferUpdated { transfer: lost });
+
+        // The one under way is not over yet.
+        let mut d = launch();
+        assert!(d.links.shares.is_empty() && !d.busy());
+        assert_eq!(d.ended.len(), LIMIT);
+        assert_eq!(d.ended[0].id, "s100");
+        assert_eq!(d.ended[LIMIT - 1].id, "s1", "the oldest went");
+        let rows = d.transfer_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].activity.len(), 2);
+        assert!(rows[0].transfer_key.is_empty() && rows[0].code.is_empty());
+
+        // One lost with the service is kept, as failed.
+        let lost = transfer("d2", Direction::Receive, TransferState::Transferring);
+        d.apply(Event::TransferUpdated { transfer: lost });
+        d.load(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(launch().transfers["d2"].state, TransferState::Failed);
+
+        d.forget("d1");
+        d.forget_ended("s100");
+        let mut d = launch();
+        assert!(!d.transfers.contains_key("d1"));
+        assert_eq!(d.ended[0].id, "s99");
+        d.clear_finished();
+        d.clear_ended();
+        let d = launch();
+        assert!(d.transfers.is_empty() && d.ended.is_empty());
     }
 
     #[test]

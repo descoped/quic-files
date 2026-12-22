@@ -13,7 +13,11 @@ use quicfiles_core::{
     follow::PENDING_LINK,
 };
 
-use super::widgets::{self, action_button, icon_button};
+use super::{
+    activity::ActivityRow,
+    qr,
+    widgets::{self, action_button, icon_button},
+};
 use crate::state::{self, LinkKind, LinkRow, PairingRow, TransferRow};
 
 /// A card for one row of a list, found again by its id.
@@ -76,6 +80,7 @@ pub struct TransferCard {
     cancel: gtk::Button,
     forget: gtk::Button,
     body: gtk::Box,
+    activity: ActivityRow,
     drawn: RefCell<Option<TransferRow>>,
     progress: RefCell<Option<(gtk::ProgressBar, gtk::Label)>>,
 }
@@ -105,6 +110,8 @@ impl Card for TransferCard {
         list.append(&header);
         let (row, body) = widgets::body_row();
         list.append(&row);
+        let activity = ActivityRow::new();
+        list.append(&activity.row);
         TransferCard {
             list,
             header,
@@ -112,6 +119,7 @@ impl Card for TransferCard {
             cancel,
             forget,
             body,
+            activity,
             drawn: RefCell::default(),
             progress: RefCell::default(),
         }
@@ -146,6 +154,7 @@ impl Card for TransferCard {
             bar.set_fraction(t.fraction);
             label.set_label(&t.progress);
         }
+        self.activity.set(&t.activity);
     }
 
     fn widget(&self) -> gtk::Widget {
@@ -401,8 +410,10 @@ pub struct LinkCard {
     downloading: gtk::ListBoxRow,
     bar: gtk::ProgressBar,
     progress: gtk::Label,
+    access: adw::ActionRow,
     checksum: adw::ActionRow,
     copy_checksum: gtk::Button,
+    activity: ActivityRow,
     drawn: RefCell<Option<(LinkKind, String, String, bool)>>,
 }
 
@@ -437,6 +448,8 @@ impl Card for LinkCard {
         progress_box.append(&progress);
         downloading.set_visible(false);
         list.append(&downloading);
+        let access = widgets::property_row("Who Can Open It");
+        list.append(&access);
         let checksum = adw::ActionRow::builder()
             .title("SHA-256")
             .subtitle_selectable(true)
@@ -450,6 +463,8 @@ impl Card for LinkCard {
         );
         checksum.add_suffix(&copy_checksum);
         list.append(&checksum);
+        let activity = ActivityRow::new();
+        list.append(&activity.row);
         LinkCard {
             list,
             header,
@@ -459,8 +474,10 @@ impl Card for LinkCard {
             downloading,
             bar,
             progress,
+            access,
             checksum,
             copy_checksum,
+            activity,
             drawn: RefCell::default(),
         }
     }
@@ -477,12 +494,15 @@ impl Card for LinkCard {
         };
         self.icon.set_icon_name(Some(icon));
         self.icon.set_css_classes(&[class]);
+        self.access
+            .set_subtitle(&glib::markup_escape_text(&l.access));
         self.checksum.set_subtitle(&l.sha256);
         self.copy_checksum
             .set_action_target_value(Some(&l.sha256.to_variant()));
         self.downloading.set_visible(!l.progress.is_empty());
         self.bar.set_fraction(l.fraction);
         self.progress.set_label(&l.progress);
+        self.activity.set(&l.activity);
 
         let drawn = (
             l.kind,
@@ -548,6 +568,11 @@ impl Card for LinkCard {
             ));
         }
         body.append(&widgets::buttons(&buttons));
+        // A curl command is for a terminal, not for a phone's camera. And a code shows its link, so there is none
+        // before the link opens.
+        if l.curl.is_empty() && !l.pending {
+            body.append(&qr::code(&l.link));
+        }
     }
 
     fn widget(&self) -> gtk::Widget {
@@ -942,8 +967,23 @@ mod tests {
             button(&card.widget(), "Copy Checksum").target,
             Some("ab".repeat(32).to_variant())
         );
+        assert!(shows(&card.widget(), "Scan on a phone"));
         // No download under way: no progress row.
         assert!(!card.downloading.is_visible());
+    }
+
+    #[gtk::test]
+    fn a_link_card_says_who_can_open_it() {
+        init();
+        let mut s = share("l1");
+        let card = link_card(&LinkRow::new(&s));
+        assert!(shows(&card.widget(), "Anyone with the link"));
+        s.allow = vec!["a&b@example.com".into()];
+        card.update(&LinkRow::new(&s));
+        assert!(shows(
+            &card.widget(),
+            "Only a&b@example.com, after an emailed PIN"
+        ));
     }
 
     #[gtk::test]
@@ -955,6 +995,7 @@ mod tests {
         assert!(shows(&card.widget(), PENDING_LINK));
         // Nor is it shown, or copied as if it opened.
         assert!(!shows(&card.widget(), &s.link));
+        assert!(!shows(&card.widget(), "Scan on a phone"));
         assert!(!labels(&card.widget()).contains(&"Copy Link".to_owned()));
         let anyway = button(&card.widget(), "Copy Link Anyway");
         assert_eq!(anyway.target, Some(s.link.to_variant()));
@@ -962,6 +1003,7 @@ mod tests {
         card.update(&LinkRow::new(&s));
         assert!(!shows(&card.widget(), PENDING_LINK));
         assert!(shows(&card.widget(), &s.link));
+        assert!(shows(&card.widget(), "Scan on a phone"));
         button(&card.widget(), "Copy Link");
     }
 
@@ -1006,6 +1048,7 @@ mod tests {
             button(&card.widget(), "Copy for Windows").target,
             Some(s.curl_windows.unwrap().to_variant())
         );
+        assert!(!shows(&card.widget(), "Scan on a phone"));
     }
 
     #[gtk::test]
