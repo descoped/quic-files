@@ -20,7 +20,7 @@ a=$XDG_DATA_HOME/quicfiles  # the app's service
 b=$work/other               # the other person's
 
 # A free display: Xvfb writes its number once it is ready.
-Xvfb -displayfd 3 -screen 0 1400x1000x24 -nolisten tcp 3>"$work/display" >/dev/null 2>&1 &
+Xvfb -displayfd 3 -screen 0 1400x2000x24 -nolisten tcp 3>"$work/display" >/dev/null 2>&1 &
 until [[ -s "$work/display" ]]; do sleep 0.2; done
 export DISPLAY=:$(cat "$work/display") GSK_RENDERER=cairo GDK_BACKEND=x11 GTK_A11Y=none
 
@@ -54,6 +54,7 @@ app() { # ARGS...: start the app, wait for its window
     xdotool windowsize "$wid" 1000 720
     sleep 2
 }
+click() { xdotool mousemove --window "$wid" "$1" "$2" click 1; sleep 0.8; } # X Y in the window
 page() { gapplication action io.descoped.QuicFiles show-page "'$1'"; sleep 0.8; }
 shot() { # NAME
     local geometry
@@ -68,8 +69,30 @@ close_dialog() { xdotool key Escape; sleep 1; }
 back() { xdotool windowfocus --sync "$wid" key alt+Left; sleep 0.8; }
 pages() { # SUFFIX
     for p in send receive transfers contacts links; do page $p; shot "$p-$1"; done
+    page contacts; window_action contact-rename "('$(api "$a" GET /v1/contacts | jq -r '.[0].id')', 'Laptop')"
+    shot "contacts-rename-$1"; close_dialog
     xdotool windowfocus --sync "$wid" key ctrl+comma; shot "preferences-$1"; close_dialog
     gapplication action io.descoped.QuicFiles about; shot "about-$1"; close_dialog
+}
+window_action() { # ACTION TARGET (a GVariant): runs win.ACTION, as a button in the window does
+    gdbus call --session --dest io.descoped.QuicFiles --object-path /io/descoped/QuicFiles/window/1 \
+        --method org.gtk.Actions.Activate "$1" "[<$2>]" '{}' >/dev/null
+}
+tall() { # SUFFIX WIDTH ONLY_PEOPLE_Y ENDED_Y ACTIVITY_Y: the window high enough for a whole page
+    local name=$1 right=$(($2 - ($2 > 600 ? 140 : 40)))
+    xdotool windowsize "$wid" "$2" 1900
+    sleep 1
+    # A folder to choose files of: the one of the link that ended.
+    window_action share-again "'$(jq -r .id <<<"$ended")'"
+    sleep 0.8
+    # Its first folder opened, the second file left out.
+    click $(($2 > 600 ? 361 : 35)) 383; click $right 479
+    click $right "$3"; xdotool key ctrl+a type 'name@example.com, example.org'
+    shot "send-tall-$name"
+    click $right "$3" # off again, for the next time
+    # The link that ended and the activity of the last one running, opened from the bottom up.
+    page links; click $right "$4"; click $right "$5"
+    shot "links-tall-$name"
 }
 narrow() { # SUFFIX PAGE...: the window 400 wide, these pages and the sidebar
     local suffix=$1; shift
@@ -83,6 +106,7 @@ narrow() { # SUFFIX PAGE...: the window 400 wide, these pages and the sidebar
 head -c 2400000 /dev/urandom >"$HOME/Documents/report.pdf"
 mkdir -p "$HOME/Documents/Holiday"
 for i in 1 2 3; do head -c $((900000 * i)) /dev/urandom >"$HOME/Documents/Holiday/photo-$i.jpg"; done
+mkdir "$HOME/Documents/Holiday/Beach" && mv "$HOME/Documents/Holiday/photo-1.jpg" "$HOME/Documents/Holiday/Beach/"
 echo "Meeting notes" >"$HOME/Documents/notes.txt"
 
 echo "Light, wide:"
@@ -97,7 +121,16 @@ api "$b" PUT /v1/me "$me" >/dev/null
 
 # Links: one for curl on this network, one on this computer only.
 api "$a" POST /v1/shares "{\"path\":\"$HOME/Documents/report.pdf\",\"expires_secs\":86400,\"max_downloads\":3,\"network\":true}" >/dev/null
+sleep 1.1 # links are listed by the second they were made in
 api "$a" POST /v1/shares "{\"path\":\"$HOME/Documents/notes.txt\",\"expires_secs\":3600,\"max_downloads\":1,\"local\":true}" >/dev/null
+
+# What happens to a link: a download with its curl command, and one more allowed. One that ended.
+link=$(api "$a" GET /v1/shares | jq -c '.[] | select(.curl != null)')
+(cd "$work/received" && bash -c "$(jq -r .curl <<<"$link")" >/dev/null 2>&1) || echo "  the curl command failed" >&2
+api "$a" PATCH "/v1/shares/$(jq -r .id <<<"$link")" '{"add_downloads":1,"extend_secs":0}' >/dev/null
+ended=$(api "$a" POST /v1/shares "{\"path\":\"$HOME/Documents/Holiday\",\"expires_secs\":3600,\"max_downloads\":1,\"local\":true}")
+sleep 1
+api "$a" DELETE "/v1/shares/$(jq -r .id <<<"$ended")"
 
 # A contact: the other person joins an invite, and the code waits to be compared.
 pairing=$(api "$a" POST /v1/pairings/invite '{}')
@@ -126,9 +159,11 @@ t=$(send_one "$HOME/Documents/notes.txt")
 receive_one "$(jq -r .transfer_key <<<"$t")" >/dev/null
 wait_for 30 is "$a" transfers "$(jq -r .id <<<"$t")" confirm_code
 pages light
+tall light 1000 1031 1182 1058
 
 echo "Narrow (400 wide), light:"
 narrow light send receive transfers contacts links
+tall narrow-light 400 1071 1330 1207
 
 echo "Closing with links running leaves the service running:"
 xdotool windowfocus --sync "$wid" key ctrl+q
@@ -138,6 +173,7 @@ api "$a" GET /v1/health >/dev/null && echo "  the service runs on"
 echo "Dark, wide:"
 app ADW_DEBUG_COLOR_SCHEME=prefer-dark
 pages dark
+tall dark 1000 1031 1182 1058
 echo "Narrow, dark:"
 narrow dark send transfers links
 
