@@ -13,6 +13,8 @@ path = "src/main.rs"
 quicfiles-core.workspace = true
 quicfiles-client.workspace = true
 anyhow.workspace = true
+# Times in this computer's time zone; Slint has it too.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 qrcode.workspace = true
 tokio.workspace = true
 # The window's handle, so that a file dialog opens in front of it.

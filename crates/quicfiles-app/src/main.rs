@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod access;
+mod activity;
 mod contacts;
 mod folder;
 mod format;
@@ -55,6 +56,7 @@ struct Data {
     contacts: Vec<ContactInfo>,
     pairings: BTreeMap<String, PairingInfo>,
     links: Links,
+    activity: activity::Activity,
     questions: Questions,
 }
 
@@ -129,12 +131,18 @@ impl Data {
                 effects.push(Effect::RefreshReach);
             }
             // The rest is about links.
-            event => effects.extend(
-                self.links
-                    .apply(event)
-                    .and_then(|news| news.notice())
-                    .map(Effect::Notice),
-            ),
+            event => {
+                self.activity.follow(&event, &self.links);
+                if let Event::ShareEnded { id, .. } = &event {
+                    self.activity.end(id);
+                }
+                effects.extend(
+                    self.links
+                        .apply(event)
+                        .and_then(|news| news.notice())
+                        .map(Effect::Notice),
+                );
+            }
         }
         effects
     }
@@ -145,7 +153,10 @@ impl Data {
         shares.sort_by_key(|s| std::cmp::Reverse(s.created_at));
         shares
             .into_iter()
-            .map(|s| link_row(s, self.links.download(&s.id)))
+            .map(|s| LinkRow {
+                activity: self.activity.of(&s.id).into(),
+                ..link_row(s, self.links.download(&s.id))
+            })
             .collect()
     }
 
@@ -361,6 +372,9 @@ impl App {
             }
             d.transfers
                 .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
+            for share in &shares {
+                d.activity.started(share);
+            }
             d.links.load(shares);
             d.contacts = contacts;
             d.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
@@ -676,6 +690,7 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
         access: access::line(&s.allow, s.passphrase).into(),
         fraction,
         progress: progress.into(),
+        activity: SharedString::new(),
     }
 }
 
@@ -1056,7 +1071,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A received file's name is the sender's choice, and Explorer runs a program it is handed.
@@ -1132,7 +1147,7 @@ mod tests {
         }
     }
 
-    fn transfer(state: TransferState, code: &str) -> TransferInfo {
+    pub(crate) fn transfer(state: TransferState, code: &str) -> TransferInfo {
         TransferInfo {
             id: "d1".into(),
             direction: Direction::Send,
@@ -1153,7 +1168,7 @@ mod tests {
         }
     }
 
-    fn share() -> ShareInfo {
+    pub(crate) fn share() -> ShareInfo {
         ShareInfo {
             id: "a1".into(),
             name: "report.pdf".into(),

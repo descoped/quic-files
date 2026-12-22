@@ -67,6 +67,8 @@ export struct LinkRow {
     // How far the download has come, while one runs; empty when none does.
     fraction: float,
     progress: string,
+    // What happened to it, a line each.
+    activity: string,
 }
 
 global Look {
@@ -1229,8 +1231,22 @@ export component AppWindow inherits Window {
                         text: "SHA-256 " + l.sha256;
                         overflow: elide;
                     }
-                    if l.curl == "": QrBox {
-                        code: root.qr(l.link);
+                    HorizontalLayout {
+                        spacing: 16px;
+                        if l.curl == "": QrBox {
+                            code: root.qr(l.link);
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text {
+                                text: "Activity";
+                                font-weight: 700;
+                            }
+                            Secondary {
+                                text: l.activity;
+                            }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;
