@@ -18,6 +18,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     api::{ChangeShare, CreateShare, EndReason, Event, ShareInfo},
     network,
+    progress::Progress,
     sealed::Seal,
     server::{self, Sealed, Share},
     source::{self, Source},
@@ -40,13 +41,20 @@ const IN_FLIGHT: u64 = 32 << 20;
 /// The longest the tunnel waits for a slow recipient to receive the end of a download.
 const MAX_LINGER: Duration = Duration::from_secs(3600);
 
-/// How long the tunnel stays up after sharing ends: long enough for the window in flight to reach a
-/// recipient downloading at `bytes_per_sec`, and never less than `TUNNEL_LINGER`.
-fn linger(bytes_per_sec: u64) -> Duration {
+/// How long the tunnel stays up after sharing ends: long enough for the window in flight to reach the
+/// recipient of the download that completed last, at the speed it went, and never less than
+/// `TUNNEL_LINGER`. A download that was cut off has nothing in flight worth the wait.
+fn linger(progress: &Progress) -> Duration {
+    let Some(since) = progress.since_completed() else {
+        return TUNNEL_LINGER;
+    };
     let drain = IN_FLIGHT
-        .checked_div(bytes_per_sec)
+        .checked_div(progress.speed())
         .map_or(Duration::ZERO, Duration::from_secs);
-    drain.clamp(TUNNEL_LINGER, MAX_LINGER)
+    drain
+        .min(MAX_LINGER)
+        .saturating_sub(since)
+        .max(TUNNEL_LINGER)
 }
 
 /// Where a share listens: on loopback behind the tunnel (or for testing), or on the network over HTTPS.
@@ -369,7 +377,7 @@ pub async fn start(
         if let Some((local, mut tunnel)) = tunnel {
             let share = share.clone();
             lingering.spawn(async move {
-                let wait = linger(share.progress.speed());
+                let wait = linger(&share.progress);
                 let ended = async {
                     match TcpListener::bind(local).await {
                         Ok(listener) => {
@@ -751,10 +759,20 @@ mod tests {
 
     #[test]
     fn the_tunnel_waits_for_a_slow_recipient() {
-        assert_eq!(linger(0), TUNNEL_LINGER);
-        assert_eq!(linger(10 << 20), TUNNEL_LINGER);
+        let progress = Progress::new(1000);
+        let at = |bytes_per_sec| {
+            progress.set_speed(bytes_per_sec);
+            linger(&progress)
+        };
+        // None completed: one cut off by a stop, however slow, holds nothing up.
+        assert_eq!(at(1), TUNNEL_LINGER);
+
+        progress.download_completed();
+        assert_eq!(at(0), TUNNEL_LINGER);
+        assert_eq!(at(10 << 20), TUNNEL_LINGER);
         // 100 KB/s takes over five minutes to receive the window in flight.
-        assert!(linger(100 << 10) > Duration::from_secs(300));
-        assert_eq!(linger(1), MAX_LINGER);
+        assert!(at(100 << 10) > Duration::from_secs(300));
+        let longest = at(1);
+        assert!(longest <= MAX_LINGER && longest > MAX_LINGER - Duration::from_secs(60));
     }
 }

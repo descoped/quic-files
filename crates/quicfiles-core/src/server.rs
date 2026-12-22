@@ -251,6 +251,7 @@ impl Share {
     }
 
     fn interrupted(&self, at: u64) {
+        self.progress.download_ended();
         self.emit(Event::DownloadInterrupted {
             id: self.id.clone(),
             percent: self.progress.percent(at),
@@ -1010,6 +1011,9 @@ impl Stream for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         self.share.progress.end();
+        if self.counted {
+            self.share.progress.download_ended();
+        }
         let at = self.offset();
         match &self.piece_for {
             Some(who) => {
@@ -1031,6 +1035,7 @@ fn completed(share: &Share, held: &mut Held) {
         }
         share.completed.fetch_add(1, Ordering::SeqCst) + 1
     };
+    share.progress.download_completed();
     let max = share.max_downloads.load(Ordering::SeqCst);
     share.emit(Event::DownloadCompleted {
         id: share.id.clone(),
@@ -1909,6 +1914,7 @@ mod tests {
                 assert_eq!(status, 206);
                 settle().await;
                 assert_eq!(under_way(&mut seen, &mut count), 0, "after the rest");
+                assert_eq!(share.progress.furthest(), 0, "the next starts from zero");
                 assert_eq!(count, (2, 1, 1));
                 continue;
             }
@@ -1919,6 +1925,7 @@ mod tests {
             assert_eq!(under_way(&mut seen, &mut count), 1, "while it may go on");
             share.end_idle_downloads(crate::util::now_secs() + NEW_DOWNLOAD_AFTER_SECS + 1);
             assert_eq!(under_way(&mut seen, &mut count), 0, "left between pieces");
+            assert_eq!(share.progress.furthest(), 0, "the next starts from zero");
 
             // Back later: it goes on from the second piece. The second is cut off part way and fetched again.
             let mut cut = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -1933,6 +1940,7 @@ mod tests {
             }
             settle().await;
             assert_eq!(under_way(&mut seen, &mut count), 0, "after the last piece");
+            assert_eq!(share.progress.furthest(), 0, "the next starts from zero");
             assert_eq!(count.2, 1, "{count:?}");
         }
     }

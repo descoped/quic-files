@@ -1,16 +1,24 @@
 //! Counts bytes as they go out, for progress and speed.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 pub struct Progress {
     len: u64,
-    /// The furthest byte of the file sent so far.
+    /// The furthest byte of the file sent in the downloads under way.
     furthest: AtomicU64,
     /// All bytes sent, for the speed.
     sent: AtomicU64,
     active: AtomicU32,
     /// The speed of the latest download, in bytes a second, as last measured while it ran.
     speed: AtomicU64,
+    /// When a download last completed.
+    completed: Mutex<Option<Instant>>,
 }
 
 impl Progress {
@@ -21,6 +29,7 @@ impl Progress {
             sent: AtomicU64::new(0),
             active: AtomicU32::new(0),
             speed: AtomicU64::new(0),
+            completed: Mutex::new(None),
         }
     }
 
@@ -51,6 +60,22 @@ impl Progress {
 
     pub fn furthest(&self) -> u64 {
         self.furthest.load(Ordering::Relaxed)
+    }
+
+    /// A download ended, whole or not: the next one starts from its own beginning, and any other under way
+    /// says where it is with its next bytes.
+    pub fn download_ended(&self) {
+        self.furthest.store(0, Ordering::Relaxed);
+    }
+
+    pub fn download_completed(&self) {
+        *self.completed.lock().expect("completed lock") = Some(Instant::now());
+    }
+
+    /// How long ago a download last completed; None when none has.
+    pub fn since_completed(&self) -> Option<Duration> {
+        let completed = *self.completed.lock().expect("completed lock");
+        completed.map(|at| at.elapsed())
     }
 
     pub fn total_sent(&self) -> u64 {
