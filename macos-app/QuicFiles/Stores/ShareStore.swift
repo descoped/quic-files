@@ -251,7 +251,8 @@ final class ShareStore {
             let client = try await currentClient()
             let share = try await client.create(request)
             added(share)
-            activity[share.id] = share.copiedNote
+            // As the store has it: that the link opens may have been told before this answer came.
+            activity[share.id] = (shares.first { $0.id == share.id } ?? share).copiedNote
             copy(share)
             return share
         } catch {

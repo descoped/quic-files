@@ -4,7 +4,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -97,7 +97,8 @@ pub async fn open(local: SocketAddr, allow: &[String]) -> Result<(String, Child)
 }
 
 /// The name servers that hold the tunnels' names. They are asked themselves, never through a resolver: one
-/// asked too early remembers "no such name", and the recipient's may be the same one.
+/// asked too early remembers "no such name", and the recipient's may be the same one. Should others hold them
+/// one day, these refuse the question, which counts as no answer.
 const NAME_SERVERS: &str = "kevin.ns.cloudflare.com:53,marjory.ns.cloudflare.com:53";
 
 /// How long a name server gets to answer.
@@ -107,7 +108,7 @@ const ANSWER: Duration = Duration::from_secs(1);
 const ASK_EVERY: Duration = Duration::from_secs(3);
 
 /// How often this machine's own resolver is asked instead, where the name servers cannot be reached: past the
-/// minute it remembers a name that was not there.
+/// minute it remembers a name that was not there. The first time too, so it is not asked too early either.
 const LOOK_UP_EVERY: Duration = Duration::from_secs(65);
 
 /// Whether the name of `url` is in the DNS within `wait`. Cloudflare connects a tunnel first and publishes its
@@ -124,20 +125,22 @@ pub async fn is_published(url: &str, wait: Duration) -> bool {
 /// Returns once the name of `url` is in the DNS, however long that takes.
 pub async fn published(url: &str) {
     let host = host(url);
+    let mut looked_up = Instant::now();
     loop {
-        let pause = match ask_name_servers(host).await {
+        match ask_name_servers(host).await {
             Some(true) => return,
-            Some(false) => ASK_EVERY,
+            Some(false) => {}
             // A network that lets no DNS out but its own.
-            None => {
+            None if looked_up.elapsed() >= LOOK_UP_EVERY => {
                 let found = tokio::net::lookup_host((host, 443)).await;
                 if found.is_ok_and(|mut addrs| addrs.next().is_some()) {
                     return;
                 }
-                LOOK_UP_EVERY
+                looked_up = Instant::now();
             }
-        };
-        tokio::time::sleep(pause).await;
+            None => {}
+        }
+        tokio::time::sleep(ASK_EVERY).await;
     }
 }
 

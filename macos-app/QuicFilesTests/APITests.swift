@@ -298,6 +298,22 @@ struct FolderSelectionTests {
         #expect(store.activity["a"] == "The link opens now.")
     }
 
+    /// What is said once a new link is on the clipboard, for each kind of link.
+    @Test func tellsWhatWasCopied() throws {
+        func share(_ link: String, _ more: String = "") throws -> ShareInfo {
+            let json = #"{"id":"a","name":"x","path":"/x","len":1,"zipped_files":null,"sha256":"0","created_at":1,"#
+                + #""expires_at":2,"max_downloads":3,"completed":0,"allow":[],"passphrase":false,"#
+                + #""active_downloads":0,"link":"\#(link)"\#(more)}"#
+            return try APICoding.decoder().decode(ShareInfo.self, from: Data(json.utf8))
+        }
+        let link = "https://quiet-river-1234.trycloudflare.com/t#k"
+        #expect(try share(link).copiedNote == "Link copied.")
+        #expect(try share(link, #","pending":true"#).copiedNote == "Link copied. \(ShareInfo.pendingText)")
+        #expect(try share("http://127.0.0.1:8080/t").copiedNote == nil)
+        let curl = try share("https://203.0.113.5:8443/t", #","curl":"curl x""#).copiedNote
+        #expect(curl == "curl command copied. Paste it into the other device's terminal.")
+    }
+
     @Test func readsChangesAndWritesIncludes() throws {
         let share = #"{"id":"a","name":"x","path":"/x","len":1,"zipped_files":null,"sha256":"0","link":"l","#
             + #""created_at":1,"expires_at":2,"max_downloads":3,"completed":0,"allow":[],"passphrase":false,"#

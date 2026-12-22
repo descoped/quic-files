@@ -63,4 +63,4 @@ Cloudflare connects a new tunnel first and publishes its name in the DNS after t
 minutes later. The service asks Cloudflare's own name servers for the name (over UDP port 53, only the name, never the
 rest of the link), and until it is there the link is marked as not opening yet. It does not ask a resolver, as one
 asked too early remembers "no such name" for a minute. Where the name servers cannot be reached, it asks this
-machine's resolver once a minute instead.
+machine's resolver instead, every 65 seconds.
