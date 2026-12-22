@@ -7,8 +7,9 @@
 export enum SendKind { direct, link, network }
 
 import {
-    Button, LineEdit, ComboBox, ScrollView, ProgressIndicator, Palette, Spinner,
+    Button, CheckBox, LineEdit, ComboBox, ScrollView, ProgressIndicator, Palette, Spinner,
 } from "std-widgets.slint";
+import { FolderChooser, FolderInfo, FolderRow, FolderState } from "folder.slint";
 
 export struct TransferRow {
     id: string,
@@ -61,11 +62,26 @@ export struct LinkRow {
     // The file's SHA-256, for the recipient to check what arrived.
     sha256: string,
     detail: string,
+    // Who can open it.
+    access: string,
     // What to know before giving the link away: it does not open yet. Empty when it does.
     pending: string,
     // How far the download has come, while one runs; empty when none does.
     fraction: float,
     progress: string,
+    // What happened to it, a line each.
+    activity: string,
+}
+
+// A link that has ended.
+export struct EndedRow {
+    id: string,
+    name: string,
+    path: string,
+    // Why it ended, and when.
+    summary: string,
+    detail: string,
+    activity: string,
 }
 
 global Look {
@@ -514,6 +530,157 @@ component PairingCard inherits Card {
     }
 }
 
+// A link as a QR code. Each of its dots is a whole number of pixels wide, so that they are all alike.
+component QrBox inherits HorizontalLayout {
+    in property <image> code;
+    alignment: start;
+    if root.code.width > 0: VerticalLayout {
+        spacing: 4px;
+        Image {
+            source: root.code;
+            width: max(2, floor(160 / root.code.width)) * root.code.width * 1px;
+            height: self.width;
+            image-rendering: pixelated;
+            accessible-role: image;
+            accessible-label: "QR code of the link";
+        }
+        Secondary {
+            text: "Scan on a phone";
+            font-size: 11px;
+            horizontal-alignment: center;
+        }
+    }
+    if root.code.width == 0: Secondary {
+        text: "Could not draw a QR code for this link.";
+    }
+}
+
+// What happened to a link, the oldest first.
+component ActivityList inherits VerticalLayout {
+    in property <string> text;
+    horizontal-stretch: 1;
+    alignment: start;
+    spacing: 4px;
+    Text {
+        text: "Activity";
+        font-weight: 700;
+    }
+    Secondary {
+        text: root.text;
+    }
+}
+
+// A link that has ended: in a line, and when opened, what happened to it and what can be done.
+component EndedCard inherits Card {
+    in property <EndedRow> e;
+    in property <bool> opened;
+    // Its file or folder is still where it was.
+    in property <bool> there;
+    callback open-close();
+    callback share-again();
+    callback open-folder();
+    callback forget();
+
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Text {
+                text: root.e.name;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Secondary {
+                text: root.e.summary;
+            }
+        }
+        Button {
+            text: root.opened ? "Hide Details" : "Details";
+            clicked => {
+                root.open-close();
+            }
+        }
+    }
+    if root.opened: Secondary {
+        text: root.e.detail;
+    }
+    if root.opened: ActivityList {
+        text: root.e.activity;
+    }
+    if root.opened && !root.there: Text {
+        text: "It is no longer where it was.";
+    }
+    if root.opened: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: "Share Again…";
+            primary: true;
+            enabled: root.there;
+            clicked => {
+                root.share-again();
+            }
+        }
+        Button {
+            text: "Open Folder";
+            clicked => {
+                root.open-folder();
+            }
+        }
+        Button {
+            text: "Remove from History";
+            clicked => {
+                root.forget();
+            }
+        }
+    }
+}
+
+// Another name for a contact.
+component RenameBox inherits VerticalLayout {
+    in property <string> name;
+    callback rename(string);
+    callback cancel();
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        field := LineEdit {
+            accessible-label: "New name";
+            init => {
+                self.text = root.name;
+                self.focus();
+                self.select-all();
+            }
+            accepted(text) => {
+                root.rename(text);
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                reject
+            }
+        }
+        Button {
+            text: "Rename";
+            primary: true;
+            clicked => {
+                root.rename(field.text);
+            }
+        }
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.cancel();
+            }
+        }
+    }
+    Secondary {
+        text: "The name you know them by, on this computer only.";
+    }
+}
+
 component Page inherits ScrollView {
     VerticalLayout {
         padding: 24px;
@@ -545,12 +712,27 @@ export component AppWindow inherits Window {
     in property <bool> choosing;
 
     in-out property <string> send-path;
+    // The window takes files dropped on it, and one is over it now.
+    in property <bool> takes-drops;
+    in-out property <bool> dropping;
+    // The files of the folder at `send-path`, and which of them are sent; `none` for a file.
+    in property <FolderInfo> folder;
+    in property <[FolderRow]> folder-rows;
+    property <bool> nothing-ticked: root.folder.state == FolderState.ready && root.folder.chosen == 0;
     in-out property <SendKind> send-kind: SendKind.link;
     in property <[string]> recipients;
     in-out property <int> recipient-index: 0;
     in-out property <int> link-expiry-index: 1;
     in-out property <string> link-downloads: "1";
     in-out property <string> link-passphrase;
+    // Email access: only the people named can open the link, after a PIN Cloudflare emails them.
+    in-out property <bool> only-people;
+    in-out property <string> link-emails;
+    // What is wrong with the addresses; empty when nothing is.
+    pure callback email-problem(string) -> string;
+    // Why it cannot be sent as it stands; shown once something is typed to be wrong.
+    out property <string> send-problem: root.folder.state == FolderState.failed ? "The folder cannot be shared until all of it can be read." : root.nothing-ticked ? (root.folder.files == 0 ? "There is no file to share in this folder." : "Tick at least one file to share.") : root.send-kind == SendKind.link && root.only-people ? root.email-problem(root.link-emails) : "";
+    property <bool> show-problem: root.link-emails != "" || root.nothing-ticked;
 
     in-out property <string> receive-transfer-key;
     in-out property <string> receive-dir;
@@ -558,9 +740,14 @@ export component AppWindow inherits Window {
     in property <[TransferRow]> transfers;
     in property <int> transfers-asking;
     in property <[ContactRow]> contacts;
+    // The contact being given another name, by id; empty when none is.
+    property <string> renaming;
     in property <[PairingRow]> pairings;
     in property <int> pairings-asking;
     in property <[LinkRow]> links;
+    in property <[EndedRow]> ended;
+    // The ended link whose details show, by id; empty when none does.
+    property <string> ended-open;
     in-out property <string> join-invite;
 
     in-out property <string> me-name;
@@ -583,6 +770,12 @@ export component AppWindow inherits Window {
 
     callback choose-file();
     callback choose-folder();
+    // Takes a file or folder to be sent, by its path; nothing when it is empty.
+    callback take(string);
+    callback toggle-file(int);
+    callback expand-folder(int);
+    callback choose-all();
+    callback choose-none();
     callback send();
     callback choose-receive-dir();
     callback paste-transfer-key();
@@ -598,8 +791,17 @@ export component AppWindow inherits Window {
     callback answer-pairing(string, bool);
     callback cancel-pairing(string);
     callback remove-contact(string);
+    callback rename-contact(string, string);
     callback stop-link(string);
+    // The text as a QR code; an empty picture when it cannot be one.
+    pure callback qr(string) -> image;
     callback more-downloads(string);
+    callback forget-ended(string);
+    callback clear-ended();
+    // Shares the file or folder at this path again, on the Send page.
+    callback share-again(string);
+    // Whether there still is a file or folder at this path.
+    pure callback still-there(string) -> bool;
     callback more-time(string);
     callback choose-me-dir();
     callback save-me();
@@ -751,9 +953,25 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text {
-                    text: root.send-path != "" ? root.send-path : "Nothing chosen yet.";
+                    text: root.send-path != "" ? root.send-path : root.takes-drops ? "Drop a file or folder here, or choose one." : "Nothing chosen yet.";
                     opacity: root.send-path != "" ? 1 : 0.6;
                     wrap: word-wrap;
+                }
+                if root.folder.state != FolderState.none: FolderChooser {
+                    info: root.folder;
+                    rows: root.folder-rows;
+                    toggle(node) => {
+                        root.toggle-file(node);
+                    }
+                    expand(node) => {
+                        root.expand-folder(node);
+                    }
+                    choose-all => {
+                        root.choose-all();
+                    }
+                    choose-none => {
+                        root.choose-none();
+                    }
                 }
                 // `primary`, not `checkable`: a checkable button flips its own `checked` when clicked, which
                 // replaces the binding, so a button once clicked stayed lit after another was chosen.
@@ -839,6 +1057,21 @@ export component AppWindow inherits Window {
                         input-type: password;
                         placeholder-text: "Passphrase (optional, give it another way than the link)";
                     }
+                    if root.send-kind == SendKind.link: CheckBox {
+                        text: "Only people I name";
+                        checked <=> root.only-people;
+                    }
+                    if root.send-kind == SendKind.link && root.only-people: LineEdit {
+                        text <=> root.link-emails;
+                        placeholder-text: "name@example.com";
+                    }
+                    if root.send-kind == SendKind.link && root.only-people: Secondary {
+                        text: "Cloudflare emails them a one-time PIN before the link opens. Separate addresses with commas; *@example.com allows a whole domain.";
+                    }
+                }
+                if root.send-problem != "" && root.show-problem: Badge {
+                    tint: Look.orange;
+                    text: root.send-problem;
                 }
                 HorizontalLayout {
                     alignment: start;
@@ -846,7 +1079,7 @@ export component AppWindow inherits Window {
                     Button {
                         text: root.send-kind == SendKind.direct ? "Send Directly" : root.send-kind == SendKind.network ? "Make curl Command" : "Make Link";
                         primary: true;
-                        enabled: root.send-path != "" && !root.busy;
+                        enabled: root.send-path != "" && !root.busy && root.send-problem == "" && root.folder.state != FolderState.reading;
                         clicked => {
                             root.send();
                         }
@@ -1002,6 +1235,7 @@ export component AppWindow inherits Window {
                 }
                 for c in root.contacts: Card {
                     HorizontalLayout {
+                        spacing: 8px;
                         VerticalLayout {
                             horizontal-stretch: 1;
                             Text {
@@ -1012,11 +1246,27 @@ export component AppWindow inherits Window {
                                 text: c.seen;
                             }
                         }
+                        if root.renaming != c.id: Button {
+                            text: "Rename…";
+                            clicked => {
+                                root.renaming = c.id;
+                            }
+                        }
                         Button {
                             text: "Remove";
                             clicked => {
                                 root.remove-contact(c.id);
                             }
+                        }
+                    }
+                    if root.renaming == c.id: RenameBox {
+                        name: c.name;
+                        rename(name) => {
+                            root.renaming = "";
+                            root.rename-contact(c.id, name);
+                        }
+                        cancel => {
+                            root.renaming = "";
                         }
                     }
                 }
@@ -1064,6 +1314,9 @@ export component AppWindow inherits Window {
                             Secondary {
                                 text: l.detail;
                             }
+                            Secondary {
+                                text: "Who can open it: " + l.access;
+                            }
                         }
                         Button {
                             text: l.curl != "" ? "Copy curl Command" : l.pending != "" ? "Copy Link Anyway" : "Copy Link";
@@ -1103,6 +1356,15 @@ export component AppWindow inherits Window {
                         overflow: elide;
                     }
                     HorizontalLayout {
+                        spacing: 16px;
+                        if l.curl == "" && l.pending == "": QrBox {
+                            code: root.qr(l.link);
+                        }
+                        ActivityList {
+                            text: l.activity;
+                        }
+                    }
+                    HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
                         Button {
@@ -1123,6 +1385,36 @@ export component AppWindow inherits Window {
                                 root.copy(l.sha256);
                             }
                         }
+                    }
+                }
+                if root.ended.length > 0: HorizontalLayout {
+                    padding-top: 10px;
+                    Heading {
+                        text: "Ended";
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Clear History";
+                        clicked => {
+                            root.clear-ended();
+                        }
+                    }
+                }
+                for e in root.ended: EndedCard {
+                    e: e;
+                    opened: root.ended-open == e.id;
+                    there: self.opened && root.still-there(e.path);
+                    open-close => {
+                        root.ended-open = self.opened ? "" : e.id;
+                    }
+                    share-again => {
+                        root.share-again(e.path);
+                    }
+                    open-folder => {
+                        root.open(e.path);
+                    }
+                    forget => {
+                        root.forget-ended(e.id);
                     }
                 }
             }
@@ -1261,5 +1553,10 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+    // Around the window while a file is over it.
+    if root.dropping: Rectangle {
+        border-width: 3px;
+        border-color: Palette.accent-background;
     }
 }

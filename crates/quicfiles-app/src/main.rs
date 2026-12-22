@@ -7,9 +7,18 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod access;
+mod activity;
+mod contacts;
+mod dropped;
+mod folder;
 mod format;
+mod history;
+mod qr;
 #[cfg(any(windows, test))]
 mod signed;
+#[cfg(test)]
+mod testing;
 mod updates;
 
 use std::{
@@ -49,6 +58,9 @@ struct Data {
     contacts: Vec<ContactInfo>,
     pairings: BTreeMap<String, PairingInfo>,
     links: Links,
+    activity: activity::Activity,
+    /// The links that ended, the newest first.
+    ended: Vec<history::EndedShare>,
     questions: Questions,
 }
 
@@ -61,6 +73,8 @@ enum Effect {
     Show(i32),
     /// Ask the service again whether it can be reached from the internet.
     RefreshReach,
+    /// Something is over: keep it for the next launch.
+    Save,
 }
 
 impl Data {
@@ -86,6 +100,7 @@ impl Data {
                 }
                 if transfer.state.is_finished() {
                     self.speeds.remove(&transfer.id);
+                    effects.push(Effect::Save);
                 }
                 self.transfers.insert(transfer.id.clone(), transfer);
             }
@@ -123,12 +138,20 @@ impl Data {
                 effects.push(Effect::RefreshReach);
             }
             // The rest is about links.
-            event => effects.extend(
-                self.links
-                    .apply(event)
-                    .and_then(|news| news.notice())
-                    .map(Effect::Notice),
-            ),
+            event => {
+                self.activity.follow(&event, &self.links);
+                if let Event::ShareEnded { id, reason } = &event
+                    && self.end_link(id, (*reason).into())
+                {
+                    effects.push(Effect::Save);
+                }
+                effects.extend(
+                    self.links
+                        .apply(event)
+                        .and_then(|news| news.notice())
+                        .map(Effect::Notice),
+                );
+            }
         }
         effects
     }
@@ -139,7 +162,10 @@ impl Data {
         shares.sort_by_key(|s| std::cmp::Reverse(s.created_at));
         shares
             .into_iter()
-            .map(|s| link_row(s, self.links.download(&s.id)))
+            .map(|s| LinkRow {
+                activity: self.activity.of(&s.id).into(),
+                ..link_row(s, self.links.download(&s.id))
+            })
             .collect()
     }
 
@@ -156,6 +182,7 @@ struct App {
     ui: slint::Weak<AppWindow>,
     client: RwLock<Option<Client>>,
     data: Mutex<Data>,
+    history: history::Store,
     notice_seq: Mutex<u64>,
     #[cfg(windows)]
     updates: updates::Updates,
@@ -169,12 +196,15 @@ fn main() -> Result<()> {
     updates::startup();
     let rt = tokio::runtime::Runtime::new()?;
     let ui = AppWindow::new()?;
-    let app = App::new(&ui, rt.handle());
+    let app = App::new(&ui, rt.handle(), history::Store::open());
     wire(&ui, &app);
+    app.render();
     rt.spawn(follow(app.clone()));
     app.start_updates();
     ui.run()?;
     closed(&app, &rt);
+    // Once more, here: a write still waiting for its turn does not run after this.
+    app.history.save(&app.data);
     // Work still under way (a download of an update, say) is not waited for: the updater waits for this
     // program to exit before it installs.
     rt.shutdown_timeout(Duration::from_secs(1));
@@ -265,12 +295,13 @@ async fn follow(app: Arc<App>) {
 }
 
 impl App {
-    fn new(ui: &AppWindow, rt: &tokio::runtime::Handle) -> Arc<Self> {
+    fn new(ui: &AppWindow, rt: &tokio::runtime::Handle, history: history::Store) -> Arc<Self> {
         Arc::new(App {
             rt: rt.clone(),
             ui: ui.as_weak(),
             client: RwLock::default(),
-            data: Mutex::default(),
+            data: Mutex::new(Data::kept(&history)),
+            history,
             notice_seq: Mutex::default(),
             #[cfg(windows)]
             updates: updates::Updates::new(),
@@ -335,6 +366,14 @@ impl App {
         });
     }
 
+    /// Keeps the history as it is now, on a thread of its own: neither the window nor the service's events wait for
+    /// the disk.
+    fn keep_history(self: &Arc<Self>) {
+        let this = self.clone();
+        self.rt
+            .spawn_blocking(move || this.history.save(&this.data));
+    }
+
     async fn load(self: &Arc<Self>, client: &Client) -> Result<()> {
         let (shares, transfers, contacts, pairings, me) = tokio::try_join!(
             client.list(),
@@ -343,21 +382,27 @@ impl App {
             client.pairings(),
             client.me(),
         )?;
-        {
+        let over = {
             let mut d = self.data.lock().expect("data lock");
+            let mut over = transfers.iter().any(|t| t.state.is_finished());
             // What was under way here and the service no longer has, it lost when it stopped.
             let running: HashSet<&str> = transfers.iter().map(|t| t.id.as_str()).collect();
             for t in d.transfers.values_mut() {
                 if !t.state.is_finished() && !running.contains(t.id.as_str()) {
                     t.state = TransferState::Failed;
                     t.message = Some("The sharing service stopped before it finished.".into());
+                    over = true;
                 }
             }
             d.transfers
                 .extend(transfers.into_iter().map(|t| (t.id.clone(), t)));
-            d.links.load(shares);
+            over |= d.load_links(shares);
             d.contacts = contacts;
             d.pairings = pairings.into_iter().map(|p| (p.id.clone(), p)).collect();
+            over
+        };
+        if over {
+            self.keep_history();
         }
         self.show_me(me, true);
         self.render();
@@ -405,6 +450,7 @@ impl App {
                     let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_page(page));
                 }
                 Effect::RefreshReach => self.refresh_reach(),
+                Effect::Save => self.keep_history(),
             }
         }
         self.render();
@@ -443,6 +489,7 @@ impl App {
                 .chain(d.contacts.iter().map(|c| c.name.clone().into()))
                 .collect();
         let links = d.link_rows();
+        let ended = d.ended_rows();
         drop(d);
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
             if let Some(m) = refresh(&ui.get_transfers(), transfers) {
@@ -464,6 +511,9 @@ impl App {
             }
             if let Some(m) = refresh(&ui.get_links(), links) {
                 ui.set_links(m);
+            }
+            if let Some(m) = refresh(&ui.get_ended(), ended) {
+                ui.set_ended(m);
             }
         });
     }
@@ -643,9 +693,6 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
     if s.active_downloads > 0 {
         detail.push_str(&format!(" · {} downloading now", s.active_downloads));
     }
-    if s.passphrase {
-        detail.push_str(" · passphrase");
-    }
     let (fraction, progress) = match download {
         Some(d) => {
             let fraction = d.fraction();
@@ -670,9 +717,11 @@ fn link_row(s: &ShareInfo, download: Option<&Download>) -> LinkRow {
         sealed: s.sealed,
         sha256: s.sha256.clone().into(),
         detail: detail.into(),
+        access: access::line(&s.allow, s.passphrase).into(),
         pending: if s.pending { PENDING_LINK } else { "" }.into(),
         fraction,
         progress: progress.into(),
+        activity: SharedString::new(),
     }
 }
 
@@ -780,14 +829,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     let clipboard = Rc::new(RefCell::new(None));
 
     let weak = ui.as_weak();
-    ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::set_send_path));
+    ui.on_choose_file(move || choose(&weak, AsyncFileDialog::pick_file, AppWindow::invoke_take));
     let weak = ui.as_weak();
     ui.on_choose_folder(move || {
-        choose(
-            &weak,
-            AsyncFileDialog::pick_folder,
-            AppWindow::set_send_path,
-        )
+        choose(&weak, AsyncFileDialog::pick_folder, AppWindow::invoke_take)
     });
     let weak = ui.as_weak();
     ui.on_choose_receive_dir(move || {
@@ -800,17 +845,30 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
     let weak = ui.as_weak();
     ui.on_choose_me_dir(move || choose(&weak, AsyncFileDialog::pick_folder, AppWindow::set_me_dir));
 
+    ui.on_email_problem(|typed| access::problem(&typed).into());
+    let chooser = folder::Chooser::wire(ui, &app.rt);
     let (weak, this) = (ui.as_weak(), app.clone());
     ui.on_send(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let path = PathBuf::from(ui.get_send_path().as_str());
+        // The button is off then too. A link for people named wrongly, or for nobody, is never made for anyone.
+        if !ui.get_send_problem().is_empty() {
+            return;
+        }
+        let Some(include) = chooser.include() else {
+            return;
+        };
+        let taken = ui.get_send_path();
+        let path = PathBuf::from(taken.as_str());
         let busy = Busy::new(&ui, AppWindow::set_busy);
         let weak = weak.clone();
         let done = move |page: Option<i32>| {
             drop(busy);
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                if let Some(page) = page {
-                    ui.set_send_path(SharedString::new());
+                // Another file or folder taken meanwhile stays.
+                if let Some(page) = page
+                    && ui.get_send_path() == taken
+                {
+                    ui.invoke_take(SharedString::new());
                     ui.set_link_passphrase(SharedString::new());
                     ui.set_page(page);
                 }
@@ -819,13 +877,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         if ui.get_send_kind() == SendKind::Direct {
             let to = this.contact_id(ui.get_recipient_index());
             this.act(move |client| async move {
-                let sent = client
-                    .send_direct(&SendDirect {
-                        path,
-                        include: Vec::new(),
-                        to,
-                    })
-                    .await;
+                let sent = client.send_direct(&SendDirect { path, include, to }).await;
                 done(sent.is_ok().then_some(PAGE_TRANSFERS));
                 sent.map(drop)
             });
@@ -836,6 +888,11 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                 .unwrap_or(86_400);
             let max_downloads = download_count(&ui.get_link_downloads());
             let network = ui.get_send_kind() == SendKind::Network;
+            let allow = if ui.get_only_people() && !network {
+                access::emails(&ui.get_link_emails())
+            } else {
+                Vec::new()
+            };
             let passphrase =
                 Some(ui.get_link_passphrase().to_string()).filter(|p| !p.is_empty() && !network);
             this.act(move |client| async move {
@@ -844,10 +901,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
                         path,
                         expires_secs,
                         max_downloads,
-                        allow: Vec::new(),
+                        allow,
                         passphrase,
                         local: false,
-                        include: Vec::new(),
+                        include,
                         open: false,
                         network,
                     })
@@ -924,6 +981,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             .expect("data lock")
             .transfers
             .remove(id.as_str());
+        this.keep_history();
         this.render();
     });
     let this = app.clone();
@@ -933,6 +991,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
             .expect("data lock")
             .transfers
             .retain(|_, t| !t.state.is_finished());
+        this.keep_history();
         this.render();
     });
 
@@ -969,6 +1028,10 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
         let id = id.to_string();
         this.act(move |c| async move { c.remove_contact(&id).await });
     });
+    contacts::wire(ui, app);
+    history::wire(ui, app);
+    dropped::wire(ui);
+    ui.on_qr(|link| qr::image(&link));
     let this = app.clone();
     ui.on_stop_link(move |id| {
         let id = id.to_string();
@@ -1043,7 +1106,7 @@ fn wire(ui: &AppWindow, app: &Arc<App>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A received file's name is the sender's choice, and Explorer runs a program it is handed.
@@ -1119,7 +1182,7 @@ mod tests {
         }
     }
 
-    fn transfer(state: TransferState, code: &str) -> TransferInfo {
+    pub(crate) fn transfer(state: TransferState, code: &str) -> TransferInfo {
         TransferInfo {
             id: "d1".into(),
             direction: Direction::Send,
@@ -1140,7 +1203,7 @@ mod tests {
         }
     }
 
-    pub(super) fn share() -> ShareInfo {
+    pub(crate) fn share() -> ShareInfo {
         ShareInfo {
             id: "a1".into(),
             name: "report.pdf".into(),
@@ -1294,28 +1357,17 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
-    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::platform::{Key, PointerEventButton};
 
     use super::*;
+    use crate::testing::{press, shown};
     use quicfiles_core::follow::COPY_PENDING;
 
-    fn window() -> AppWindow {
+    pub(crate) fn window() -> AppWindow {
         i_slint_backend_testing::init_no_event_loop();
         let ui = AppWindow::new().unwrap();
         ui.show().unwrap();
         ui
-    }
-
-    fn press(ui: &AppWindow, key: impl Into<SharedString>) {
-        let text = key.into();
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    }
-
-    fn shown(ui: &AppWindow, text: &str) -> usize {
-        ElementHandle::find_by_accessible_label(ui, text).count()
     }
 
     #[test]
@@ -1406,6 +1458,7 @@ mod window_tests {
         let ui = window();
         ui.set_page(PAGE_LINKS);
         let mut d = Data::default();
+        ui.on_qr(|link| qr::image(&link));
         let waiting = ShareInfo {
             pending: true,
             ..tests::share()
@@ -1418,12 +1471,15 @@ mod window_tests {
         assert_eq!(shown(&ui, link), 0);
         assert_eq!(shown(&ui, "Copy Link"), 0);
         assert_eq!(shown(&ui, COPY_PENDING), 1);
+        assert_eq!(shown(&ui, "QR code of the link"), 0);
         let effects = d.apply(Event::LinkReady { id: "a1".into() });
         assert!(effects.contains(&Effect::Notice("The link for report.pdf opens now.".into())));
         ui.set_links(ModelRc::new(VecModel::from(d.link_rows())));
         assert_eq!(shown(&ui, PENDING_LINK), 0);
         assert_eq!(shown(&ui, link), 1);
         assert_eq!(shown(&ui, "Copy Link"), 1);
+        assert_eq!(shown(&ui, "QR code of the link"), 1);
+        assert!(d.activity.of("a1").ends_with("The link opens now."));
     }
 
     /// A transfer key and an invite work once: a second Return, or a click after it, does not use them again.
@@ -1480,11 +1536,14 @@ mod window_tests {
     /// The window's own buttons, before the service runs: each says so, and can be used again.
     #[test]
     fn a_button_is_free_again_when_the_service_is_not_running() {
-        i_slint_backend_testing::init_integration_test_with_system_time();
+        testing::on_event_loop(buttons_without_a_service);
+    }
+
+    fn buttons_without_a_service() {
         let ui = AppWindow::new().unwrap();
         ui.show().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        wire(&ui, &App::new(&ui, rt.handle()));
+        wire(&ui, &App::new(&ui, rt.handle(), history::Store::default()));
         ui.set_receive_transfer_key("qf1-example".into());
         ui.set_receive_dir("/home/example/Downloads".into());
         ui.set_join_invite("qf1p-example".into());
@@ -1500,21 +1559,7 @@ mod window_tests {
             ui.set_notice(SharedString::new());
             click(&ui);
             assert!(under_way(&ui), "{name}");
-            let (weak, started) = (ui.as_weak(), std::time::Instant::now());
-            let timer = slint::Timer::default();
-            timer.start(
-                slint::TimerMode::Repeated,
-                Duration::from_millis(5),
-                move || {
-                    let ui = weak.unwrap();
-                    let answered = !under_way(&ui) && ui.get_notice() != "";
-                    if answered || started.elapsed() > Duration::from_secs(10) {
-                        slint::quit_event_loop().unwrap();
-                    }
-                },
-            );
-            slint::run_event_loop().unwrap();
-            assert!(!under_way(&ui), "{name}");
+            testing::run_until(|| !under_way(&ui) && ui.get_notice() != "");
             assert!(ui.get_notice().contains("not running yet"), "{name}");
         }
 
