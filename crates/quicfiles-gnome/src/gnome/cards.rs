@@ -10,7 +10,10 @@ use adw::prelude::*;
 use gtk::glib;
 use quicfiles_core::api::{PairingState, TransferState};
 
-use super::widgets::{self, action_button, icon_button};
+use super::{
+    qr,
+    widgets::{self, action_button, icon_button},
+};
 use crate::state::{self, LinkKind, LinkRow, PairingRow, TransferRow};
 
 /// A card for one row of a list, found again by its id.
@@ -537,6 +540,10 @@ impl Card for LinkCard {
             ));
         }
         body.append(&widgets::buttons(&buttons));
+        // A curl command is for a terminal, not for a phone's camera.
+        if l.curl.is_empty() {
+            body.append(&qr::code(&l.link));
+        }
     }
 
     fn widget(&self) -> gtk::Widget {
@@ -931,6 +938,7 @@ mod tests {
             button(&card.widget(), "Copy Checksum").target,
             Some("ab".repeat(32).to_variant())
         );
+        assert!(shows(&card.widget(), "Scan on a phone"));
         // No download under way: no progress row.
         assert!(!card.downloading.is_visible());
     }
@@ -990,6 +998,7 @@ mod tests {
             button(&card.widget(), "Copy for Windows").target,
             Some(s.curl_windows.unwrap().to_variant())
         );
+        assert!(!shows(&card.widget(), "Scan on a phone"));
     }
 
     #[gtk::test]

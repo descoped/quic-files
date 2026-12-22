@@ -5688,6 +5688,7 @@ dependencies = [
  "anyhow",
  "gtk4",
  "libadwaita",
+ "qrcode",
  "quicfiles-client",
  "quicfiles-core",
  "tempfile",

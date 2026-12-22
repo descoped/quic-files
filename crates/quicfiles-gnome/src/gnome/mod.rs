@@ -3,6 +3,7 @@
 mod cards;
 mod chooser;
 mod prefs;
+mod qr;
 #[cfg(test)]
 mod tests;
 mod widgets;
